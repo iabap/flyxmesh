@@ -28,6 +28,11 @@ func markChain(endpoints []Endpoint, opts SubOptions) []Endpoint {
 	}
 	for i := range endpoints {
 		e := &endpoints[i]
+		// [CUSTOM:static-proxy] START
+		if e.StaticProxyBindingID > 0 {
+			continue
+		}
+		// [CUSTOM:static-proxy] END
 		switch {
 		case isLanding(*e):
 			e.ChainRole = ChainRoleLanding

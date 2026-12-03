@@ -6,6 +6,9 @@ import (
 	"log"
 	"net"
 	"net/http"
+	// [CUSTOM:static-proxy] START
+	"strings"
+	// [CUSTOM:static-proxy] END
 	"time"
 )
 
@@ -58,6 +61,12 @@ func RequestLog(next http.Handler) http.Handler {
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		start := time.Now()
 		next.ServeHTTP(sw, r)
-		log.Printf("%s %s -> %d (%s)", r.Method, r.URL.Path, sw.status, time.Since(start).String())
+		// [CUSTOM:static-proxy] START
+		path := r.URL.Path
+		if strings.HasPrefix(path, "/api/v1/open_api/static-proxy-sub/") {
+			path = "/api/v1/open_api/static-proxy-sub/***"
+		}
+		log.Printf("%s %s -> %d (%s)", r.Method, path, sw.status, time.Since(start).String())
+		// [CUSTOM:static-proxy] END
 	})
 }

@@ -191,6 +191,11 @@ func FilterEndpoints(endpoints []Endpoint, opts SubOptions) []Endpoint {
 	if opts.Lines == "prefer_relay" {
 		for _, e := range endpoints {
 			if !e.Direct && e.Inbound.ID > 0 {
+				// [CUSTOM:static-proxy] START
+				if e.StaticProxyBindingID > 0 {
+					continue
+				}
+				// [CUSTOM:static-proxy] END
 				relayInbounds[e.Inbound.ID] = true
 			}
 		}
@@ -200,8 +205,10 @@ func FilterEndpoints(endpoints []Endpoint, opts SubOptions) []Endpoint {
 		switch {
 		case opts.Lines == "relay" && e.Direct, opts.Lines == "direct" && !e.Direct:
 			continue
-		case opts.Lines == "prefer_relay" && e.Direct && relayInbounds[e.Inbound.ID]:
+		// [CUSTOM:static-proxy] START
+		case opts.Lines == "prefer_relay" && e.Direct && e.StaticProxyBindingID == 0 && relayInbounds[e.Inbound.ID]:
 			continue
+		// [CUSTOM:static-proxy] END
 		case len(regionSet) > 0 && !regionSet[EndpointRegion(e)]:
 			continue
 		case len(protoSet) > 0 && !protoSet[EndpointProtocol(e)]:
@@ -310,6 +317,11 @@ func ProcessNodes(endpoints []Endpoint, opts SubOptions) []Endpoint {
 		}
 		if opts.Dedupe {
 			key := strings.ToLower(strings.Trim(e.Host, "[]")) + "|" + fmt.Sprint(e.Port) + "|" + EndpointProtocol(e)
+			// [CUSTOM:static-proxy] START
+			if e.StaticProxyBindingID > 0 {
+				key += "|spb:" + fmt.Sprint(e.StaticProxyBindingID)
+			}
+			// [CUSTOM:static-proxy] END
 			if seen[key] {
 				continue
 			}

@@ -255,6 +255,9 @@ func (h *Handler) groupSource(c *subContext, g *model.NodeGroup, s *model.Subscr
 			endpoints = filtered
 		}
 	}
+	// [CUSTOM:static-proxy] START
+	endpoints = append(endpoints, h.staticProxyGroupEndpoints(g, s, time.Now())...)
+	// [CUSTOM:static-proxy] END
 	return endpoints
 }
 
@@ -305,6 +308,9 @@ type nodeGroupRef struct {
 }
 
 type nodeGroupView struct {
+	// [CUSTOM:static-proxy] START
+	StaticProxyBindingIDs []int64 `json:"staticProxyBindingIds"`
+	// [CUSTOM:static-proxy] END
 	ID         int64         `json:"id"`
 	Name       string        `json:"name"`
 	SourceAll  bool          `json:"sourceAll"`
@@ -334,7 +340,13 @@ func (h *Handler) nodeGroupView(c *subContext, g *model.NodeGroup, subs []model.
 	for _, s := range subscriptionsUsingGroup(subs, g.ID) {
 		refs = append(refs, nodeGroupRef{ID: s.ID, Name: s.Name})
 	}
+	// [CUSTOM:static-proxy] START
+	bindingIDs, _ := h.repo.ListStaticProxyBindingIDsForGroup(g.ID)
+	// [CUSTOM:static-proxy] END
 	return nodeGroupView{
+		// [CUSTOM:static-proxy] START
+		StaticProxyBindingIDs: bindingIDs,
+		// [CUSTOM:static-proxy] END
 		ID: g.ID, Name: g.Name, SourceAll: g.SourceAll == 1, InboundIDs: inbounds, SourceIDs: sources,
 		Options: parseGroupPipeline(g.Options), NodeCount: len(h.groupNodes(c, g, nil)), Subscriptions: refs,
 	}
@@ -371,6 +383,9 @@ func (h *Handler) nodeGroupList(w http.ResponseWriter, r *http.Request) {
 }
 
 type nodeGroupRequest struct {
+	// [CUSTOM:static-proxy] START
+	StaticProxyBindingIDs []int64 `json:"staticProxyBindingIds"`
+	// [CUSTOM:static-proxy] END
 	ID         int64         `json:"id"`
 	Name       string        `json:"name"`
 	SourceAll  bool          `json:"sourceAll"`
@@ -441,9 +456,11 @@ func (req *nodeGroupRequest) validate(rows []model.NodeInbound, relays []relayVi
 		}
 	}
 	req.SourceIDs = sources
-	if !req.SourceAll && len(ids) == 0 && len(sources) == 0 {
-		return errText("请至少选择一个入站、中转或订阅源，或选择全部")
+	// [CUSTOM:static-proxy] START
+	if !req.SourceAll && len(ids) == 0 && len(sources) == 0 && len(req.StaticProxyBindingIDs) == 0 {
+		return errText("请至少选择一个入站、中转、订阅源或静态 IP 组合，或选择全部")
 	}
+	// [CUSTOM:static-proxy] END
 	return nil
 }
 
@@ -472,6 +489,16 @@ func (h *Handler) nodeGroupSave(w http.ResponseWriter, r *http.Request) {
 	if !req.SourceAll && req.Options.ExplicitLines {
 		relays, _ = h.relayViews(0)
 	}
+	// [CUSTOM:static-proxy] START
+	bindingIDs := req.StaticProxyBindingIDs
+	if err := h.loadNodeGroupStaticBindings(&req); err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	if bindingIDs != nil {
+		bindingIDs = req.StaticProxyBindingIDs
+	}
+	// [CUSTOM:static-proxy] END
 	if err := req.validate(c.rows, relays); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
@@ -497,16 +524,30 @@ func (h *Handler) nodeGroupSave(w http.ResponseWriter, r *http.Request) {
 		push = shareInboundIDs(c, users)
 		c.groups[g.ID] = g
 		push = append(push, shareInboundIDs(c, users)...)
+		// [CUSTOM:static-proxy] START
+		push = append(push, h.staticProxyInboundIDsForGroups([]int64{g.ID})...)
+		// [CUSTOM:static-proxy] END
 	} else {
 		g.Inx, g.CreatedTime = len(c.groups)+1, now
 	}
 	g.UpdatedTime = now
-	if err := h.repo.SaveNodeGroup(g); err != nil {
+	// [CUSTOM:static-proxy] START
+	kernels, err := h.repo.SaveNodeGroupWithStaticBindings(g, bindingIDs)
+	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
 	c.groups[g.ID] = g
+	for _, row := range c.rows {
+		for _, id := range kernels {
+			if row.KernelID == id {
+				push = append(push, row.ID)
+				break
+			}
+		}
+	}
 	h.respondAfterSubPush(w, push, h.nodeGroupView(c, g, subs))
+	// [CUSTOM:static-proxy] END
 }
 
 func (h *Handler) nodeGroupDelete(w http.ResponseWriter, r *http.Request) {
@@ -527,10 +568,18 @@ func (h *Handler) nodeGroupDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("订阅"+strings.Join(names, "、")+"正在使用这个节点组，请先在订阅里取消选择"))
 		return
 	}
+	// [CUSTOM:static-proxy] START
+	affectedInbounds := h.staticProxyInboundIDsForGroups([]int64{id})
+	// [CUSTOM:static-proxy] END
 	if err := h.repo.DeleteNodeGroup(id); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	// [CUSTOM:static-proxy] START
+	if len(affectedInbounds) > 0 {
+		_ = h.applyKernelsForInbounds(affectedInbounds)
+	}
+	// [CUSTOM:static-proxy] END
 	response.WriteJSON(w, response.OKEmpty())
 }
 
@@ -577,12 +626,22 @@ func (h *Handler) nodeGroupPreview(w http.ResponseWriter, r *http.Request) {
 	if !req.SourceAll && req.Options.ExplicitLines {
 		relays, _ = h.relayViews(0)
 	}
+	// [CUSTOM:static-proxy] START
+	if err := h.loadNodeGroupStaticBindings(&req); err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	// [CUSTOM:static-proxy] END
 	if err := req.validate(c.rows, relays); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 	g := req.draft()
+	// [CUSTOM:static-proxy] START
+	g.ID = 0 // Preview selections instead of the saved associations.
 	source := h.groupSource(c, g, nil)
+	source = append(source, h.staticProxyEndpointsForIDs(req.StaticProxyBindingIDs, nil, time.Now())...)
+	// [CUSTOM:static-proxy] END
 	opts := req.Options.options()
 	result := kernel.ProcessNodes(source, opts)
 	scriptError := ""

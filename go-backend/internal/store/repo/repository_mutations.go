@@ -592,6 +592,11 @@ func (r *Repository) DeleteForwardCascade(forwardID int64) error {
 		if err := tx.Where("forward_id = ?", forwardID).Delete(&model.ForwardPort{}).Error; err != nil {
 			return err
 		}
+		// [CUSTOM:static-proxy] START
+		if err := markStaticForwardKernelsPendingTx(tx, forwardID, unixMilliNow()); err != nil {
+			return err
+		}
+		// [CUSTOM:static-proxy] END
 		if err := tx.Where("forward_id = ?", forwardID).Delete(&model.NodeInboundRelay{}).Error; err != nil {
 			return err
 		}
@@ -832,7 +837,9 @@ func (r *Repository) BatchUpdateForwardStatus(ids []int64, status int) (int, int
 	f := 0
 	now := time.Now().UnixMilli()
 	for _, id := range ids {
-		if err := r.db.Model(&model.Forward{}).Where("id = ?", id).Updates(map[string]interface{}{"status": status, "updated_time": now}).Error; err != nil {
+		// [CUSTOM:static-proxy] START
+		if err := r.UpdateForwardStatus(id, status, now); err != nil {
+			// [CUSTOM:static-proxy] END
 			f++
 		} else {
 			s++

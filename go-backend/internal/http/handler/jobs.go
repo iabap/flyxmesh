@@ -26,6 +26,9 @@ func (h *Handler) StartBackgroundJobs() {
 	h.jobsCtx = ctx
 	h.jobsStarted = true
 	h.jobsWG.Add(15)
+	// [CUSTOM:static-proxy] START
+	h.jobsWG.Add(1)
+	// [CUSTOM:static-proxy] END
 	h.jobsMu.Unlock()
 
 	go h.runDailyMaintenanceLoop(ctx)
@@ -43,6 +46,9 @@ func (h *Handler) StartBackgroundJobs() {
 	go h.runGistBackupLoop(ctx)
 	go h.runNodeUptimeLoop(ctx)
 	go h.runNodeRegionLoop(ctx)
+	// [CUSTOM:static-proxy] START
+	go h.runStaticProxySyncLoop(ctx)
+	// [CUSTOM:static-proxy] END
 	go func() {
 		defer h.jobsWG.Done()
 		h.runNodeReconnectProbes(ctx, queue, 5*time.Second)

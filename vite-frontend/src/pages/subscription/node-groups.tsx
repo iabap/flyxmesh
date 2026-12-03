@@ -7,6 +7,9 @@ import type {
   SubscriptionItem,
 } from "@/api";
 import type { InboundApiItem, InboundRelayApiItem } from "@/api/types";
+// [CUSTOM:static-proxy] START
+import type { StaticProxyBindingItem } from "@/api/static_proxy";
+// [CUSTOM:static-proxy] END
 
 import { useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
@@ -42,6 +45,9 @@ import {
   previewNodeGroup,
   saveNodeGroup,
 } from "@/api";
+// [CUSTOM:static-proxy] START
+import { listStaticProxyBindings } from "@/api/static_proxy";
+// [CUSTOM:static-proxy] END
 import { EmptyHint } from "@/components/page-kit";
 import { useI18n } from "@/i18n";
 import { PROTOCOL_LABELS } from "@/pages/inbound/presets";
@@ -148,6 +154,10 @@ function namingSummary(o: NodeGroupOptions): string {
 /** Where a group's nodes come from, e.g. "2 条中转 + 1 个直连". */
 export function groupSourceText(g: NodeGroupItem | NodeGroupDraft): string {
   if (g.sourceAll) return "全部节点";
+  // [CUSTOM:static-proxy] START
+  const staticCount = g.staticProxyBindingIds?.length ?? 0;
+  const staticLabel = staticCount ? `${staticCount} 条静态 IP 组合` : "";
+  // [CUSTOM:static-proxy] END
 
   if (g.options.explicitLines) {
     const directCount = g.options.directIds?.length ?? 0;
@@ -157,6 +167,9 @@ export function groupSourceText(g: NodeGroupItem | NodeGroupDraft): string {
       relayCount ? `${relayCount} 条中转` : "",
       directCount ? `${directCount} 个直连` : "",
       g.sourceIds.length ? `${g.sourceIds.length} 个订阅源` : "",
+      // [CUSTOM:static-proxy] START
+      staticLabel,
+      // [CUSTOM:static-proxy] END
     ]
       .filter(Boolean)
       .join(" + ");
@@ -165,6 +178,9 @@ export function groupSourceText(g: NodeGroupItem | NodeGroupDraft): string {
   return [
     g.inboundIds.length ? `${g.inboundIds.length} 个节点` : "",
     g.sourceIds.length ? `${g.sourceIds.length} 个订阅源` : "",
+    // [CUSTOM:static-proxy] START
+    staticLabel,
+    // [CUSTOM:static-proxy] END
   ]
     .filter(Boolean)
     .join(" + ");
@@ -187,6 +203,9 @@ export function groupDraftFrom(g?: NodeGroupItem): NodeGroupDraft {
     sourceAll: g.sourceAll,
     inboundIds: g.inboundIds,
     sourceIds: g.sourceIds,
+    // [CUSTOM:static-proxy] START
+    staticProxyBindingIds: g.staticProxyBindingIds,
+    // [CUSTOM:static-proxy] END
     options: { ...EMPTY_GROUP_OPTIONS, ...g.options },
   };
 }
@@ -543,6 +562,28 @@ export function NodeGroupEditor({
 }) {
   const { t } = useI18n();
   const [page, setPage] = useState<GroupPage>("source");
+  // [CUSTOM:static-proxy] START
+  const [staticBindings, setStaticBindings] = useState<
+    StaticProxyBindingItem[]
+  >([]);
+
+  useEffect(() => {
+    let current = true;
+
+    void listStaticProxyBindings()
+      .then((res) => {
+        if (current)
+          setStaticBindings(res.code === 0 ? (res.data?.items ?? []) : []);
+      })
+      .catch(() => {
+        if (current) setStaticBindings([]);
+      });
+
+    return () => {
+      current = false;
+    };
+  }, []);
+  // [CUSTOM:static-proxy] END
   const [preview, setPreview] = useState<NodeGroupPreview | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -908,6 +949,38 @@ export function NodeGroupEditor({
                   }
                 }}
               />
+              {/* [CUSTOM:static-proxy] START */}
+              {staticBindings.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-default-600">
+                    静态 IP 组合
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {staticBindings.map((binding) => (
+                      <Checkbox
+                        key={binding.id}
+                        isSelected={
+                          draft.staticProxyBindingIds?.includes(binding.id) ??
+                          false
+                        }
+                        size="sm"
+                        onValueChange={(selected) => {
+                          const ids = draft.staticProxyBindingIds ?? [];
+
+                          set({
+                            staticProxyBindingIds: selected
+                              ? [...ids, binding.id]
+                              : ids.filter((id) => id !== binding.id),
+                          });
+                        }}
+                      >
+                        {binding.name}
+                      </Checkbox>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {/* [CUSTOM:static-proxy] END */}
               {draft.sourceAll ? (
                 <div className="space-y-2">
                   <div className="space-y-1.5">

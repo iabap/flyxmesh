@@ -16,6 +16,9 @@ import (
 
 	"go-backend/internal/http/response"
 	"go-backend/internal/kernel"
+	// [CUSTOM:static-proxy] START
+	"go-backend/internal/static_proxy"
+	// [CUSTOM:static-proxy] END
 	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 )
@@ -288,11 +291,13 @@ func (h *Handler) kernelViews(nodeID int64) ([]kernelView, error) {
 			Version:          k.Version,
 			InstalledVersion: k.InstalledVersion,
 			Status:           kernelStatusOnNode(k.Status, node),
-			LastError:        k.LastError,
-			Synced:           k.ConfigHash != "" && k.ConfigHash == k.AppliedHash,
-			Enabled:          k.Enabled == 1,
-			InboundCount:     counts[k.ID],
-			UpdatedTime:      k.UpdatedTime,
+			// [CUSTOM:static-proxy] START
+			LastError:    h.sanitizeStaticProxyKernelMessage(k.ID, k.LastError),
+			Synced:       k.ConfigHash != "" && k.ConfigHash == k.AppliedHash,
+			Enabled:      k.Enabled == 1,
+			InboundCount: counts[k.ID],
+			UpdatedTime:  k.UpdatedTime,
+			// [CUSTOM:static-proxy] END
 		}
 		if node != nil {
 			v.NodeName = node.Name
@@ -475,7 +480,9 @@ func (h *Handler) kernelControl(w http.ResponseWriter, r *http.Request) {
 		}, kernelCommandTimeout, false, false)
 		unlock()
 		if err != nil {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			// [CUSTOM:static-proxy] START
+			response.WriteJSON(w, response.ErrDefault(h.sanitizeStaticProxyKernelMessage(k.ID, err.Error())))
+			// [CUSTOM:static-proxy] END
 			return
 		}
 		h.refreshNodeKernelStatus(k.NodeID)
@@ -486,7 +493,9 @@ func (h *Handler) kernelControl(w http.ResponseWriter, r *http.Request) {
 		}, kernelCommandTimeout, false, true)
 		if err != nil && !req.Force {
 			unlock()
-			response.WriteJSON(w, response.ErrDefault("服务器卸载失败: "+err.Error()+"（可强制删除面板记录）"))
+			// [CUSTOM:static-proxy] START
+			response.WriteJSON(w, response.ErrDefault("服务器卸载失败: "+h.sanitizeStaticProxyKernelMessage(k.ID, err.Error())+"（可强制删除面板记录）"))
+			// [CUSTOM:static-proxy] END
 			return
 		}
 		if rows, lerr := h.repo.ListNodeInboundsByKernel(k.ID); lerr == nil {
@@ -518,11 +527,20 @@ func (h *Handler) kernelLogs(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("内核不存在"))
 		return
 	}
+	// [CUSTOM:static-proxy] START
+	restrictDiagnostics := h.staticProxyKernelDiagnosticsRestricted(k.ID)
+	// [CUSTOM:static-proxy] END
 	res, err := h.sendNodeCommandWithTimeout(k.NodeID, "KernelStatus", map[string]interface{}{
 		"logs": k.KernelType,
 	}, kernelCommandTimeout, false, false)
 	if err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		// [CUSTOM:static-proxy] START
+		message := err.Error()
+		if restrictDiagnostics || h.staticProxyKernelDiagnosticsRestricted(k.ID) {
+			message = staticProxyDiagnosticMessage(message)
+		}
+		response.WriteJSON(w, response.ErrDefault(message))
+		// [CUSTOM:static-proxy] END
 		return
 	}
 	var status agentKernelStatus
@@ -532,6 +550,14 @@ func (h *Handler) kernelLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, ks := range status.Kernels {
 		if ks.Type == k.KernelType {
+			// [CUSTOM:static-proxy] START
+			if restrictDiagnostics || h.staticProxyKernelDiagnosticsRestricted(k.ID) {
+				ks.Error = staticProxyDiagnosticMessage(ks.Error)
+				for i := range ks.Logs {
+					ks.Logs[i] = staticProxyDiagnosticMessage(ks.Logs[i])
+				}
+			}
+			// [CUSTOM:static-proxy] END
 			response.WriteJSON(w, response.OK(ks))
 			return
 		}
@@ -856,6 +882,14 @@ func (h *Handler) inboundSave(w http.ResponseWriter, r *http.Request, update boo
 		return
 	}
 	row.OutboundIPStrategy = in.OutboundIPStrategy
+	// [CUSTOM:static-proxy] START
+	if update {
+		if msg := h.checkInboundEditableWithStaticBindings(&row, k.KernelType, in); msg != "" {
+			response.WriteJSON(w, response.ErrDefault(msg))
+			return
+		}
+	}
+	// [CUSTOM:static-proxy] END
 	prevTargets := outboundTargets(row)
 	if err := h.setInboundRouting(&row, k.KernelType, k.Version, req.OutboundID, req.SplitRules, req.DefaultBlock); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -1491,6 +1525,12 @@ func (h *Handler) buildKernelApplyPayload(k *model.NodeKernel) (map[string]inter
 // buildKernelApplyPayloadWith takes realm forwards to force on or off
 // (realm.go).
 func (h *Handler) buildKernelApplyPayloadWith(k *model.NodeKernel, realmOverride map[int64]bool) (map[string]interface{}, string, error) {
+	// [CUSTOM:static-proxy] START
+	return h.buildKernelApplyPayloadSnapshot(k, realmOverride, nil)
+}
+
+func (h *Handler) buildKernelApplyPayloadSnapshot(k *model.NodeKernel, realmOverride map[int64]bool, snapshot *staticProxyApplySnapshot) (map[string]interface{}, string, error) {
+	// [CUSTOM:static-proxy] END
 	info, ok := kernel.Lookup(k.KernelType)
 	if !ok || !info.Implemented {
 		return nil, "", fmt.Errorf("暂不支持内核 %s", k.KernelType)
@@ -1560,6 +1600,12 @@ func (h *Handler) buildKernelApplyPayloadWith(k *model.NodeKernel, realmOverride
 	if enabled, proxyURL := h.getGithubProxyConfig(); enabled {
 		proxy = proxyURL
 	}
+	// [CUSTOM:static-proxy] START
+	staticProxyBindings, err := h.buildKernelStaticProxyBindings(k, time.Now(), snapshot)
+	if err != nil {
+		return nil, "", err
+	}
+	// [CUSTOM:static-proxy] END
 	rendered, err := kernel.RenderWith(k.KernelType, inbounds, kernel.RenderOptions{
 		RuleSetMirror:      proxy,
 		SingboxHTTPClient:  kernelCaps(k.Version).SingboxHTTPClient,
@@ -1567,6 +1613,9 @@ func (h *Handler) buildKernelApplyPayloadWith(k *model.NodeKernel, realmOverride
 		SingboxPreferGoDNS: kernelCaps(k.Version).SingboxPreferGoDNS,
 		NoUserMarks:        node != nil && nftCannotMark(node.NftError),
 		TrackOnlineIPs:     trackOnlineIPs,
+		// [CUSTOM:static-proxy] START
+		StaticProxyBindings: staticProxyBindings,
+		// [CUSTOM:static-proxy] END
 	})
 	if err != nil {
 		return nil, "", err
@@ -1811,6 +1860,17 @@ func (h *Handler) checkKernelVersionFits(kernelID int64, kernelType, version str
 			}
 		}
 	}
+	// [CUSTOM:static-proxy] START
+	if versionErr := static_proxy.ValidateKernelVersion(kernelType, version); versionErr != nil {
+		bindings, err := h.repo.ListStaticProxyBindingsByKernel(kernelID)
+		if err != nil {
+			return err
+		}
+		if len(bindings) > 0 {
+			return versionErr
+		}
+	}
+	// [CUSTOM:static-proxy] END
 	return nil
 }
 
@@ -1832,13 +1892,25 @@ func (h *Handler) applyKernelWith(kernelID int64, install bool, realmOverride ma
 	if k == nil {
 		return errors.New("内核不存在")
 	}
-	payload, hash, err := h.buildKernelApplyPayloadWith(k, realmOverride)
+	// [CUSTOM:static-proxy] START
+	sync, err := h.repo.GetStaticProxyKernelSync(k.ID)
+	if err != nil {
+		return err
+	}
+	snapshot := staticProxyApplySnapshot{Sync: sync}
+	payload, hash, err := h.buildKernelApplyPayloadSnapshot(k, realmOverride, &snapshot)
+	snapshot.Hash = hash
+	// [CUSTOM:static-proxy] END
 	now := time.Now().UnixMilli()
 	if err != nil {
+		// [CUSTOM:static-proxy] START
+		sanitizedErr := h.sanitizeStaticProxyKernelMessage(k.ID, err.Error())
 		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
-			"status": kernelStatusError, "last_error": err.Error(), "updated_time": now,
+			"status": kernelStatusError, "last_error": sanitizedErr, "updated_time": now,
 		})
-		return err
+		_ = h.recordStaticProxyKernelApplyResult(snapshot, err)
+		return errors.New(sanitizedErr)
+		// [CUSTOM:static-proxy] END
 	}
 	_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{"config_hash": hash, "updated_time": now})
 
@@ -1853,14 +1925,28 @@ func (h *Handler) applyKernelWith(kernelID int64, install bool, realmOverride ma
 		if strings.Contains(err.Error(), "不在线") {
 			status = kernelStatusPending
 		}
+		// [CUSTOM:static-proxy] START
+		sanitizedErr := h.sanitizeStaticProxyKernelMessage(k.ID, err.Error())
 		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
-			"status": status, "last_error": err.Error(), "updated_time": now,
+			"status": status, "last_error": sanitizedErr, "updated_time": now,
 		})
-		return err
+		_ = h.recordStaticProxyKernelApplyResult(snapshot, err)
+		return errors.New(sanitizedErr)
+		// [CUSTOM:static-proxy] END
 	}
 
 	var state agentKernelState
-	_ = remarshal(res.Data, &state)
+	// [CUSTOM:static-proxy] START
+	decodeErr := remarshal(res.Data, &state)
+	if snapshot.Sync != nil && (decodeErr != nil || state.Type != k.KernelType || state.ConfigHash != hash || state.Error != "") {
+		err := errors.New("内核配置未得到服务器确认")
+		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
+			"status": kernelStatusError, "last_error": err.Error(), "updated_time": now,
+		})
+		return h.recordStaticProxyKernelApplyResult(snapshot, err)
+	}
+	state.Error = h.sanitizeStaticProxyKernelMessage(k.ID, state.Error)
+	// [CUSTOM:static-proxy] END
 	fields := map[string]interface{}{
 		"applied_hash": hash,
 		"status":       kernelStateStatus(state, k.Enabled == 1),
@@ -1870,7 +1956,9 @@ func (h *Handler) applyKernelWith(kernelID int64, install bool, realmOverride ma
 	if state.Version != "" {
 		fields["installed_version"] = truncate(state.Version, 100)
 	}
-	return h.repo.UpdateNodeKernelFields(k.ID, fields)
+	// [CUSTOM:static-proxy] START
+	return h.recordStaticProxyKernelApplyResult(snapshot, h.repo.UpdateNodeKernelFields(k.ID, fields))
+	// [CUSTOM:static-proxy] END
 }
 
 func kernelStateStatus(state agentKernelState, enabled bool) string {
@@ -2015,6 +2103,9 @@ func (h *Handler) pollNodeKernels(nodeID int64, evenIfNone bool) {
 			continue
 		}
 		newStatus := kernelStateStatus(s, k.Enabled == 1)
+		// [CUSTOM:static-proxy] START
+		s.Error = h.sanitizeStaticProxyKernelMessage(k.ID, s.Error)
+		// [CUSTOM:static-proxy] END
 		if newStatus == kernelStatusError && k.Status != kernelStatusError {
 			msg := fmt.Sprintf("服务器：%s\n内核：%s", h.nodeLabel(nodeID), k.KernelType)
 			if s.Error != "" {

@@ -485,6 +485,18 @@ func (h *Handler) inboundRelayDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.refreshInboundWhitelist(rel.InboundID)
+	// [CUSTOM:static-proxy] START
+	affected, _ := h.repo.ListStaticProxyBindingsByInbound(rel.InboundID)
+	for _, binding := range affected {
+		if binding.SourceRelayID != nil && *binding.SourceRelayID == rel.ID {
+			if warnings := h.syncStaticProxyKernels([]int64{binding.TargetKernelID}); len(warnings) > 0 {
+				response.WriteJSON(w, response.R{Code: 0, Msg: "已删除，但服务器配置清理失败：" + strings.Join(warnings, "；"), TS: time.Now().UnixMilli()})
+				return
+			}
+			break
+		}
+	}
+	// [CUSTOM:static-proxy] END
 	response.WriteJSON(w, response.OKEmpty())
 }
 

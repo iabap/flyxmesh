@@ -4,11 +4,17 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Globe,
+  // [CUSTOM:static-proxy] START
+  GitMerge,
+  // [CUSTOM:static-proxy] END
   LayoutGrid,
   Link2,
   LogOut,
   Menu,
   Moon,
+  // [CUSTOM:static-proxy] START
+  Network as NetworkIcon,
+  // [CUSTOM:static-proxy] END
   Rss,
   Server,
   Settings,
@@ -78,6 +84,18 @@ export default function AdminLayout({
           label: t("中转"),
           icon: <Link2 className="h-4 w-4" strokeWidth={1.75} />,
         },
+        // [CUSTOM:static-proxy] START
+        {
+          path: "/static-proxy",
+          label: t("静态IP池"),
+          icon: <NetworkIcon className="h-4 w-4" strokeWidth={1.75} />,
+        },
+        {
+          path: "/static-proxy-bindings",
+          label: t("静态组合"),
+          icon: <GitMerge className="h-4 w-4" strokeWidth={1.75} />,
+        },
+        // [CUSTOM:static-proxy] END
         {
           path: "/subscription",
           section: t("分发"),

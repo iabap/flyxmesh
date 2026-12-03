@@ -38,6 +38,11 @@ type Endpoint struct {
 	// REALITY, so Mihomo may offer it. Mihomo requires server support, so
 	// it is only set for panel-built inbounds on a new enough Xray.
 	PostQuantumReality bool
+	// [CUSTOM:static-proxy] START
+	// StaticProxyBindingID marks endpoints backed by a server-side static
+	// proxy binding so dedupe and client-side chaining preserve them.
+	StaticProxyBindingID int64
+	// [CUSTOM:static-proxy] END
 }
 
 // hopRange is the port-hopping range clients may use for this endpoint.

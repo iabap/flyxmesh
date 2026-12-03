@@ -1320,6 +1320,9 @@ export interface NodeGroupItem {
   sourceAll: boolean;
   inboundIds: number[];
   sourceIds: number[];
+  // [CUSTOM:static-proxy] START
+  staticProxyBindingIds?: number[];
+  // [CUSTOM:static-proxy] END
   options: NodeGroupOptions;
   nodeCount: number;
   /** Subscriptions that list it. */
@@ -1331,6 +1334,9 @@ export interface NodeGroupDraft {
   sourceAll: boolean;
   inboundIds: number[];
   sourceIds: number[];
+  // [CUSTOM:static-proxy] START
+  staticProxyBindingIds?: number[];
+  // [CUSTOM:static-proxy] END
   options: NodeGroupOptions;
 }
 export interface NodeGroupPreview {

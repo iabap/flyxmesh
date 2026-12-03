@@ -37,6 +37,12 @@ func (r *Repository) ExportAll() (*model.BackupData, error) {
 	return r.exportBackupSnapshot(func(tx *Repository) (*model.BackupData, error) { return tx.exportAll() })
 }
 
+// [CUSTOM:static-proxy] START
+// Static proxy credentials are keyed to JWT_SECRET. The panel JSON backup
+// leaves the pool and bindings in the database. Back up the database and
+// store its JWT_SECRET separately to restore those rows.
+
+// [CUSTOM:static-proxy] END
 func (r *Repository) exportAll() (*model.BackupData, error) {
 	backup := &model.BackupData{Version: "1.0", ExportedAt: unixMilliNow()}
 

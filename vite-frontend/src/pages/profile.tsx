@@ -4,10 +4,16 @@ import { useNavigate } from "react-router-dom";
 import {
   ChevronRight,
   Fingerprint,
+  // [CUSTOM:static-proxy] START
+  GitMerge,
+  // [CUSTOM:static-proxy] END
   Github,
   KeyRound,
   Languages,
   LogOut,
+  // [CUSTOM:static-proxy] START
+  Network as NetworkIcon,
+  // [CUSTOM:static-proxy] END
   Settings,
   Share2,
   Users,
@@ -244,6 +250,22 @@ export default function ProfilePage() {
 
   // On phones the sidebar is gone; these are its admin pages.
   const shortcuts: RowItem[] = [
+    // [CUSTOM:static-proxy] START
+    {
+      key: "/static-proxy",
+      label: t("静态 IP 池"),
+      description: t("纳管静态住宅/ISP 代理与测活"),
+      icon: NetworkIcon,
+      onPress: go("/static-proxy"),
+    },
+    {
+      key: "/static-proxy-bindings",
+      label: t("静态 IP 组合"),
+      description: t("前置线路与静态 IP 自由组合"),
+      icon: GitMerge,
+      onPress: go("/static-proxy-bindings"),
+    },
+    // [CUSTOM:static-proxy] END
     {
       key: "/user",
       label: t("用户管理"),

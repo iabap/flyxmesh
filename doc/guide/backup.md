@@ -38,3 +38,11 @@
 - 延迟和监控的历史数据
 
 需要连同这些一起备份，直接备份数据库：SQLite 是部署目录里的数据文件（更新面板时安装脚本会自动备份到 `backups/`），PostgreSQL 见 [PostgreSQL](./postgresql.md) 的“数据备份与恢复”。
+
+<!-- [CUSTOM:static-proxy] START -->
+### 静态 IP 池与组合
+
+面板的 JSON 和 Gist 备份均不包含静态 IP 池、组合及其节点组关联。迁移这些记录时，请备份完整数据库。SQLite 可在停止面板后复制数据库，或使用 SQLite 的在线备份功能。PostgreSQL 可使用 [pg_dump](./postgresql.md)。
+
+恢复时需要使用原部署的 `JWT_SECRET`，用于解密已保存的上游密码和组合凭据。请将该配置与数据库备份分开保存，并限制两者的访问权限。
+<!-- [CUSTOM:static-proxy] END -->

@@ -273,6 +273,12 @@ func autoMigrateModels(db *gorm.DB) error {
 		&model.NodeGroup{},
 		&model.NodeLatencySample{},
 		&model.NodeUptime{},
+		// [CUSTOM:static-proxy] START
+		&model.StaticProxy{},
+		&model.StaticProxyBinding{},
+		&model.StaticProxyBindingGroup{},
+		&model.StaticProxyKernelSync{},
+		// [CUSTOM:static-proxy] END
 	}
 
 	if db.Dialector.Name() != "sqlite" {

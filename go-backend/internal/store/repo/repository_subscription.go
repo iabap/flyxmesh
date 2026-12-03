@@ -271,11 +271,26 @@ func (r *Repository) SaveSubscription(s *model.Subscription) error {
 	}
 	// Traffic columns are only changed by the counter updates, so a save
 	// based on a stale read cannot drop traffic counted meanwhile.
-	if s.ID == 0 {
-		return r.db.Create(s).Error
-	}
-	// The display order only changes through UpdateSubscriptionOrder.
-	return r.db.Omit("upload_bytes", "download_bytes", "traffic_reset_time", "traffic_since", "inx").Save(s).Error
+	// [CUSTOM:static-proxy] START
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		var before model.Subscription
+		if s.ID == 0 {
+			if err := tx.Create(s).Error; err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&before, s.ID).Error; err != nil {
+				return err
+			}
+			err := tx.Model(&model.Subscription{}).Where("id = ?", s.ID).Select("*").
+				Omit("id", "upload_bytes", "download_bytes", "traffic_reset_time", "traffic_since", "inx").Updates(s).Error
+			if err != nil {
+				return err
+			}
+		}
+		return markStaticSubscriptionGroupsPendingTx(tx, unixMilliNow(), before.GroupIDs, s.GroupIDs)
+	})
+	// [CUSTOM:static-proxy] END
 }
 
 // NextSubscriptionInx is the display order that puts a new subscription last.
@@ -322,7 +337,19 @@ func (r *Repository) DeleteSubscription(id int64) error {
 		if err := tx.Where("subscription_id = ?", id).Delete(&model.SubscriptionPullLog{}).Error; err != nil {
 			return err
 		}
-		return tx.Where("id = ?", id).Delete(&model.Subscription{}).Error
+		// [CUSTOM:static-proxy] START
+		var before model.Subscription
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&before, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if err := tx.Delete(&before).Error; err != nil {
+			return err
+		}
+		return markStaticSubscriptionGroupsPendingTx(tx, unixMilliNow(), before.GroupIDs)
+		// [CUSTOM:static-proxy] END
 	})
 }
 

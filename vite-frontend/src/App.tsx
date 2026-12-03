@@ -45,6 +45,12 @@ const PanelSharingPage = lazy(() => import("@/pages/panel-sharing"));
 const GithubCallbackPage = lazy(() => import("@/pages/github-callback"));
 const UserPage = lazy(() => import("@/pages/user"));
 const MySubscriptionPage = lazy(() => import("@/pages/my-subscription"));
+// [CUSTOM:static-proxy] START
+const StaticProxyPoolPage = lazy(() => import("@/pages/static_proxy/pool"));
+const StaticProxyBindingsPage = lazy(
+  () => import("@/pages/static_proxy/bindings"),
+);
+// [CUSTOM:static-proxy] END
 
 let pagesPreloaded = false;
 
@@ -321,6 +327,24 @@ function App() {
         }
         path="/relay"
       />
+      {/* [CUSTOM:static-proxy] START */}
+      <Route
+        element={
+          <ProtectedRoute adminOnly>
+            <StaticProxyPoolPage />
+          </ProtectedRoute>
+        }
+        path="/static-proxy"
+      />
+      <Route
+        element={
+          <ProtectedRoute adminOnly>
+            <StaticProxyBindingsPage />
+          </ProtectedRoute>
+        }
+        path="/static-proxy-bindings"
+      />
+      {/* [CUSTOM:static-proxy] END */}
       <Route
         element={
           <ProtectedRoute adminOnly>

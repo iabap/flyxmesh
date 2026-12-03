@@ -7,7 +7,13 @@ import (
 
 type obj = map[string]interface{}
 
+// [CUSTOM:static-proxy] START
 func renderXray(inbounds []Inbound) (string, error) {
+	return renderXrayWith(inbounds, RenderOptions{})
+}
+
+func renderXrayWith(inbounds []Inbound, opts RenderOptions) (string, error) {
+	// [CUSTOM:static-proxy] END
 	list := make([]interface{}, 0, len(inbounds))
 	for _, in := range inbounds {
 		item, err := xrayInbound(in)
@@ -43,6 +49,11 @@ func renderXray(inbounds []Inbound) (string, error) {
 	if len(rules) > 0 {
 		cfg["routing"] = obj{"rules": rules}
 	}
+	// [CUSTOM:static-proxy] START
+	if err := injectXrayStaticProxies(cfg, inbounds, opts.StaticProxyBindings); err != nil {
+		return "", err
+	}
+	// [CUSTOM:static-proxy] END
 	if err := applyOutboundIPPolicies(TypeXray, cfg, inbounds, false); err != nil {
 		return "", err
 	}

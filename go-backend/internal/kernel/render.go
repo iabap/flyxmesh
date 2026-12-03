@@ -64,6 +64,11 @@ type RenderOptions struct {
 	// TrackOnlineIPs enables info-level connection logging on sing-box so the
 	// agent can track active client IPs per subscription user.
 	TrackOnlineIPs bool
+	// [CUSTOM:static-proxy] START
+	// StaticProxyBindings injects per-binding inbound users, deduplicated
+	// SOCKS5/HTTP outbounds, and high-priority routing rules.
+	StaticProxyBindings []StaticProxyKernelBinding
+	// [CUSTOM:static-proxy] END
 }
 
 // Render produces the kernel configuration for the given enabled inbounds.
@@ -104,7 +109,9 @@ func RenderWith(kernelType string, inbounds []Inbound, opts RenderOptions) (Rend
 	var out Rendered
 	switch kernelType {
 	case TypeXray:
-		content, err := renderXray(sorted)
+		// [CUSTOM:static-proxy] START
+		content, err := renderXrayWith(sorted, opts)
+		// [CUSTOM:static-proxy] END
 		if err != nil {
 			return Rendered{}, err
 		}

@@ -84,6 +84,11 @@ func renderSingbox(inbounds []Inbound, opts RenderOptions) (string, error) {
 		}
 		cfg["route"] = route
 	}
+	// [CUSTOM:static-proxy] START
+	if err := injectSingboxStaticProxies(cfg, inbounds, opts.StaticProxyBindings); err != nil {
+		return "", err
+	}
+	// [CUSTOM:static-proxy] END
 	if err := applyOutboundIPPolicies(TypeSingbox, cfg, inbounds, opts.SingboxPreferGoDNS); err != nil {
 		return "", err
 	}

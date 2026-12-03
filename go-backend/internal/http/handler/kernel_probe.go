@@ -15,6 +15,9 @@ import (
 
 	"go-backend/internal/http/response"
 	"go-backend/internal/kernel"
+	// [CUSTOM:static-proxy] START
+	"go-backend/internal/static_proxy"
+	// [CUSTOM:static-proxy] END
 	"go-backend/internal/store/model"
 )
 
@@ -228,6 +231,23 @@ func probeInboundAt(ctx context.Context, host string, port int) (reachProbe, err
 	}
 	return reachProbe{OK: true, LatencyMs: latency, CheckedAt: time.Now().UnixMilli()}, nil
 }
+
+// [CUSTOM:static-proxy] START
+func probePublicStaticProxyEntry(ctx context.Context, host string, port int) (reachProbe, error) {
+	ctx, cancel := context.WithTimeout(ctx, reachProbeTimeout)
+	defer cancel()
+	addr, _, err := static_proxy.ResolvePublicProbeAddress(ctx, host, port)
+	if err != nil {
+		return reachProbe{Skipped: true, CheckedAt: time.Now().UnixMilli()}, err
+	}
+	pinnedHost, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return reachProbe{}, errors.New("代理地址无效")
+	}
+	return probeInboundAt(ctx, pinnedHost, port)
+}
+
+// [CUSTOM:static-proxy] END
 
 // probeInboundFromNode is the fallback when the panel cannot route to a
 // built inbound: its own node dials the address. That confirms the kernel

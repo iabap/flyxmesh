@@ -213,7 +213,9 @@ func applyOutboundIPPolicies(kernelType string, cfg obj, inbounds []Inbound, pre
 		}
 		// Chain/split proxy outbounds are already unique to this inbound.
 		for tag, ob := range byTag {
-			if tag == chainTag(in) || strings.HasPrefix(tag, chainTag(in)+"-") {
+			// [CUSTOM:static-proxy] START
+			if tag == chainTag(in) || strings.HasPrefix(tag, chainTag(in)+"-") || isStaticProxyOutboundForInbound(tag, in) {
+				// [CUSTOM:static-proxy] END
 				if err := patch(ob); err != nil {
 					unreachable[tag] = true
 				}

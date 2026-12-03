@@ -453,6 +453,14 @@ func (h *Handler) syncSubscriptions(now time.Time) {
 			// affected kernel, including a partially successful multi-node apply.
 			continue
 		}
+		// [CUSTOM:static-proxy] START
+		if spInbounds := h.staticProxyInboundIDsForSub(s); len(spInbounds) > 0 {
+			if err := h.applyKernelsForInbounds(spInbounds); err != nil {
+				log.Printf("subscription %d static proxy kernel push failed: %v", s.ID, err)
+				continue
+			}
+		}
+		// [CUSTOM:static-proxy] END
 		_ = h.repo.UpdateSubscriptionApplied(s.ID, active)
 	}
 }
@@ -798,6 +806,9 @@ func (h *Handler) subscriptionSave(w http.ResponseWriter, r *http.Request) {
 		}
 		if isShare(s) {
 			before = c.inboundIDs(s)
+			// [CUSTOM:static-proxy] START
+			before = append(before, h.staticProxyInboundIDsForSub(s)...)
+			// [CUSTOM:static-proxy] END
 		}
 	} else {
 		s = &model.Subscription{Token: randomHex(16), Enabled: 1, CreatedTime: now.UnixMilli(), TrafficSince: now.UnixMilli()}
@@ -871,6 +882,9 @@ func (h *Handler) subscriptionSave(w http.ResponseWriter, r *http.Request) {
 	push := before
 	if isShare(s) {
 		push = append(push, c.inboundIDs(s)...)
+		// [CUSTOM:static-proxy] START
+		push = append(push, h.staticProxyInboundIDsForSub(s)...)
+		// [CUSTOM:static-proxy] END
 	}
 	var names map[int64]string
 	if s.UserID > 0 {
@@ -902,6 +916,9 @@ func (h *Handler) subscriptionDelete(w http.ResponseWriter, r *http.Request) {
 		if c, err := h.loadSubContext(); err == nil {
 			push = c.inboundIDs(s)
 		}
+		// [CUSTOM:static-proxy] START
+		push = append(push, h.staticProxyInboundIDsForSub(s)...)
+		// [CUSTOM:static-proxy] END
 	}
 	if err := h.repo.DeleteSubscription(id); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -948,6 +965,9 @@ func (h *Handler) resetSubscriptionLink(s *model.Subscription) (*subContext, []i
 	var push []int64
 	if isShare(s) {
 		push = c.inboundIDs(s)
+		// [CUSTOM:static-proxy] START
+		push = append(push, h.staticProxyInboundIDsForSub(s)...)
+		// [CUSTOM:static-proxy] END
 	}
 	return c, push, nil
 }
@@ -1300,6 +1320,9 @@ func (h *Handler) subscriptionBatch(w http.ResponseWriter, r *http.Request) {
 		updated++
 		if needsPush && isShare(s) {
 			push = append(push, c.inboundIDs(s)...)
+			// [CUSTOM:static-proxy] START
+			push = append(push, h.staticProxyInboundIDsForSub(s)...)
+			// [CUSTOM:static-proxy] END
 		}
 	}
 

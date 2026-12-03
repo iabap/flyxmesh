@@ -147,6 +147,18 @@ func (r *Repository) DeleteNodeKernel(id int64) error {
 		return errors.New("repository not initialized")
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		// [CUSTOM:static-proxy] START
+		var kernel model.NodeKernel
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Find(&kernel).Error; err != nil {
+			return err
+		}
+		if err := deleteStaticProxyBindingsWhereTx(tx, "target_kernel_id = ?", id); err != nil {
+			return err
+		}
+		if err := tx.Where("kernel_id = ?", id).Delete(&model.StaticProxyKernelSync{}).Error; err != nil {
+			return err
+		}
+		// [CUSTOM:static-proxy] END
 		var ids []int64
 		if err := tx.Model(&model.NodeInbound{}).Where("kernel_id = ?", id).Pluck("id", &ids).Error; err != nil {
 			return err
@@ -167,6 +179,18 @@ func (r *Repository) DeleteNodeKernel(id int64) error {
 }
 
 func deleteNodeKernelsTx(tx *gorm.DB, nodeID int64) error {
+	// [CUSTOM:static-proxy] START
+	var kernels []model.NodeKernel
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("node_id = ?", nodeID).Order("id").Find(&kernels).Error; err != nil {
+		return err
+	}
+	if err := deleteStaticProxyBindingsWhereTx(tx, "target_node_id = ?", nodeID); err != nil {
+		return err
+	}
+	if err := tx.Where("node_id = ?", nodeID).Delete(&model.StaticProxyKernelSync{}).Error; err != nil {
+		return err
+	}
+	// [CUSTOM:static-proxy] END
 	var ids []int64
 	if err := tx.Model(&model.NodeInbound{}).Where("node_id = ?", nodeID).Pluck("id", &ids).Error; err != nil {
 		return err
@@ -277,6 +301,18 @@ func (r *Repository) DeleteNodeInbound(id int64) error {
 		return errors.New("repository not initialized")
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		// [CUSTOM:static-proxy] START
+		var inbound model.NodeInbound
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Find(&inbound).Error; err != nil {
+			return err
+		}
+		if _, err := markStaticProxyBindingsPendingTx(tx, "target_inbound_id = ?", []interface{}{id}, unixMilliNow()); err != nil {
+			return err
+		}
+		if err := deleteStaticProxyBindingsWhereTx(tx, "target_inbound_id = ?", id); err != nil {
+			return err
+		}
+		// [CUSTOM:static-proxy] END
 		if err := tx.Where("inbound_id = ?", id).Delete(&model.NodeInboundCounter{}).Error; err != nil {
 			return err
 		}
@@ -629,7 +665,14 @@ func (r *Repository) DeleteInboundRelay(id int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
-	return r.db.Where("id = ?", id).Delete(&model.NodeInboundRelay{}).Error
+	// [CUSTOM:static-proxy] START
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if _, err := markStaticProxyBindingsPendingTx(tx, "source_relay_id = ?", []interface{}{id}, unixMilliNow()); err != nil {
+			return err
+		}
+		return tx.Where("id = ?", id).Delete(&model.NodeInboundRelay{}).Error
+	})
+	// [CUSTOM:static-proxy] END
 }
 
 // ForwardEntries lists the public host:port pairs of a forward's entry nodes.

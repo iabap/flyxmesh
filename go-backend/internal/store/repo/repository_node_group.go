@@ -51,7 +51,17 @@ func (r *Repository) DeleteNodeGroup(id int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
-	return r.db.Where("id = ?", id).Delete(&model.NodeGroup{}).Error
+	// [CUSTOM:static-proxy] START
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("id = ?", id).Delete(&model.NodeGroup{}).Error; err != nil {
+			return err
+		}
+		if err := markStaticSubscriptionGroupsPendingTx(tx, unixMilliNow(), FormatGroupIDs([]int64{id})); err != nil {
+			return err
+		}
+		return tx.Where("node_group_id = ?", id).Delete(&model.StaticProxyBindingGroup{}).Error
+	})
+	// [CUSTOM:static-proxy] END
 }
 
 // UpdateNodeGroupOrder sets the groups' display order.

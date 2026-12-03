@@ -99,9 +99,16 @@ func (r *Repository) UpdateForwardStatus(forwardID int64, status int, now int64)
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
-	return r.db.Model(&model.Forward{}).Where("id = ?", forwardID).Updates(map[string]interface{}{
-		"status": status, "updated_time": now,
-	}).Error
+	// [CUSTOM:static-proxy] START
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.Forward{}).Where("id = ?", forwardID).Updates(map[string]interface{}{
+			"status": status, "updated_time": now,
+		}).Error; err != nil {
+			return err
+		}
+		return markStaticForwardKernelsPendingTx(tx, forwardID, now)
+	})
+	// [CUSTOM:static-proxy] END
 }
 
 func (r *Repository) ListActiveForwardsByUserTunnel(userID, tunnelID int64) ([]model.ForwardRecord, error) {
