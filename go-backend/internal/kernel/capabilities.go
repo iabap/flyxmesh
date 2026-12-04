@@ -266,7 +266,7 @@ var catalog = []Info{
 			// Built-in Snell server, sing-box 1.14+.
 			{Protocol: ProtocolSnell, Transports: []TransportCap{{Type: TransportTCP, Securities: []string{SecurityNone, SecurityShadowTLS}}}},
 			{Protocol: ProtocolSOCKS, Transports: []TransportCap{{Type: TransportTCP, Securities: []string{SecurityNone}}}},
-			{Protocol: ProtocolHTTP, Transports: []TransportCap{{Type: TransportTCP, Securities: []string{SecurityNone}}}},
+			{Protocol: ProtocolHTTP, Transports: []TransportCap{{Type: TransportTCP, Securities: []string{SecurityNone, SecurityTLS}}}},
 			{Protocol: ProtocolWireGuard, Transports: []TransportCap{{Type: TransportUDP, Securities: []string{SecurityNone}}}},
 		},
 	},

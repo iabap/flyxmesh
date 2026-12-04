@@ -286,3 +286,19 @@ doc/.vitepress/cache/
 
 # Playwright output
 test-results/
+
+# PxLocal portable runtime files and build output
+/pxlocal-client/dist/
+/pxlocal-client/pxlocal-client
+/pxlocal-client/PxLocal.exe
+/pxlocal-client/FLYXMESH.exe
+/pxlocal-client/pxlocal.json
+/pxlocal-client/proxy-backup.json
+/pxlocal-client/.pxlocal-*.tmp
+/pxlocal-client/config.json
+/pxlocal-client/rules.json
+/pxlocal-client/settings.json
+/pxlocal-client/.pxlocal.lock
+/pxlocal-client/cores/
+/pxlocal-client/runtime/
+/pxlocal-client/.cache/

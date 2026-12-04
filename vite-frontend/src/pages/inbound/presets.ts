@@ -316,6 +316,15 @@ export const PRESETS: Preset[] = [
     security: "none",
   },
   {
+    key: "https",
+    label: "HTTPS 代理",
+    description: "标准 HTTPS 正向代理，可在 FLYXMESH 中使用",
+    protocol: "http",
+    transport: "tcp",
+    security: "tls",
+    certMode: "acme",
+  },
+  {
     key: "snell",
     label: "Snell",
     description: "Surge 专用协议",

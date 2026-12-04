@@ -146,6 +146,21 @@ func proxyURI(e Endpoint) (string, bool) {
 			q.Set("insecure", "1")
 		}
 		return "anytls://" + url.PathEscape(p.str("password")) + "@" + hp + "/?" + q.Encode() + frag, true
+	case "http":
+		if !p.flag("tls") {
+			return "", false
+		}
+		u := url.URL{Scheme: "https", Host: hp, Fragment: e.Name}
+		if name := p.str("username"); name != "" {
+			u.User = url.UserPassword(name, p.str("password"))
+		}
+		q := url.Values{}
+		setIf(q, "sni", p.serverName())
+		if p.flag("skip-cert-verify") {
+			q.Set("insecure", "1")
+		}
+		u.RawQuery = q.Encode()
+		return u.String(), true
 	case "socks5":
 		auth := ""
 		if u := p.str("username"); u != "" {

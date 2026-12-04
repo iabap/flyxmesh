@@ -57,6 +57,7 @@ const (
 	FormatBase64  = "base64"
 	FormatClash   = "clash"
 	FormatSingbox = "singbox"
+	FormatPxLocal = "pxlocal"
 	FormatSurge   = "surge"
 	// FormatStash is a Clash profile for Stash: its rule sets are YAML,
 	// since only Mihomo reads .mrs, and it leaves out Mihomo-only settings.
@@ -210,6 +211,13 @@ func clientProxy(e Endpoint) (Proxy, bool) {
 		p["type"], p["username"], p["password"], p["udp"] = "socks5", s.Username, s.Password, true
 	case ProtocolHTTP:
 		p["type"], p["username"], p["password"] = "http", s.Username, s.Password
+		if e.Inbound.Security.Type == SecurityTLS {
+			p["tls"] = true
+			p.set("sni", e.Inbound.Security.SNI)
+			if e.selfSigned() {
+				p["skip-cert-verify"] = true
+			}
+		}
 	case ProtocolWireGuard:
 		p["type"] = "wireguard"
 		p["ip"] = s.PeerAddress
@@ -740,6 +748,11 @@ func FormatForUserAgent(ua string) string {
 // Subscription renders every supported endpoint in the requested format and
 // returns the body with its content type.
 func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string, string, error) {
+	if format == FormatPxLocal {
+		nodes := uniqueNames(ApplySubOptions(endpoints, opts), false)
+		body, err := pxLocalProfile(nodes, opts)
+		return body, "application/json; charset=utf-8", err
+	}
 	// Stash reads Mihomo templates: without one of its own it takes the
 	// Mihomo template, unless that uses .mrs rule sets Stash cannot read.
 	if format == FormatStash && strings.TrimSpace(opts.Templates[TemplateStash]) == "" {

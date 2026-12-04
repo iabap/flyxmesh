@@ -546,7 +546,9 @@ export function InboundFormModal({
                   />
                 </div>
 
-                {(form.protocol === "socks" || form.protocol === "http") && (
+                {(form.protocol === "socks" ||
+                  (form.protocol === "http" &&
+                    form.securityType === "none")) && (
                   <p className="text-xs text-warning">
                     {PROTOCOL_LABELS[form.protocol]}
                     不加密，流量和密码都是明文，适合内网或经加密线路中转后使用
@@ -555,6 +557,12 @@ export function InboundFormModal({
                 {form.securityType === "tls" && (
                   <div className="space-y-3 rounded-lg border border-divider p-3">
                     <p className="text-sm font-medium">TLS</p>
+                    {form.protocol === "http" && (
+                      <p className="text-xs text-default-500">
+                        标准 HTTPS 正向代理，支持 ACME、自签或证书文件。可通过
+                        FLYXMESH 订阅导入。
+                      </p>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <Input
                         label="域名 (SNI)"
@@ -687,7 +695,8 @@ export function InboundFormModal({
                       </div>
                     )}
                     {form.protocol !== "hysteria2" &&
-                      form.protocol !== "tuic" && (
+                      form.protocol !== "tuic" &&
+                      form.protocol !== "http" && (
                         <Input
                           label="ALPN（可选）"
                           placeholder="h2,http/1.1"

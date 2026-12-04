@@ -504,8 +504,16 @@ func normalizeSettings(in *Inbound) error {
 		s.Method, s.Flow = "", ""
 	case ProtocolSOCKS, ProtocolHTTP:
 		s.Username = strings.TrimSpace(s.Username)
+		httpsProxy := in.Protocol == ProtocolHTTP && in.Security.Type == SecurityTLS
 		if s.Username == "" {
-			s.Username = "u" + RealityShortID()[:8]
+			prefix := "u"
+			if httpsProxy {
+				prefix = "http-"
+			}
+			s.Username = prefix + RealityShortID()[:8]
+		}
+		if httpsProxy && subscriptionProxyUserPattern.MatchString(s.Username) {
+			return errors.New("HTTPS 代理的 u + 数字格式用户名保留给订阅用户")
 		}
 		if !naiveUserPattern.MatchString(s.Username) {
 			return errors.New("用户名只能包含字母、数字和 -_，长度 1-32")
@@ -722,6 +730,8 @@ const snellV6MinPSK = 12
 // off (faster, easier to fingerprint).
 const SnellModeUnshaped = "unshaped"
 
+var subscriptionProxyUserPattern = regexp.MustCompile(`^u[0-9]+$`)
+
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func normalizeSecurity(in *Inbound) error {
@@ -759,6 +769,9 @@ func normalizeSecurity(in *Inbound) error {
 		quic := in.Protocol == ProtocolHysteria2 || in.Protocol == ProtocolTUIC
 		if quic {
 			sec.ALPN = []string{"h3"}
+		}
+		if in.Protocol == ProtocolHTTP {
+			sec.ALPN = []string{"http/1.1"}
 		}
 		if sec.SNI == "" && (quic || in.Protocol == ProtocolAnyTLS) {
 			sec.SNI = DefaultQUICSNI

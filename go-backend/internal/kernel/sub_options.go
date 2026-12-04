@@ -11,6 +11,9 @@ import (
 // fixed order: filter → rename → flag → prefix → dedupe → sort → script;
 // region groups are added when the profile is rendered.
 type SubOptions struct {
+	// ProfileName identifies the subscription in the PxLocal export.
+	ProfileName         string
+	PxLocalSubscription *PxLocalSubscription
 	// Lines keeps "relay" or "direct" endpoints only; "" keeps both.
 	// "prefer_relay" hides each inbound's direct endpoint when that same
 	// inbound has a relay, before applying the other filters.

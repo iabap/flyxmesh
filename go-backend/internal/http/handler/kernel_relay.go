@@ -697,6 +697,11 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	const updateIntervalHours = 12
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", up, down, total, expire))
+	w.Header().Set("Profile-Update-Interval", strconv.Itoa(updateIntervalHours))
+
 	pullBlocked := false
 	if r.Method == http.MethodGet {
 		pullBlocked = h.checkAndRecordSubscriptionPull(sub, r, format, now)
@@ -711,13 +716,24 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 		reason = "⚠️ 订阅拉取 IP 数量超限，请联系管理员"
 	}
 	if reason != "" {
+		if format == kernel.FormatPxLocal || format == kernel.FormatClash && r.Header.Get("X-Flyxmesh-Subscription") == "1" {
+			http.Error(w, reason, http.StatusForbidden)
+			return
+		}
 		body, contentType, err = kernel.Subscription(format, nil, kernel.SubOptions{Notices: []string{reason}})
 	} else {
 		p := parsePipeline(sub.Options)
 		opts := h.subOptions(p)
+		opts.ProfileName = sub.Name
 		opts.SingboxSnell = kernel.SingboxClientHasSnell(r.UserAgent())
 		if p.InfoNodes {
 			opts.Notices = kernel.InfoNotices(sub.ExpireTime, up+down, total)
+		}
+		if format == kernel.FormatPxLocal {
+			opts.PxLocalSubscription = &kernel.PxLocalSubscription{
+				UploadBytes: up, DownloadBytes: down, TotalBytes: total, ExpireTime: expire,
+				UpdateIntervalHours: updateIntervalHours, Notices: opts.Notices,
+			}
 		}
 		body, contentType, err = kernel.Subscription(format, h.subNodes(c, sub), opts)
 	}
@@ -727,9 +743,6 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", up, down, total, expire))
-	w.Header().Set("Profile-Update-Interval", "12")
 	// Clients use the file name as the profile name.
 	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(sub.Name))
 	if r.Method == http.MethodHead {

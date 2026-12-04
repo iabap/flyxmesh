@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,12 +74,27 @@ func (h *Handler) openStaticProxySubscription(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	const updateIntervalHours = 12
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Profile-Update-Interval", strconv.Itoa(updateIntervalHours))
+	var expire int64
+	if proxy != nil && proxy.ExpiresAt != nil {
+		expire = *proxy.ExpiresAt / 1000
+	}
+	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=0; total=0; expire=%d", expire))
+	if notice != "" && (format == kernel.FormatPxLocal || format == kernel.FormatClash && r.Header.Get("X-Flyxmesh-Subscription") == "1") {
+		http.Error(w, notice, http.StatusForbidden)
+		return
+	}
+
 	var body, contentType string
 	if notice != "" {
 		body, contentType, err = kernel.Subscription(format, nil, kernel.SubOptions{Notices: []string{notice}})
 	} else {
 		body, contentType, err = kernel.Subscription(format, endpoints, kernel.SubOptions{
-			SingboxSnell: kernel.SingboxClientHasSnell(r.UserAgent()),
+			ProfileName:         h.staticProxyPublicName(b),
+			PxLocalSubscription: &kernel.PxLocalSubscription{UpdateIntervalHours: updateIntervalHours, ExpireTime: expire},
+			SingboxSnell:        kernel.SingboxClientHasSnell(r.UserAgent()),
 		})
 	}
 	if err != nil {
@@ -86,8 +103,6 @@ func (h *Handler) openStaticProxySubscription(w http.ResponseWriter, r *http.Req
 	}
 
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Profile-Update-Interval", "12")
 	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(h.staticProxyPublicName(b)))
 	if r.Method == http.MethodHead {
 		return

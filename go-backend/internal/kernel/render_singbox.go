@@ -293,7 +293,7 @@ func singboxTLS(in Inbound, acme *acmeProviders) (obj, error) {
 			// protocol". Advertise the usual web ALPN next to it.
 			if len(sec.ALPN) == 0 && sec.ACMEDNS == "" {
 				tls["alpn"] = []string{"h2", "http/1.1"}
-				if in.Transport.Type == TransportWS {
+				if in.Transport.Type == TransportWS || in.Protocol == ProtocolHTTP {
 					tls["alpn"] = []string{"http/1.1"}
 				}
 			}

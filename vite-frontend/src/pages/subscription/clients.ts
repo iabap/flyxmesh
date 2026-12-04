@@ -12,6 +12,13 @@ export interface SubClient {
 
 const enc = encodeURIComponent;
 
+export const PXLOCAL_CLIENT: SubClient = {
+  key: "pxlocal",
+  label: "FLYXMESH (Windows 绿色版)",
+  format: "pxlocal",
+  importURL: null,
+};
+
 export const SUB_CLIENTS: SubClient[] = [
   {
     key: "clash",

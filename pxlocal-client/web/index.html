@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>FLYXMESH</title>
+  <link rel="icon" href="/brand.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar" aria-label="FLYXMESH">
+    <div class="sidebar-identity">
+      <a class="brand" href="/" data-tab="overview" aria-label="FLYXMESH 概览">
+        <img class="brand-icon" src="/brand.svg" alt="">FLYXMESH
+      </a>
+      <span class="status" id="status" role="status"><i></i><span>正在连接</span></span>
+    </div>
+    <nav role="tablist" aria-label="主导航" aria-orientation="vertical">
+      <button id="tab-overview" role="tab" aria-selected="true" aria-controls="overview" data-tab="overview"><span class="nav-icon" aria-hidden="true">&#xe80f;</span>概览与连接</button>
+      <button id="tab-profiles" role="tab" aria-selected="false" aria-controls="profiles" data-tab="profiles"><span class="nav-icon" aria-hidden="true">&#xe950;</span>服务器配置</button>
+      <button id="tab-rules" role="tab" aria-selected="false" aria-controls="rules" data-tab="rules"><span class="nav-icon" aria-hidden="true">&#xe8cb;</span>分流规则</button>
+      <button id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs"><span class="nav-icon" aria-hidden="true">&#xe9d5;</span>运行日志与诊断</button>
+    </nav>
+    <div class="sidebar-controls">
+      <div id="engine-label" class="control-label">代理内核</div>
+      <div class="switch engine-switch" role="group" aria-labelledby="engine-label">
+        <button data-engine="https" aria-pressed="false">内置 HTTPS</button><button data-engine="mihomo" aria-pressed="false">Mihomo</button>
+      </div>
+      <div id="mode-label" class="control-label">分流模式</div>
+      <div class="switch" id="modes" role="group" aria-labelledby="mode-label">
+        <button data-mode="rule" aria-pressed="false">规则分流</button><button data-mode="global" aria-pressed="false">全局代理</button><button data-mode="direct" aria-pressed="false">全局直连</button>
+      </div>
+      <button id="toggle" class="primary" disabled>启动代理</button>
+      <button id="theme" class="quiet" aria-pressed="false"><span aria-hidden="true">◐</span> 深色主题</button>
+    </div>
+  </aside>
+  <main>
+    <div id="fault-box" class="warning" hidden>
+      <span id="fault" role="alert"></span>
+      <button id="fallback" type="button" hidden>切回内置 HTTPS 并启动</button>
+    </div>
+    <section id="overview" role="tabpanel" aria-labelledby="tab-overview">
+      <h1>概览与连接</h1>
+      <div class="workspace">
+        <div>
+          <div id="active-card" class="connection"></div>
+          <div id="mihomo-card" class="connection" hidden>
+            <h2 id="mihomo-title">Mihomo</h2>
+            <p id="mihomo-traffic" class="small"></p>
+            <div id="mihomo-controls" class="mihomo-controls" hidden>
+              <div class="actions">
+                <label class="grow">策略组<select id="mihomo-group"></select></label>
+                <button id="mihomo-group-test" type="button">策略组测速</button>
+              </div>
+              <div class="actions">
+                <label class="grow">节点<select id="mihomo-node"></select></label>
+                <button id="mihomo-select" type="button">切换节点</button>
+                <button id="mihomo-node-test" type="button">节点测速</button>
+              </div>
+              <output id="mihomo-test-result" hidden></output>
+            </div>
+          </div>
+          <div id="overview-feed" hidden></div>
+          <h2>本机代理地址</h2>
+          <div id="addresses" class="addresses"></div>
+          <details>
+            <summary>修改监听端口</summary>
+            <form id="ports" class="actions">
+              <label>HTTP 端口<input name="http_port" type="number" min="1" max="65535" required></label>
+              <label>SOCKS5 端口<input name="socks_port" type="number" min="1" max="65535" required></label>
+              <button type="submit">保存端口</button>
+            </form>
+            <p class="small">停止代理后可修改监听端口。</p>
+          </details>
+        </div>
+        <aside class="integration-panel">
+          <h2>Windows 系统集成</h2>
+          <div id="integration"></div>
+          <p id="https-protection" class="protection"><strong>内网直连保护</strong><br>所有模式均直连本机、局域网和 .local 域名。</p>
+          <button id="quit" class="quiet">退出并恢复系统代理</button>
+        </aside>
+      </div>
+    </section>
+    <section id="profiles" role="tabpanel" aria-labelledby="tab-profiles" hidden>
+      <div class="section-head">
+        <h1>服务器配置</h1>
+        <button id="add-profile" class="primary">＋ 新增节点</button>
+      </div>
+      <div id="profile-list"></div>
+      <details open>
+        <summary>订阅</summary>
+        <p class="small">FLYX 链接可同时同步两个内核的节点。也可导入第三方 Clash/Mihomo 链接或离线配置。</p>
+        <form id="feed-url" class="actions">
+          <label class="grow">订阅链接<input type="url" name="link" required placeholder="https://…" autocomplete="off"></label>
+          <label>链接类型<select name="kind"><option value="auto">自动识别</option><option value="flyx">FLYX</option><option value="mihomo">Clash / Mihomo</option></select></label>
+          <button type="submit">拉取订阅</button>
+        </form>
+        <div id="feeds"></div>
+        <form id="feed-json" class="import">
+          <label>离线订阅 JSON<textarea name="text" rows="3" spellcheck="false" placeholder="粘贴 FLYXMESH 导出 JSON"></textarea></label>
+          <label class="small">或选择 JSON 文件<input type="file" name="files" accept=".json,application/json"></label>
+          <button type="submit">导入订阅 JSON</button>
+        </form>
+        <form id="feed-yaml" class="import">
+          <label>离线 Mihomo YAML<textarea name="text" rows="3" spellcheck="false" placeholder="粘贴 Clash/Mihomo 配置"></textarea></label>
+          <div class="actions">
+            <label>配置名称<input name="name" placeholder="默认使用文件名"></label>
+            <label class="small">或选择 YAML 文件<input type="file" name="files" accept=".yaml,.yml,text/yaml,application/yaml"></label>
+            <button type="submit">导入 YAML</button>
+          </div>
+        </form>
+      </details>
+      <details>
+        <summary>迁移旧版配置</summary>
+        <form id="legacy" class="import">
+          <label>旧版 JSON<textarea name="text" rows="3" spellcheck="false" placeholder="粘贴 config.json、rules.json 或 settings.json"></textarea></label>
+          <label class="small">或一次选择多个旧版 JSON 文件<input type="file" name="files" accept=".json,application/json" multiple></label>
+          <button type="submit">迁移配置</button>
+        </form>
+      </details>
+    </section>
+    <section id="rules" role="tabpanel" aria-labelledby="tab-rules" hidden>
+      <div id="https-rules">
+        <div class="section-head">
+          <div><h1>分流规则</h1><p class="small">每行一条域名、IP 或 CIDR。可直接粘贴 <code>*.example.com +proxy</code> 等 SwitchyOmega 规则。</p></div>
+          <button id="save-rules" class="primary">保存并热生效</button>
+        </div>
+        <div class="actions rule-actions">
+          <label class="grow">搜索规则<input type="search" id="rule-search" placeholder="搜索两张名单"></label>
+          <button id="load-rules">导入 rules.json</button><input type="file" id="rule-file" accept=".json,application/json" hidden>
+          <button id="export-rules">导出 rules.json</button>
+          <button id="recommend">恢复推荐名单</button>
+          <button id="clear-rules">清空名单</button>
+        </div>
+        <output id="rule-matches" hidden></output>
+        <div class="rule-columns">
+          <label><span class="label-line">走代理名单 <span id="proxy-count" class="badge">0</span></span><textarea id="proxy-rules" spellcheck="false" rows="16"></textarea></label>
+          <label><span class="label-line">强制直连名单 <span id="direct-count" class="badge">0</span></span><textarea id="direct-rules" spellcheck="false" rows="16"></textarea><span class="small">优先于走代理名单</span></label>
+        </div>
+      </div>
+      <div id="mihomo-rules" hidden>
+        <h1>分流规则</h1>
+        <p id="mihomo-rule-source" class="small"></p>
+        <label>搜索生效规则<input type="search" id="mihomo-rule-search" placeholder="规则类型、匹配项或策略组"></label>
+        <output id="mihomo-rule-count"></output>
+        <ul id="mihomo-rule-list" class="mihomo-rule-list"></ul>
+      </div>
+    </section>
+    <section id="logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
+      <div class="section-head">
+        <h1>运行日志与诊断</h1>
+        <div class="actions"><button id="diagnostics">复制脱敏诊断</button><button id="clear-logs">清空</button></div>
+      </div>
+      <div class="actions">
+        <label>日志级别<select id="log-level"><option value="">全部</option><option>INFO</option><option>WARN</option><option>PROXY</option><option>DIRECT</option><option>ERROR</option></select></label>
+        <label class="grow">搜索日志<input type="search" id="log-search" placeholder="决策、目标或消息"></label>
+      </div>
+      <div id="log-list" class="logs" aria-label="运行日志"></div>
+    </section>
+  </main>
+  <dialog id="profile-dialog" aria-labelledby="profile-title">
+    <form id="profile-form">
+      <div class="section-head"><h2 id="profile-title">编辑节点</h2><button id="close-profile" aria-label="关闭" type="button">×</button></div>
+      <input type="hidden" name="id">
+      <label>名称<input name="name" placeholder="默认与地址相同"></label>
+      <div class="fields">
+        <label>上游地址<input name="host" required placeholder="proxy.example.com" autocapitalize="off"></label>
+        <label>端口<input name="port" type="number" required min="1" max="65535"></label>
+        <label>SNI<input name="sni" placeholder="默认使用上游地址"></label>
+        <label>固定 IP<input name="upstream_ip" placeholder="可选，仅覆盖连接地址"></label>
+        <label>用户名<input name="username" autocomplete="off"></label>
+        <label>密码<input name="password" type="password" autocomplete="new-password"></label>
+      </div>
+      <label class="check"><input name="insecure" type="checkbox">跳过证书验证（仅用于自签测试）</label>
+      <p class="warning" id="tls-warning" hidden>跳过验证后，网络中的第三方可能冒充上游并获取代理凭据。建议使用受信任的证书。</p>
+      <p class="small" id="sync-warning" hidden>订阅同步会更新节点信息，固定 IP 会保留。可复制为手动节点以保留其他修改。</p>
+      <div class="actions"><button class="primary" type="submit">保存节点</button></div>
+    </form>
+  </dialog>
+  <div id="notice" role="status" hidden></div>
+</body>
+</html>
