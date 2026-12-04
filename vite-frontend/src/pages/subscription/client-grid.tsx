@@ -142,10 +142,10 @@ function PxLocalExport({ link, name }: { link: string; name: string }) {
         {PXLOCAL_CLIENT.label}
       </summary>
       <p className="my-2 text-default-500">
-        解压后双击 FLYXMESH.exe。完整绿色包自带
-        Mihomo，可在桌面窗口或托盘切换到默认的内置 HTTPS 内核。将同一 FLYX
-        链接粘贴到「服务器配置」即可同步两个内核的节点，并查看流量配额和到期时间。
-        离线 JSON 供内置 HTTPS 内核使用。配置包含代理凭据，请妥善保管。
+        解压后双击 FLYXMESH.exe。完整绿色包支持内置 HTTPS、Mihomo、sing-box 和
+        Xray，可在窗口或托盘切换。在「节点与订阅」粘贴 FLYX
+        链接可同步四个内核的配置， 并查看流量配额和到期时间。 离线 JSON 供内置
+        HTTPS 内核使用。配置包含代理凭据，请妥善保管。
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <Button

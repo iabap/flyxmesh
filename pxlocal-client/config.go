@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -51,6 +50,8 @@ type Feed struct {
 	URL         string            `json:"url,omitempty"`
 	Kind        string            `json:"kind,omitempty"`
 	YAML        string            `json:"yaml,omitempty"`
+	Singbox     string            `json:"singbox,omitempty"`
+	Base64      string            `json:"base64,omitempty"`
 	Meta        *subscriptionMeta `json:"subscription,omitempty"`
 	AutoSync    bool              `json:"auto_sync"`
 	SyncedAt    time.Time         `json:"synced_at"`
@@ -59,18 +60,20 @@ type Feed struct {
 }
 
 type Config struct {
-	Version    int       `json:"version"`
-	Engine     string    `json:"engine"`
-	MihomoFeed string    `json:"mihomo_feed,omitempty"`
-	Mode       string    `json:"mode"`
-	Theme      string    `json:"theme,omitempty"`
-	HTTPPort   int       `json:"http_port"`
-	SOCKSPort  int       `json:"socks_port"`
-	Active     string    `json:"active"`
-	Profiles   []Profile `json:"profiles"`
-	Feeds      []Feed    `json:"feeds"`
-	Rules      RuleText  `json:"rules"`
-	Settings   Settings  `json:"settings"`
+	Version     int       `json:"version"`
+	Engine      string    `json:"engine"`
+	MihomoFeed  string    `json:"mihomo_feed,omitempty"`
+	SingboxFeed string    `json:"singbox_feed,omitempty"`
+	XrayActive  string    `json:"xray_active,omitempty"`
+	Mode        string    `json:"mode"`
+	Theme       string    `json:"theme,omitempty"`
+	HTTPPort    int       `json:"http_port"`
+	SOCKSPort   int       `json:"socks_port"`
+	Active      string    `json:"active"`
+	Profiles    []Profile `json:"profiles"`
+	Feeds       []Feed    `json:"feeds"`
+	Rules       RuleText  `json:"rules"`
+	Settings    Settings  `json:"settings"`
 }
 
 func defaults() Config {
@@ -154,11 +157,6 @@ func (c Config) feed(id string) (Feed, bool) {
 	return Feed{}, false
 }
 
-func (c Config) mihomoProfile() Feed {
-	f, _ := c.feed(c.MihomoFeed)
-	return f
-}
-
 func (c *Config) validate() (rules, error) {
 	if c.Version != configVersion || !validMode(c.Mode) {
 		return rules{}, errors.New("配置版本或分流模式无效")
@@ -166,16 +164,15 @@ func (c *Config) validate() (rules, error) {
 	if c.Engine == "" {
 		c.Engine = "https"
 	}
-	if c.Engine != "https" && c.Engine != "mihomo" {
+	if engineName(c.Engine) == "" {
 		return rules{}, errors.New("无效的代理内核")
 	}
-	if c.mihomoProfile().YAML == "" {
-		c.MihomoFeed = ""
-		for _, feed := range c.Feeds {
-			if feed.YAML != "" {
-				c.MihomoFeed = feed.ID
-				break
-			}
+	for _, engine := range []string{"mihomo", "singbox"} {
+		feed := c.clashFeed(engine)
+		if engine == "mihomo" {
+			c.MihomoFeed = feed.ID
+		} else {
+			c.SingboxFeed = feed.ID
 		}
 	}
 	if !validPort(c.HTTPPort) || !validPort(c.SOCKSPort) || c.HTTPPort == c.SOCKSPort {
@@ -258,142 +255,6 @@ func writeFile(path string, data []byte) error {
 		return errors.Join(err, closeErr)
 	}
 	return os.Rename(f.Name(), path)
-}
-
-type legacyPort int
-
-func (p *legacyPort) UnmarshalJSON(data []byte) error {
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" || trimmed == "null" {
-		return nil
-	}
-	if strings.HasPrefix(trimmed, `"`) {
-		var s string
-		if err := json.Unmarshal(data, &s); err != nil {
-			return err
-		}
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return nil
-		}
-		n, err := strconv.Atoi(s)
-		if err != nil {
-			return err
-		}
-		*p = legacyPort(n)
-		return nil
-	}
-	var n int
-	if err := json.Unmarshal(data, &n); err != nil {
-		return err
-	}
-	*p = legacyPort(n)
-	return nil
-}
-
-func parseLegacyHostPort(raw string) (string, int, error) {
-	trimmed := strings.TrimSpace(raw)
-	if strings.Contains(trimmed, "://") {
-		u, err := url.Parse(trimmed)
-		if err != nil || u.Hostname() == "" || u.Port() == "" {
-			return "", 0, errors.New("旧版上游地址格式无效")
-		}
-		n, err := strconv.Atoi(u.Port())
-		if err != nil {
-			return "", 0, errors.New("旧版上游端口格式无效")
-		}
-		return u.Hostname(), n, nil
-	}
-	host, portStr, err := net.SplitHostPort(trimmed)
-	if err != nil {
-		return "", 0, errors.New("旧版上游地址格式无效")
-	}
-	n, err := strconv.Atoi(portStr)
-	if err != nil {
-		return "", 0, errors.New("旧版上游端口格式无效")
-	}
-	return host, n, nil
-}
-
-// Migrate each legacy file independently so users can import them in any order.
-func (c *Config) migrateLegacy(text string) error {
-	var legacy struct {
-		Upstream string     `json:"upstream"`
-		Host     string     `json:"upstream_host"`
-		Port     legacyPort `json:"upstream_port"`
-		Listen   string     `json:"listen"`
-		Socks    string     `json:"socks"`
-		IP       string     `json:"upstream_ip"`
-		SNI      string     `json:"sni"`
-		Name     string     `json:"name"`
-		Username string     `json:"username"`
-		Password string     `json:"password"`
-		Insecure bool       `json:"insecure_skip_verify"`
-		Proxy    *string    `json:"proxy_text"`
-		Direct   *string    `json:"direct_text"`
-		Mode     *string    `json:"mode"`
-		System   *bool      `json:"system_proxy"`
-		Env      *bool      `json:"env_vars"`
-	}
-	if err := readJSON(strings.NewReader(text), &legacy); err != nil {
-		return errors.New("旧版 JSON 格式错误")
-	}
-	matched := false
-	host, port := strings.TrimSpace(legacy.Host), int(legacy.Port)
-	if host == "" && strings.TrimSpace(legacy.Upstream) != "" {
-		var err error
-		host, port, err = parseLegacyHostPort(legacy.Upstream)
-		if err != nil {
-			return err
-		}
-	}
-	if host != "" {
-		p := Profile{ID: uniqueID(), Source: "legacy", Name: legacy.Name, Host: host, Port: port,
-			IP: legacy.IP, SNI: legacy.SNI, Username: legacy.Username, Password: legacy.Password, Insecure: legacy.Insecure}
-		if err := p.normalize(); err != nil {
-			return err
-		}
-		c.Profiles = append(c.Profiles, p)
-		c.Active = p.ID
-		matched = true
-	}
-	if strings.TrimSpace(legacy.Listen) != "" {
-		if _, p, err := parseLegacyHostPort(legacy.Listen); err == nil && validPort(p) {
-			c.HTTPPort = p
-			matched = true
-		}
-	}
-	if strings.TrimSpace(legacy.Socks) != "" {
-		if _, p, err := parseLegacyHostPort(legacy.Socks); err == nil && validPort(p) {
-			c.SOCKSPort = p
-			matched = true
-		}
-	}
-	if legacy.Proxy != nil || legacy.Direct != nil {
-		if legacy.Proxy != nil {
-			c.Rules.Proxy = *legacy.Proxy
-		}
-		if legacy.Direct != nil {
-			c.Rules.Direct = *legacy.Direct
-		}
-		matched = true
-	}
-	if legacy.Mode != nil || legacy.System != nil || legacy.Env != nil {
-		if legacy.Mode != nil {
-			c.Mode = *legacy.Mode
-		}
-		if legacy.System != nil {
-			c.Settings.SystemProxy = *legacy.System
-		}
-		if legacy.Env != nil {
-			c.Settings.EnvVars = *legacy.Env
-		}
-		matched = true
-	}
-	if !matched {
-		return errors.New("未找到旧版配置、规则或设置字段")
-	}
-	return nil
 }
 
 type subscription struct {

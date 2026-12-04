@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 
+import { ModalBody } from "@/shadcn-bridge/heroui/modal";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
 
 /** Small controls shared by the subscription editors. */
@@ -56,48 +57,102 @@ export function Segmented<T extends string>({
  * every page stays one tap away; keep labels short (two characters).
  */
 export function EditorTabs<T extends string>({
+  label,
   value,
   tabs,
   onChange,
+  children,
 }: {
+  label: string;
   value: T;
   tabs: Array<{ key: T; label: string; badge?: string | number }>;
   onChange: (v: T) => void;
+  children: ReactNode;
 }) {
+  const id = useId();
+
   return (
-    <div
-      className="grid gap-1 rounded-full bg-default-100/90 p-1 backdrop-blur-md"
-      role="tablist"
-      style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}
-    >
-      {tabs.map((t) => (
-        <button
-          key={t.key}
-          aria-selected={value === t.key}
-          className={`relative whitespace-nowrap rounded-full px-1 py-1.5 text-sm transition-all duration-150 active:scale-[0.98] ${
-            value === t.key
-              ? "bg-content1 font-medium text-primary shadow-sm"
-              : "text-default-500 hover:text-foreground"
-          }`}
-          role="tab"
-          type="button"
-          onClick={() => onChange(t.key)}
+    <>
+      <div
+        aria-label={label}
+        className="grid shrink-0 gap-1 rounded-full bg-default-100/90 p-1"
+        role="tablist"
+        style={{
+          gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))`,
+        }}
+      >
+        {tabs.map((tab, index) => (
+          <button
+            key={tab.key}
+            aria-controls={`${id}-panel-${tab.key}`}
+            aria-selected={value === tab.key}
+            className={`relative whitespace-nowrap rounded-full px-1 py-1.5 text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-primary ${
+              value === tab.key
+                ? "bg-content1 font-medium text-primary shadow-sm"
+                : "text-default-500 hover:text-foreground"
+            }`}
+            id={`${id}-tab-${tab.key}`}
+            role="tab"
+            tabIndex={value === tab.key ? 0 : -1}
+            type="button"
+            onClick={() => onChange(tab.key)}
+            onKeyDown={(event) => {
+              const lastIndex = tabs.length - 1;
+              let nextIndex: number;
+
+              switch (event.key) {
+                case "ArrowLeft":
+                  nextIndex = index === 0 ? lastIndex : index - 1;
+                  break;
+                case "ArrowRight":
+                  nextIndex = index === lastIndex ? 0 : index + 1;
+                  break;
+                case "Home":
+                  nextIndex = 0;
+                  break;
+                case "End":
+                  nextIndex = lastIndex;
+                  break;
+                default:
+                  return;
+              }
+
+              event.preventDefault();
+              document
+                .getElementById(`${id}-tab-${tabs[nextIndex].key}`)
+                ?.focus({ preventScroll: true });
+              onChange(tabs[nextIndex].key);
+            }}
+          >
+            {tab.label}
+            {tab.badge !== undefined && tab.badge !== "" && (
+              <span
+                className={`absolute right-0.5 top-0.5 rounded-full px-1 text-[10px] leading-4 ${
+                  value === tab.key
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-default-300 text-default-700"
+                }`}
+              >
+                {tab.badge}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+      {tabs.map((tab) => (
+        <ModalBody
+          key={tab.key}
+          aria-labelledby={`${id}-tab-${tab.key}`}
+          className="min-w-0 overscroll-contain p-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+          hidden={value !== tab.key}
+          id={`${id}-panel-${tab.key}`}
+          role="tabpanel"
+          tabIndex={0}
         >
-          {t.label}
-          {t.badge !== undefined && t.badge !== "" && (
-            <span
-              className={`absolute right-0.5 top-0.5 rounded-full px-1 text-[10px] leading-4 ${
-                value === t.key
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-default-300 text-default-700"
-              }`}
-            >
-              {t.badge}
-            </span>
-          )}
-        </button>
+          {value === tab.key && children}
+        </ModalBody>
       ))}
-    </div>
+    </>
   );
 }
 

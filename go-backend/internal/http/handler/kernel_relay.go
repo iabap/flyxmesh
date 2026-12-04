@@ -716,7 +716,7 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 		reason = "⚠️ 订阅拉取 IP 数量超限，请联系管理员"
 	}
 	if reason != "" {
-		if format == kernel.FormatPxLocal || format == kernel.FormatClash && r.Header.Get("X-Flyxmesh-Subscription") == "1" {
+		if explicitSubscriptionDenial(r, format) {
 			http.Error(w, reason, http.StatusForbidden)
 			return
 		}
@@ -749,6 +749,11 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write([]byte(body))
+}
+
+func explicitSubscriptionDenial(r *http.Request, format string) bool {
+	return format == kernel.FormatPxLocal || r.Header.Get("X-Flyxmesh-Subscription") == "1" &&
+		(format == kernel.FormatClash || format == kernel.FormatSingbox || format == kernel.FormatBase64)
 }
 
 func constantTimeEqual(a, b string) bool {

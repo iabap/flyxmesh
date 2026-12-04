@@ -59,3 +59,52 @@ func TestRoutingModes(t *testing.T) {
 		t.Fatalf("want a line-numbered validation error, got %v", err)
 	}
 }
+
+func TestProxyFallback(t *testing.T) {
+	source := RuleText{
+		Proxy:    "*.example.com\n*.local\n10.0.0.0/8",
+		Direct:   "corp.internal\nallow.example.com\n192.0.2.0/24",
+		Fallback: "proxy",
+	}
+	r, err := compileRules(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		host, addr string
+		proxy      bool
+	}{
+		{"unlisted.example.org", "", true},
+		{"api.example.com", "", true},
+		{"allow.example.com", "", false},
+		{"corp.internal", "", false},
+		{"nas.local", "", false},
+		{"printer.localhost", "", false},
+		{"10.0.0.8", "10.0.0.8", false},
+		{"corp.example.com", "fd00::1", false},
+		{"192.0.2.9", "192.0.2.9", false},
+		{"198.51.100.9", "198.51.100.9", true},
+	} {
+		var addresses []netip.Addr
+		if tc.addr != "" {
+			addresses = []netip.Addr{netip.MustParseAddr(tc.addr)}
+		}
+		if got, private := r.decision("rule", tc.host, addresses); got != tc.proxy ||
+			(tc.addr == "fd00::1" && private.String() != tc.addr) {
+			t.Errorf("routing %s (%s) = %v %v, want proxy=%v", tc.host, tc.addr, got, private, tc.proxy)
+		}
+	}
+	for _, fallback := range []string{"", "direct"} {
+		source.Fallback = fallback
+		r, err := compileRules(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := r.decision("rule", "unlisted.example.org", nil); got {
+			t.Errorf("fallback %q must default to direct", fallback)
+		}
+	}
+	if _, err := compileRules(RuleText{Fallback: "unsupported"}); err == nil {
+		t.Fatal("invalid fallback was accepted")
+	}
+}

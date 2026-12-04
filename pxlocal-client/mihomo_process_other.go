@@ -7,8 +7,8 @@ import (
 	"sync"
 )
 
-func startMihomoProcess(exe, home, config string) (*mihomoProcess, error) {
-	cmd := exec.Command(exe, "-d", home, "-f", config)
+func startCoreProcess(exe, home string, args ...string) (*mihomoProcess, error) {
+	cmd := exec.Command(exe, args...)
 	cmd.Dir = home
 	if err := cmd.Start(); err != nil {
 		return nil, err

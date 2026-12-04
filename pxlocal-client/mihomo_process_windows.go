@@ -9,7 +9,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func startMihomoProcess(exe, home, config string) (*mihomoProcess, error) {
+func startCoreProcess(exe, home string, args ...string) (*mihomoProcess, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
@@ -44,7 +44,7 @@ func startMihomoProcess(exe, home, config string) (*mihomoProcess, error) {
 	startup.ProcThreadAttributeList = attrs.List()
 	var info windows.ProcessInformation
 	err = windows.CreateProcess(windows.StringToUTF16Ptr(exe),
-		windows.StringToUTF16Ptr(windows.ComposeCommandLine([]string{exe, "-d", home, "-f", config})),
+		windows.StringToUTF16Ptr(windows.ComposeCommandLine(append([]string{exe}, args...))),
 		nil, nil, false, windows.CREATE_NO_WINDOW|windows.EXTENDED_STARTUPINFO_PRESENT,
 		nil, windows.StringToUTF16Ptr(home), &startup.StartupInfo, &info)
 	if err != nil {

@@ -18,6 +18,7 @@ import {
   GripVertical,
   Layers,
   List,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -688,6 +689,7 @@ export function SubRowItem({
   pinning,
   onToggleSelect,
   onOpenDetail,
+  onEdit,
   onTogglePin,
   onClone,
   onCopyLink,
@@ -704,6 +706,7 @@ export function SubRowItem({
   pinning: boolean;
   onToggleSelect: () => void;
   onOpenDetail: () => void;
+  onEdit: () => void;
   onTogglePin: () => void;
   onClone: () => void;
   onCopyLink: () => void;
@@ -919,6 +922,15 @@ export function SubRowItem({
       {/* Quick actions */}
       {!batchMode && (
         <div className="flex shrink-0 items-center gap-1">
+          <button
+            aria-label={`${t("编辑")} ${sub.name}`}
+            className="flex h-8 w-8 items-center justify-center rounded-md text-default-600 transition-colors hover:bg-default-200/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary dark:hover:bg-default-100"
+            title={t("编辑")}
+            type="button"
+            onClick={onEdit}
+          >
+            <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+          </button>
           <button
             aria-label={sub.pinned ? t("取消置顶") : t("置顶")}
             className={`hidden h-7 w-7 items-center justify-center rounded-md transition-colors sm:flex ${

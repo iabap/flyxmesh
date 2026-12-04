@@ -2,19 +2,23 @@ FLYXMESH · Windows 64 位便携版
 
 开始使用
 
-1. 将整个 ZIP 解压到当前用户可写的目录，保留 cores 子目录。双击 FLYXMESH.exe 打开桌面窗口。关闭窗口会缩进托盘并继续运行。单击托盘图标或再次双击 FLYXMESH.exe 可回到窗口。
-2. 「内置 HTTPS」是默认内核，支持手动添加 HTTPS 正向代理、导入 FLYX JSON 和编辑 SwitchyOmega 规则。规则、全局、直连三种模式均保留内网直连保护。旧版 config.json、rules.json 和 settings.json 可在「服务器配置」中一起迁移。
-3. 在「服务器配置」粘贴 FLYX 订阅链接可同时下载内置 HTTPS 与 Mihomo 配置。只有非 HTTPS 节点的订阅也可用于 Mihomo。第三方 Clash/Mihomo 链接和离线 YAML 可直接导入。侧栏与托盘均可切换内核和分流模式。
-4. 在「概览与连接」及订阅列表可查看流量、到期、同步间隔和异常原因。在线新增订阅默认自动同步，缺少刷新头时每 12 小时尝试，既有订阅可手动开启。同步保留本地分流规则和内置 HTTPS 节点的固定 IP。
-5. Mihomo 支持在概览选择策略组和节点、测速并查看实时连接与速率。「分流规则」可搜索生效规则。切换内核或更新当前 Mihomo 配置时会重新绑定本地端口，已有连接需要重连。Mihomo 使用回环监听并关闭 TUN，缺少 cores\mihomo.exe 时可从窗口切回内置 HTTPS。
-6. 默认代理地址为 HTTP 127.0.0.1:7890 和 SOCKS5 127.0.0.1:7891。修改端口前请停止代理。系统代理和环境变量的适用范围取决于应用，部分应用需要重启。开机自启只作用于当前用户，启动后仅驻留托盘。
-7. 停止代理或退出时会还原系统代理和环境变量。异常退出后，再从原目录运行会先尝试使用 proxy-backup.json 恢复原设置。
-8. pxlocal.json 和 runtime 保存订阅、节点及凭据，请妥善保管。便携包首次启动时没有预设订阅或账号。可在「运行日志与诊断」复制脱敏报告。
+1. 解压整个 ZIP 到当前用户可写的目录，保留 cores 子目录。双击 FLYXMESH.exe 打开桌面窗口。关闭窗口会缩进托盘并继续运行。单击托盘图标或再次双击 FLYXMESH.exe 可回到窗口。
+2. 默认使用「内置 HTTPS」。在侧栏或托盘可切换内置 HTTPS、Mihomo、sing-box、Xray，并选择规则分流、全局代理或全局直连。内置 HTTPS 支持手动添加 HTTPS 正向代理和导入 FLYX JSON。
+3. 在「订阅与导入」粘贴 FLYX 订阅链接可同步四个内核的配置，也可拉取第三方 Clash/Mihomo 在线链接。使用「离线导入配置…」可导入 FLYX JSON、Mihomo YAML、sing-box JSON、Xray Base64 订阅或分享链接。Xray 支持 VLESS、VMess、Trojan、SS、HTTP(S)、SOCKS5。新版 Xray 使用系统信任或分享链接中的 pcs 证书指纹验证 TLS，公网 VLESS 和 Trojan 需启用加密。
+4. 在「代理节点」先选订阅，再选策略组或节点。订阅卡片中的「查看节点」也可直接打开对应列表。内置 HTTPS 与 Xray 默认展示当前节点所属订阅，手动添加的 HTTPS 节点集中在「手动节点」。搜索、状态筛选和一键测速均作用于当前列表。Mihomo 与 sing-box 启动后可在 Selector 策略组中切换节点，并在概览查看实时连接和速率。
+   在「分流规则」可搜索 Mihomo 与 sing-box 的生效规则。内置 HTTPS 与 Xray 共用本地分流规则，可选择未命中时「默认直连」或「默认代理」。默认代理仍保留强制直连名单和局域网保护。Xray 在路由匹配时使用主机名，避免为匹配 IP 规则而触发本地 DNS 查询。可从订阅的 Clash YAML 导入域名、域名后缀和 CIDR，MATCH 或 FINAL 决定兜底策略。GEOIP、规则集和拒绝项等会跳过。导入会替换本地规则。
+5. 在「概览与连接」和「订阅与导入」查看流量、到期时间和同步状态。在线新增订阅默认自动同步，缺少刷新头时每 12 小时尝试，既有订阅可手动开启。同步保留本地分流规则和内置 HTTPS 节点的固定 IP。切换内核、更新活动配置或切换 Xray 节点及分流时会重启代理，现有连接可能需要重连。
+6. 默认回环地址为 HTTP 127.0.0.1:7890 和 SOCKS5 127.0.0.1:7891。停止代理后可修改端口。需要浏览器自动使用代理时，可在概览开启「系统代理」。开机自启仅作用于当前用户，启动后驻留托盘。
+7. 在侧栏底部可切换主题或退出。停止代理或退出时会还原系统代理和环境变量。异常退出后，再从原目录运行会先尝试使用 proxy-backup.json 恢复原设置。缺少某个核心文件时，窗口会显示文件名，可从侧栏切换其他可用内核。
+8. pxlocal.json 和 runtime 保存订阅、节点及凭据，请妥善保管。便携包首次启动时没有预设订阅或账号。在「运行日志」可复制脱敏报告。
 9. 桌面窗口使用 Microsoft Edge WebView2 Runtime。缺失或初始化失败时，将在默认浏览器打开本地控制界面。
 
 从源码打包
 
-在 pxlocal-client 目录执行 bash scripts/build-windows.sh（需要 Go 1.25+、Python 3 和 curl）。完整包位于 dist/FLYXMESH-windows-amd64.zip。
-Mihomo 固定为 MetaCubeX v1.19.34 的 Windows amd64 compatible 构建。脚本校验官方 ZIP 及解压后的 EXE。可用 MIHOMO_BIN 指向同版本同构建的官方 EXE 进行离线打包。
-加 --https-only 生成 dist/FLYXMESH-windows-amd64-https-only.zip。
-Mihomo 项目、许可证及对应版本源码见 https://github.com/MetaCubeX/mihomo/tree/v1.19.34
+在 pxlocal-client 目录执行 bash scripts/build-windows.sh（需要 Go 1.25+、Python 3 和 curl）。完整包位于 dist/FLYXMESH-windows-amd64.zip。加 --https-only 生成 dist/FLYXMESH-windows-amd64-https-only.zip。
+脚本核对官方 ZIP 和 EXE 的 SHA-256。MIHOMO_BIN、SINGBOX_BIN、XRAY_BIN 可指定本地 EXE，默认仍按官方 EXE 校验。自备版本需同时通过对应的 MIHOMO_SHA256、SINGBOX_SHA256、XRAY_SHA256 提供文件摘要。
+
+内核项目、许可证和对应版本源码
+Mihomo v1.19.34 · https://github.com/MetaCubeX/mihomo/tree/v1.19.34
+sing-box v1.14.7 · https://github.com/SagerNet/sing-box/tree/v1.14.7
+Xray-core v26.11.9 · https://github.com/XTLS/Xray-core/tree/v26.11.9

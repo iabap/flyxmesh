@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
-	"runtime"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -34,16 +32,17 @@ func mihomoRuntimeYAML(body []byte, c Config, controller, secret string) ([]byte
 	config := make(map[string]any)
 	for _, key := range []string{
 		"proxies", "proxy-groups", "proxy-providers", "rules", "rule-providers", "sub-rules",
-		"hosts", "dns", "ipv6", "unified-delay", "tcp-concurrent", "geodata-mode",
+		"hosts", "ipv6", "unified-delay", "tcp-concurrent", "geodata-mode",
 		"geodata-loader", "geosite-matcher", "find-process-mode", "global-client-fingerprint", "sniffer",
 	} {
 		if value, exists := imported[key]; exists {
 			config[key] = value
 		}
 	}
-	if dns, ok := config["dns"].(map[string]any); ok {
-		delete(dns, "listen")
-	}
+	// Desktop HTTP/SOCKS5 mode runs without TUN; disable Mihomo's custom DNS
+	// hijack so OS/corporate DNS resolves proxy hosts and intranet domains
+	// instead of timing out on blocked external UDP 53 or public DoH servers.
+	config["dns"] = map[string]any{"enable": false}
 	for _, key := range []string{"proxy-providers", "rule-providers"} {
 		if providers, ok := config[key].(map[string]any); ok {
 			for name, value := range providers {
@@ -72,7 +71,7 @@ func mihomoRuntimeYAML(body []byte, c Config, controller, secret string) ([]byte
 }
 
 func (a *app) profilePath(f Feed) string {
-	return filepath.Join(filepath.Dir(a.path), "runtime", "profiles", f.ID+"-"+f.YAML+".yaml")
+	return a.cachePath(f.ID, f.YAML, ".yaml")
 }
 
 func safeProfileID(id string) bool {
@@ -85,16 +84,4 @@ func safeProfileID(id string) bool {
 		}
 	}
 	return true
-}
-
-func (a *app) mihomoBinary() (string, error) {
-	name := "mihomo"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	path := filepath.Join(filepath.Dir(a.path), "cores", name)
-	if stat, err := os.Stat(path); err != nil || !stat.Mode().IsRegular() {
-		return "", errors.New("未找到 cores/" + name + "，可切换至内置 HTTPS")
-	}
-	return path, nil
 }

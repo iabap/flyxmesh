@@ -1,0 +1,142 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net/url"
+	"strings"
+)
+
+func readSingboxJSON(body []byte) (map[string]any, error) {
+	var imported map[string]any
+	if len(body) > maxYAML || json.Unmarshal(stripBOM(body), &imported) != nil {
+		return nil, errors.New("需要一份有效的 sing-box JSON 配置")
+	}
+	outbounds, ok := imported["outbounds"].([]any)
+	if !ok || len(outbounds) == 0 {
+		return nil, errors.New("sing-box 配置中没有出站节点")
+	}
+	config := make(map[string]any)
+	for _, key := range []string{"outbounds", "endpoints", "route", "dns", "ntp"} {
+		if value, ok := imported[key]; ok {
+			config[key] = value
+		}
+	}
+	route, _ := config["route"].(map[string]any)
+	if sets, ok := route["rule_set"].([]any); ok {
+		for _, value := range sets {
+			set, _ := value.(map[string]any)
+			switch set["type"] {
+			case "remote":
+				u, err := url.Parse(stringField(set, "url"))
+				if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+					return nil, errors.New("sing-box 远程规则集需要有效的 HTTP(S) 地址")
+				}
+			case "inline":
+			default:
+				return nil, errors.New("sing-box 不允许本地文件 rule_set")
+			}
+		}
+	}
+	if singboxFileReference(config) {
+		return nil, errors.New("sing-box 配置不允许引用本地文件")
+	}
+	return config, nil
+}
+
+func singboxFileReference(value any) bool {
+	switch item := value.(type) {
+	case map[string]any:
+		for key, child := range item {
+			// Transport paths are URL paths. Other *_path options could open a
+			// file such as a private key, certificate, or DNS hosts file.
+			if strings.HasSuffix(key, "_path") || key == "certificate_provider" ||
+				key == "path" && (item["type"] == "hosts" || item["type"] == "local") {
+				return true
+			}
+			if singboxFileReference(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range item {
+			if singboxFileReference(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func stringField(m map[string]any, field string) string {
+	value, _ := m[field].(string)
+	return value
+}
+
+func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byte, error) {
+	config, err := readSingboxJSON(body)
+	if err != nil {
+		return nil, err
+	}
+	config["log"] = map[string]any{"level": "warn"}
+	config["inbounds"] = []map[string]any{
+		{"type": "http", "tag": "http-in", "listen": "127.0.0.1", "listen_port": c.HTTPPort},
+		{"type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": c.SOCKSPort},
+	}
+	config["experimental"] = map[string]any{
+		"clash_api":  map[string]any{"external_controller": controller, "secret": secret, "default_mode": c.Mode},
+		"cache_file": map[string]any{"enabled": true, "path": "flyxmesh-cache.db"},
+	}
+	outbounds := config["outbounds"].([]any)
+	tags := make(map[string]bool)
+	for _, key := range []string{"outbounds", "endpoints"} {
+		items, _ := config[key].([]any)
+		for _, item := range items {
+			out, _ := item.(map[string]any)
+			tags[stringField(out, "tag")] = true
+		}
+	}
+	global := "节点选择"
+	if !tags[global] {
+		global = ""
+	}
+	direct := "flyxmesh-direct"
+	for tags[direct] {
+		direct += "-"
+	}
+	route, _ := config["route"].(map[string]any)
+	if route == nil {
+		route = make(map[string]any)
+		config["route"] = route
+	}
+	final := stringField(route, "final")
+	if final == "" {
+		first, _ := outbounds[0].(map[string]any)
+		final = stringField(first, "tag")
+		if final == "" {
+			return nil, errors.New("sing-box 首个出站节点缺少 tag")
+		}
+	}
+	if global == "" {
+		global = final
+	}
+	config["outbounds"] = append(outbounds, map[string]any{"type": "direct", "tag": direct})
+	// Remove interface discovery used by TUN exports. Desktop inbounds use the
+	// OS routing table and OS/corporate system DNS directly so proxy hosts and
+	// intranet domains resolve even when external UDP 53 / public DoH are blocked.
+	delete(route, "auto_detect_interface")
+	config["dns"] = map[string]any{
+		"servers": []map[string]any{{"type": "local", "tag": "dns-local"}},
+		"final":   "dns-local",
+	}
+	route["default_domain_resolver"] = "dns-local"
+	original, _ := route["rules"].([]any)
+	route["rules"] = append([]any{
+		map[string]any{"ip_is_private": true, "outbound": direct},
+		map[string]any{"domain_suffix": []string{"localhost", ".localhost", "local", ".local"}, "outbound": direct},
+		map[string]any{"clash_mode": "direct", "outbound": direct},
+		map[string]any{"clash_mode": "global", "outbound": global},
+		map[string]any{"clash_mode": "rule", "action": "sniff"},
+	}, original...)
+	return json.MarshalIndent(config, "", "  ")
+}

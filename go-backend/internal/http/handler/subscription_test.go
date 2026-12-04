@@ -181,6 +181,21 @@ func testSSSubscriptionPort(t *testing.T, method string) {
 	if err := repository.SaveSubscription(&second); err != nil {
 		t.Fatal(err)
 	}
+	for _, format := range []string{kernel.FormatClash, kernel.FormatSingbox, kernel.FormatBase64} {
+		for _, desktop := range []bool{false, true} {
+			export := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub/"+second.Token+"?format="+format, nil)
+			want := http.StatusOK
+			if desktop {
+				req.Header.Set("X-Flyxmesh-Subscription", "1")
+				want = http.StatusForbidden
+			}
+			h.openSubscription(export, req)
+			if export.Code != want || export.Header().Get("Subscription-Userinfo") == "" {
+				t.Fatalf("%s desktop=%t: got %d, want %d", format, desktop, export.Code, want)
+			}
+		}
+	}
 	defaultSub, err := repository.DefaultSubscription(now)
 	if err != nil {
 		t.Fatal(err)

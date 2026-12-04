@@ -119,11 +119,14 @@ func pullSubscription(ctx context.Context, link, format string, limit int64) ([]
 		return nil, nil, errors.New("订阅链接格式无效")
 	}
 	agent := "FLYXMESH/1 Mihomo"
-	if format == "clash" {
+	if format != "" {
 		req.Header.Set("X-Flyxmesh-Subscription", "1")
 	}
-	if format == "pxlocal" {
+	switch format {
+	case "pxlocal":
 		agent = "PxLocal/1"
+	case "singbox":
+		agent = "FLYXMESH/1 sing-box/1.14.7"
 	}
 	req.Header.Set("User-Agent", agent)
 	res, err := client.Do(req)
@@ -167,13 +170,13 @@ func fetchFLYX(ctx context.Context, link string) (subscription, string, error) {
 func (a *app) importFeed(ctx context.Context, action string, input actionInput) error {
 	feed := Feed{Kind: input.Kind}
 	var sub subscription
-	var yamlBody []byte
+	var bodies feedBodies
 	var fetchErr error
 	var replaceNodes bool
 	now := time.Now()
 
 	switch action {
-	case "import-flyx", "import-mihomo":
+	case "import-flyx", "import-mihomo", "import-singbox", "import-xray":
 		if len(input.Texts) != 1 {
 			return errors.New("请选择文件或粘贴一份订阅配置")
 		}
@@ -190,12 +193,19 @@ func (a *app) importFeed(ctx context.Context, action string, input actionInput) 
 			feed.ID, feed.Kind, feed.Meta = feedID("json:", feed.Name), "flyx", sub.Meta
 			replaceNodes = true
 		} else {
-			feed.Name = strings.TrimSpace(input.Name)
-			if feed.Name == "" {
-				feed.Name = "离线 Mihomo 配置"
+			feed.Kind = strings.TrimPrefix(action, "import-")
+			feed.Name = firstName(input.Name, "离线 "+engineName(feed.Kind)+" 配置")
+			feed.ID = feedID(feed.Kind+":", feed.Name)
+			body := []byte(input.Texts[0])
+			switch feed.Kind {
+			case "mihomo":
+				feed.ID = feedID("yaml:", feed.Name)
+				bodies.yaml = body
+			case "singbox":
+				bodies.singbox = body
+			case "xray":
+				bodies.base64 = body
 			}
-			feed.ID, feed.Kind = feedID("yaml:", feed.Name), "mihomo"
-			yamlBody = []byte(input.Texts[0])
 		}
 	case "subscribe", "sync":
 		if action == "sync" {
@@ -244,11 +254,11 @@ func (a *app) importFeed(ctx context.Context, action string, input actionInput) 
 			if fetchErr == nil {
 				feed.Name = firstName(sub.Name, feed.Name)
 				replaceNodes = true
-				yamlBody, _, fetchErr = pullSubscription(ctx, flyxURL(u, "clash"), "clash", maxYAML)
+				bodies, fetchErr = pullFLYXFormats(ctx, u)
 			}
 		} else {
 			var headers http.Header
-			yamlBody, headers, fetchErr = pullSubscription(ctx, feed.URL, "", maxYAML)
+			bodies.yaml, headers, fetchErr = pullSubscription(ctx, feed.URL, "", maxYAML)
 			if meta := withSubscriptionHeaders(nil, headers); meta != nil || fetchErr == nil {
 				feed.Meta = meta
 			}
@@ -263,16 +273,27 @@ func (a *app) importFeed(ctx context.Context, action string, input actionInput) 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if fetchErr == nil && yamlBody != nil {
-		_, fetchErr = readMihomoYAML(yamlBody)
-		if fetchErr != nil {
-			yamlBody = nil
+	var validationErr error
+	if bodies.yaml != nil {
+		if _, err := readMihomoYAML(bodies.yaml); err != nil {
+			bodies.yaml = nil
+			validationErr = errors.Join(validationErr, err)
 		}
 	}
-	if fetchErr != nil && replaceNodes {
-		fetchErr = fmt.Errorf("Mihomo 配置同步失败：%w", fetchErr)
+	if bodies.singbox != nil {
+		if _, err := readSingboxJSON(bodies.singbox); err != nil {
+			bodies.singbox = nil
+			validationErr = errors.Join(validationErr, err)
+		}
 	}
-	if fetchErr != nil && action != "sync" && (!replaceNodes || len(sub.Nodes) == 0) {
+	if bodies.base64 != nil {
+		if _, err := parseXraySubscription(bodies.base64, feed.ID); err != nil && feed.Kind != "flyx" {
+			bodies.base64 = nil
+			validationErr = errors.Join(validationErr, err)
+		}
+	}
+	fetchErr = errors.Join(fetchErr, validationErr)
+	if fetchErr != nil && action != "sync" && !replaceNodes && bodies.yaml == nil && bodies.singbox == nil && bodies.base64 == nil {
 		var denied *pullError
 		if !errors.As(fetchErr, &denied) || (denied.code != http.StatusForbidden && denied.code != http.StatusUnauthorized) {
 			return fetchErr
@@ -283,10 +304,10 @@ func (a *app) importFeed(ctx context.Context, action string, input actionInput) 
 	if fetchErr != nil {
 		feed.SyncError = fetchErr.Error()
 	}
-	if fetchErr == nil || replaceNodes && len(sub.Nodes) > 0 {
+	if fetchErr == nil || replaceNodes || bodies.yaml != nil || bodies.singbox != nil || bodies.base64 != nil {
 		feed.SyncedAt = time.Now()
 	}
-	err := a.saveFeed(feed, yamlBody, sub.Nodes, replaceNodes, action == "sync")
+	err := a.saveFeed(feed, bodies, sub.Nodes, replaceNodes, action == "sync")
 	if err != nil && action == "sync" {
 		_ = a.update(func(c *Config) error {
 			if current, exists := c.feed(feed.ID); exists {
@@ -306,7 +327,35 @@ func firstName(name, fallback string) string {
 	return fallback
 }
 
-func (a *app) saveFeed(feed Feed, body []byte, nodes []Profile, replaceNodes, requireExisting bool) error {
+type feedBodies struct {
+	yaml, singbox, base64 []byte
+}
+
+func pullFLYXFormats(ctx context.Context, u *url.URL) (feedBodies, error) {
+	var bodies feedBodies
+	formats := []struct {
+		format, engine string
+		body           *[]byte
+	}{{"clash", "Mihomo", &bodies.yaml}, {"singbox", "sing-box", &bodies.singbox}, {"base64", "Xray", &bodies.base64}}
+	done := make(chan error, len(formats))
+	for _, f := range formats {
+		go func() {
+			body, _, err := pullSubscription(ctx, flyxURL(u, f.format), f.format, maxYAML)
+			*f.body = body
+			if err != nil {
+				err = fmt.Errorf("%s 配置同步失败：%w", f.engine, err)
+			}
+			done <- err
+		}()
+	}
+	var err error
+	for range formats {
+		err = errors.Join(err, <-done)
+	}
+	return bodies, err
+}
+
+func (a *app) saveFeed(feed Feed, bodies feedBodies, nodes []Profile, replaceNodes, requireExisting bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	old, exists := a.cfg.feed(feed.ID)
@@ -314,21 +363,51 @@ func (a *app) saveFeed(feed Feed, body []byte, nodes []Profile, replaceNodes, re
 		return errors.New("订阅在拉取期间已删除")
 	}
 	if exists {
-		feed.AutoSync, feed.YAML = old.AutoSync, old.YAML
+		feed.AutoSync = old.AutoSync
 		if feed.SyncedAt.IsZero() {
 			feed.SyncedAt = old.SyncedAt
 		}
 	}
-	newPath := ""
-	if body != nil {
-		if !safeProfileID(feed.ID) {
-			return errors.New("订阅配置 ID 无效")
+	if !safeProfileID(feed.ID) {
+		return errors.New("订阅配置 ID 无效")
+	}
+	var added, replaced []string
+	committed := false
+	defer func() {
+		remove := added
+		if committed {
+			remove = replaced
 		}
-		feed.YAML = feedID("profile:", string(body))
-		if feed.YAML != old.YAML || !profileExists(a.profilePath(feed)) {
-			newPath = a.profilePath(feed)
-			if err := os.MkdirAll(filepath.Dir(newPath), 0700); err != nil || writeFile(newPath, body) != nil {
-				return errors.New("无法保存 Mihomo 订阅配置")
+		for _, path := range remove {
+			_ = os.Remove(path)
+		}
+	}()
+	for _, file := range []struct {
+		body       []byte
+		ext        string
+		oldVersion string
+		version    *string
+	}{
+		{bodies.yaml, ".yaml", old.YAML, &feed.YAML},
+		{bodies.singbox, ".json", old.Singbox, &feed.Singbox},
+		{bodies.base64, ".txt", old.Base64, &feed.Base64},
+	} {
+		*file.version = file.oldVersion
+		if file.body == nil {
+			continue
+		}
+		*file.version = feedID("profile:", string(file.body))
+		path := a.cachePath(feed.ID, *file.version, file.ext)
+		if *file.version == file.oldVersion && profileExists(path) {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil || writeFile(path, file.body) != nil {
+			return errors.New("无法保存订阅配置")
+		}
+		if *file.version != file.oldVersion {
+			added = append(added, path)
+			if safeProfileID(file.oldVersion) {
+				replaced = append(replaced, a.cachePath(feed.ID, file.oldVersion, file.ext))
 			}
 		}
 	}
@@ -339,12 +418,7 @@ func (a *app) saveFeed(feed Feed, body []byte, nodes []Profile, replaceNodes, re
 		c.storeFeed(feed)
 		return nil
 	})
-	if err != nil && newPath != "" {
-		_ = os.Remove(newPath)
-	}
-	if err == nil && newPath != "" && safeProfileID(old.YAML) && old.YAML != feed.YAML {
-		_ = os.Remove(a.profilePath(old))
-	}
+	committed = err == nil
 	return err
 }
 

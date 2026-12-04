@@ -131,6 +131,7 @@ import {
 } from "@/pages/subscription/sub-list-kit";
 
 const modalBase = "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
+const editorModalHeight = "h-[46rem] max-h-[calc(100dvh-2rem)]";
 
 const EMPTY_PIPELINE: SubPipeline = {
   lines: "",
@@ -619,38 +620,34 @@ function Editor({
 
   return (
     <>
-      <ModalHeader>
+      <ModalHeader className="shrink-0">
         <h2 className="text-lg font-bold">
           {draft.id ? "编辑订阅" : "新建订阅"}
         </h2>
       </ModalHeader>
-      {/* A steady height, so switching pages doesn't resize the dialog. */}
-      <ModalBody className="min-h-[min(65vh,34rem)] space-y-4">
-        <div className="sticky top-0 z-10 -mx-1 bg-background px-1 pb-2 pt-0.5">
-          <EditorTabs
-            tabs={[
-              { key: "basic", label: "基本" },
-              {
-                key: "nodes",
-                label: "节点",
-                badge: draft.groupIds.length || "",
-              },
-              {
-                key: "rules",
-                label: "规则",
-                badge: o.rules || chainOn || templateOn ? "开" : "",
-              },
-              {
-                key: "preview",
-                label: "预览",
-                badge: preview ? preview.items.length : "",
-              },
-            ]}
-            value={page}
-            onChange={setPage}
-          />
-        </div>
-
+      <EditorTabs
+        label={t("订阅")}
+        tabs={[
+          { key: "basic", label: "基本" },
+          {
+            key: "nodes",
+            label: "节点",
+            badge: draft.groupIds.length || "",
+          },
+          {
+            key: "rules",
+            label: "规则",
+            badge: o.rules || chainOn || templateOn ? "开" : "",
+          },
+          {
+            key: "preview",
+            label: "预览",
+            badge: preview ? preview.items.length : "",
+          },
+        ]}
+        value={page}
+        onChange={setPage}
+      >
         {page === "basic" && (
           <div className="space-y-4">
             <Section title="基本">
@@ -1586,8 +1583,8 @@ function Editor({
               })()}
           </div>
         )}
-      </ModalBody>
-      <ModalFooter>
+      </EditorTabs>
+      <ModalFooter className="shrink-0">
         <Button variant="light" onPress={onClose}>
           取消
         </Button>
@@ -1815,7 +1812,7 @@ export default function SubscriptionPage() {
   };
 
   const save = async () => {
-    if (!draft) return;
+    if (!draft || saving) return;
     setSaving(true);
     try {
       const res = await saveSubscription(toPayload(draft));
@@ -1829,7 +1826,16 @@ export default function SubscriptionPage() {
         res.msg,
         draft.id ? "已保存" : "已创建，复制链接导入客户端即可",
       );
-      setDraft(null);
+      const saved = res.data;
+
+      if (saved) {
+        setSubs((items) =>
+          items.some((item) => item.id === saved.id)
+            ? items.map((item) => (item.id === saved.id ? saved : item))
+            : [...items, saved],
+        );
+      }
+      setDraft((current) => (current === draft ? null : current));
       await load();
     } finally {
       setSaving(false);
@@ -2262,6 +2268,7 @@ export default function SubscriptionPage() {
       toggling={toggling === s.id}
       onClone={() => setDraft(cloneDraftFrom(s))}
       onCopyLink={() => copyText(url(s), tr("订阅链接已复制"))}
+      onEdit={() => setDraft(draftFrom(s))}
       onOpenDetail={() => setDetailId(s.id)}
       onTagClick={(tag) => setTagFilter((prev) => (prev === tag ? "" : tag))}
       onToggleEnabled={() => void toggle(s)}
@@ -2728,7 +2735,7 @@ export default function SubscriptionPage() {
         size="2xl"
         onOpenChange={(open) => !open && setDraft(null)}
       >
-        <ModalContent>
+        <ModalContent className={editorModalHeight}>
           {(onClose) =>
             draft && (
               <Editor
@@ -2757,7 +2764,7 @@ export default function SubscriptionPage() {
         size="2xl"
         onOpenChange={(open) => !open && setGroupDraft(null)}
       >
-        <ModalContent>
+        <ModalContent className={editorModalHeight}>
           {(onClose) =>
             groupDraft && (
               <NodeGroupEditor

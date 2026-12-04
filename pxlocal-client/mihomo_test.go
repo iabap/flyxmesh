@@ -61,11 +61,18 @@ func TestDualSubscriptionAndPersistentDenial(t *testing.T) {
 			default:
 				_, _ = io.WriteString(w, `{"version":1,"name":"Synthetic feed","nodes":[],"subscription":{"download_bytes":10}}`)
 			}
-		case "clash":
+		case "clash", "singbox", "base64":
 			if r.Header.Get("X-Flyxmesh-Subscription") != "1" {
-				t.Error("Clash request did not opt in to explicit denial")
+				t.Error("core request did not opt in to explicit denial")
 			}
-			_, _ = io.WriteString(w, testMihomoProfile)
+			switch r.URL.Query().Get("format") {
+			case "singbox":
+				_, _ = io.WriteString(w, testSingboxProfile)
+			case "base64":
+				_, _ = io.WriteString(w, testXrayLink)
+			default:
+				_, _ = io.WriteString(w, testMihomoProfile)
+			}
 		default:
 			if r.URL.Path != "/third-party" {
 				t.Errorf("unexpected URL %s", r.URL)
@@ -81,7 +88,7 @@ func TestDualSubscriptionAndPersistentDenial(t *testing.T) {
 		t.Fatal(err)
 	}
 	feed := a.cfg.Feeds[0]
-	if feed.Kind != "flyx" || a.cfg.MihomoFeed != feed.ID || !feed.AutoSync || len(a.cfg.Profiles) != 0 ||
+	if feed.Kind != "flyx" || a.cfg.MihomoFeed != feed.ID || a.cfg.SingboxFeed != feed.ID || len(a.xrayNodes(a.cfg)) != 1 || !feed.AutoSync || len(a.cfg.Profiles) != 0 ||
 		*feed.Meta.UploadBytes != 11 || *feed.Meta.DownloadBytes != 10 || feed.Meta.UpdateIntervalHours != 2 {
 		t.Fatalf("unexpected dual subscription: %+v", a.cfg)
 	}
@@ -125,7 +132,14 @@ func TestAutomaticFeedSync(t *testing.T) {
 			w.Header().Set("Profile-Update-Interval", "1")
 			fmt.Fprintf(w, `{"version":1,"name":"Synthetic feed","nodes":[{"name":"Example node","host":"proxy.example.test","port":443,"username":"example","password":"synthetic-%d"}]}`, password)
 		} else {
-			fmt.Fprint(w, testMihomoProfile)
+			switch r.URL.Query().Get("format") {
+			case "singbox":
+				fmt.Fprint(w, testSingboxProfile)
+			case "base64":
+				fmt.Fprint(w, testXrayLink)
+			default:
+				fmt.Fprint(w, testMihomoProfile)
+			}
 		}
 	}))
 	defer panel.Close()
@@ -208,7 +222,8 @@ proxy-providers:
 			t.Errorf("retained subscription-controlled listener or controller: %s", field)
 		}
 	}
-	if values["tun"].(map[string]any)["enable"] != false || values["dns"].(map[string]any)["listen"] != nil ||
+	if values["tun"].(map[string]any)["enable"] != false || values["dns"].(map[string]any)["enable"] != false ||
+		values["dns"].(map[string]any)["listen"] != nil ||
 		!strings.Contains(string(result), "MATCH,Sample group") || strings.Contains(string(result), "../../config.yaml") {
 		t.Fatalf("invalid generated configuration: %s", result)
 	}

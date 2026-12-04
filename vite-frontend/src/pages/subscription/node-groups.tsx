@@ -55,11 +55,7 @@ import { Button } from "@/shadcn-bridge/heroui/button";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Input, Textarea } from "@/shadcn-bridge/heroui/input";
-import {
-  ModalBody,
-  ModalFooter,
-  ModalHeader,
-} from "@/shadcn-bridge/heroui/modal";
+import { ModalFooter, ModalHeader } from "@/shadcn-bridge/heroui/modal";
 import { RenameRules } from "@/pages/subscription/rename-rules";
 import {
   ChipPicker,
@@ -868,35 +864,30 @@ export function NodeGroupEditor({
 
   return (
     <>
-      <ModalHeader>
+      <ModalHeader className="shrink-0">
         <h2 className="text-lg font-bold">
           {draft.id ? t("编辑节点组") : t("新建节点组")}
         </h2>
       </ModalHeader>
-      <ModalBody className="min-h-[min(65vh,34rem)] space-y-4">
-        <div className="sticky top-0 z-10">
-          <EditorTabs
-            tabs={[
-              { key: "source", label: t("来源") },
-              {
-                key: "process",
-                label: t("处理"),
-                badge:
-                  filterSummary(o) || namingSummary(o) || o.script
-                    ? t("开")
-                    : "",
-              },
-              {
-                key: "preview",
-                label: t("预览"),
-                badge: preview ? preview.items.length : "",
-              },
-            ]}
-            value={page}
-            onChange={setPage}
-          />
-        </div>
-
+      <EditorTabs
+        label={t("节点组")}
+        tabs={[
+          { key: "source", label: t("来源") },
+          {
+            key: "process",
+            label: t("处理"),
+            badge:
+              filterSummary(o) || namingSummary(o) || o.script ? t("开") : "",
+          },
+          {
+            key: "preview",
+            label: t("预览"),
+            badge: preview ? preview.items.length : "",
+          },
+        ]}
+        value={page}
+        onChange={setPage}
+      >
         {page === "source" && (
           <div className="space-y-4">
             <Section title={t("基本")}>
@@ -1295,8 +1286,8 @@ export function NodeGroupEditor({
             )}
           </Section>
         )}
-      </ModalBody>
-      <ModalFooter className="flex-wrap">
+      </EditorTabs>
+      <ModalFooter className="shrink-0">
         {draft.id &&
           (confirmDelete ? (
             <>

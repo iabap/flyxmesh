@@ -22,11 +22,58 @@ const recommendedRules = `*.github.com
 *.youtube.com
 *.googlevideo.com
 *.telegram.org
-*.wikipedia.org`
+*.wikipedia.org
+*.oaistatic.com
+*.oaiusercontent.com
+*.googleusercontent.com
+*.accounts.google.com
+*.ytimg.com
+*.ggpht.com
+*.youtu.be
+*.x.com
+*.twitter.com
+*.twimg.com
+*.reddit.com
+*.redd.it
+*.redditstatic.com
+*.discord.com
+*.discord.gg
+*.discordapp.com
+*.discordapp.net
+*.cloudflare.com
+*.cursor.com
+*.cursor.sh
+*.vercel.com
+*.vercel.app
+*.huggingface.co
+*.hf.co
+*.perplexity.ai
+*.x.ai
+*.grok.com
+*.t.me
+*.notion.so
+*.notion.site
+*.stackoverflow.com
+*.sstatic.net
+*.medium.com
+*.ghcr.io
+*.gcr.io
+*.k8s.io
+*.pypi.org
+*.pythonhosted.org
+*.golang.org
+*.go.dev
+*.pkg.go.dev
+*.rust-lang.org
+*.crates.io
+*.brew.sh
+*.ip.sb
+*.ipinfo.io`
 
 type RuleText struct {
-	Proxy  string `json:"proxy_text"`
-	Direct string `json:"direct_text"`
+	Proxy    string `json:"proxy_text"`
+	Direct   string `json:"direct_text"`
+	Fallback string `json:"fallback,omitempty"`
 }
 
 type ruleset struct {
@@ -37,11 +84,19 @@ type ruleset struct {
 
 type rules struct {
 	proxy, direct ruleset
+	defaultProxy  bool
 }
 
 func compileRules(source RuleText) (rules, error) {
 	newSet := func() ruleset { return ruleset{exact: make(map[string]bool), suffix: make(map[string]bool)} }
 	result := rules{proxy: newSet(), direct: newSet()}
+	switch source.Fallback {
+	case "", "direct":
+	case "proxy":
+		result.defaultProxy = true
+	default:
+		return rules{}, fmt.Errorf("未命中规则时的策略无效（使用 direct 或 proxy）")
+	}
 	for _, input := range []struct {
 		text   string
 		direct bool
@@ -161,7 +216,10 @@ func (r rules) decision(mode, host string, addresses []netip.Addr) (proxy bool, 
 	case "global":
 		return true, netip.Addr{}
 	case "rule":
-		return !r.direct.matches(host, addresses) && r.proxy.matches(host, addresses), netip.Addr{}
+		if r.direct.matches(host, addresses) {
+			return false, netip.Addr{}
+		}
+		return r.proxy.matches(host, addresses) || r.defaultProxy, netip.Addr{}
 	default:
 		return false, netip.Addr{}
 	}

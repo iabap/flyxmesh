@@ -67,6 +67,8 @@ func trayMenu(a *app, hwnd uintptr, show, quit func()) {
 	appendMenu.Call(menu, 0x800, 0, 0) // MF_SEPARATOR
 	add(8, "内置 HTTPS", engine == "https")
 	add(9, "Mihomo", engine == "mihomo")
+	add(10, "sing-box", engine == "singbox")
+	add(11, "Xray", engine == "xray")
 	appendMenu.Call(menu, 0x800, 0, 0)
 	add(3, "规则分流", mode == "rule")
 	add(4, "全局代理", mode == "global")
@@ -93,10 +95,9 @@ func trayMenu(a *app, hwnd uintptr, show, quit func()) {
 		err = a.update(func(c *Config) error { c.Settings.AutoStart = !c.Settings.AutoStart; return nil })
 	case 7:
 		quit()
-	case 8:
-		err = a.action("engine", actionInput{Engine: "https"})
-	case 9:
-		err = a.action("engine", actionInput{Engine: "mihomo"})
+	case 8, 9, 10, 11:
+		engines := [...]string{"https", "mihomo", "singbox", "xray"}
+		err = a.action("engine", actionInput{Engine: engines[id-8]})
 	}
 	if err != nil {
 		reportError(err.Error())

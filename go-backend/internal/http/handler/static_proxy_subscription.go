@@ -82,7 +82,7 @@ func (h *Handler) openStaticProxySubscription(w http.ResponseWriter, r *http.Req
 		expire = *proxy.ExpiresAt / 1000
 	}
 	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=0; download=0; total=0; expire=%d", expire))
-	if notice != "" && (format == kernel.FormatPxLocal || format == kernel.FormatClash && r.Header.Get("X-Flyxmesh-Subscription") == "1") {
+	if notice != "" && explicitSubscriptionDenial(r, format) {
 		http.Error(w, notice, http.StatusForbidden)
 		return
 	}

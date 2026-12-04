@@ -134,14 +134,10 @@ func (a *app) updateLocked(edit func(*Config) error) error {
 		return errors.New("请先停止代理再修改监听端口")
 	}
 	old := a.cfg
-	restart := a.run != nil && (next.Engine != old.Engine || next.Engine == "mihomo" &&
-		(next.MihomoFeed != old.MihomoFeed || next.mihomoProfile().YAML != old.mihomoProfile().YAML))
-	if next.Engine == "mihomo" && (next.Engine != old.Engine || restart) {
-		if _, err := a.mihomoBinary(); err != nil {
+	restart := a.run != nil && a.engineNeedsRestart(old, next)
+	if next.Engine != "https" && (next.Engine != old.Engine || restart) {
+		if _, err := a.coreBinary(next.Engine); err != nil {
 			return err
-		}
-		if next.mihomoProfile().YAML == "" && a.run != nil {
-			return errors.New("请先导入并选择 Mihomo 订阅")
 		}
 	}
 	modeChanged := a.run != nil && !restart && next.Mode != old.Mode
@@ -177,13 +173,10 @@ func (a *app) updateLocked(edit func(*Config) error) error {
 	a.cfg, a.rules = next, compiled
 	if restart || next.Engine != old.Engine {
 		a.fault = ""
-		switch {
-		case next.Engine == old.Engine:
-			a.logs.add("INFO", "", "已重新加载 Mihomo 订阅")
-		case next.Engine == "mihomo":
-			a.logs.add("INFO", "", "已切换到 Mihomo 内核")
-		default:
-			a.logs.add("INFO", "", "已切换到内置 HTTPS 内核")
+		if next.Engine == old.Engine {
+			a.logs.add("INFO", "", "已重新加载 "+engineName(next.Engine)+" 配置")
+		} else {
+			a.logs.add("INFO", "", "已切换到 "+engineName(next.Engine)+" 内核")
 		}
 	}
 	a.revision++
@@ -267,10 +260,14 @@ func (a *app) setRunning(enabled bool) error {
 }
 
 func (a *app) startEngine(c Config) (proxyEngine, error) {
-	if c.Engine == "mihomo" {
-		return a.startMihomo(c)
+	switch c.Engine {
+	case "mihomo", "singbox":
+		return a.startClash(c)
+	case "xray":
+		return a.startXray(c)
+	default:
+		return a.startHTTPS(c)
 	}
-	return a.startHTTPS(c)
 }
 
 func (a *app) startHTTPS(c Config) (proxyEngine, error) {

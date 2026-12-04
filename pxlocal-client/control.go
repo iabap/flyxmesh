@@ -39,11 +39,19 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, _ *http.Request) {
 		a.mu.Lock()
 		value := struct {
-			Config  Config `json:"config"`
-			Status  status `json:"status"`
-			Windows bool   `json:"windows"`
-		}{a.cfg, a.statusLockedSnapshot(), windowsIntegration}
+			Config     Config     `json:"config"`
+			Status     status     `json:"status"`
+			Windows    bool       `json:"windows"`
+			XrayNodes  []xrayNode `json:"xray_nodes"`
+			XrayActive string     `json:"xray_active"`
+			RuleFeeds  []string   `json:"rule_feeds"`
+		}{Config: a.cfg, Status: a.statusLockedSnapshot(), Windows: windowsIntegration}
+		value.XrayNodes = a.xrayNodes(value.Config)
+		if value.Config.Engine == "https" || value.Config.Engine == "xray" {
+			value.RuleFeeds = a.clashRuleFeeds(value.Config)
+		}
 		a.mu.Unlock()
+		value.XrayActive = selectedXrayNode(value.Config.XrayActive, value.XrayNodes).ID
 		sendJSON(w, value)
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, _ *http.Request) {
@@ -75,7 +83,7 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 		var input actionInput
 		action := r.PathValue("action")
 		limit := int64(maxJSON)
-		if action == "import-mihomo" {
+		if action == "import-mihomo" || action == "import-singbox" || action == "import-xray" {
 			// JSON escaping can expand control characters in the original YAML.
 			limit = 2 * maxYAML
 		}
@@ -84,8 +92,12 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 			return
 		}
 		switch action {
-		case "test":
-			result, err := a.testNode(r.Context(), input.ID)
+		case "test", "xray-test":
+			test := a.testNode
+			if action == "xray-test" {
+				test = a.testXray
+			}
+			result, err := test(r.Context(), input.ID)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
@@ -94,6 +106,14 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 			return
 		case "mihomo-select", "mihomo-delay":
 			result, err := a.mihomoAction(r.Context(), action, input)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			sendJSON(w, result)
+			return
+		case "import-feed-rules":
+			result, err := a.importFeedRules(input.ID)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
@@ -165,7 +185,7 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 	case "clear-logs":
 		a.logs.clear()
 		return nil
-	case "subscribe", "sync", "import-flyx", "import-mihomo":
+	case "subscribe", "sync", "import-flyx", "import-mihomo", "import-singbox", "import-xray":
 		return a.importFeed(ctx, action, input)
 	case "fallback":
 		if err := a.action("engine", actionInput{Engine: "https"}); err != nil {
@@ -181,8 +201,12 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 			c.Profiles = slices.DeleteFunc(c.Profiles, func(p Profile) bool { return p.Feed == input.ID })
 			return nil
 		})
-		if err == nil && safeProfileID(feed.ID) && safeProfileID(feed.YAML) {
-			_ = os.Remove(a.profilePath(feed))
+		if err == nil && safeProfileID(feed.ID) {
+			for ext, version := range map[string]string{".yaml": feed.YAML, ".json": feed.Singbox, ".txt": feed.Base64} {
+				if safeProfileID(version) {
+					_ = os.Remove(a.cachePath(feed.ID, version, ext))
+				}
+			}
 		}
 		return err
 	}
@@ -192,11 +216,21 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 			c.Mode = input.Mode
 		case "engine":
 			c.Engine = input.Engine
-		case "mihomo-feed":
-			if feed, ok := c.feed(input.ID); !ok || feed.YAML == "" {
-				return errors.New("此订阅没有 Mihomo 配置")
+		case "mihomo-feed", "singbox-feed":
+			engine := strings.TrimSuffix(action, "-feed")
+			if feed, ok := c.feed(input.ID); !ok || feed.clashVersion(engine) == "" {
+				return errors.New("此订阅没有 " + engineName(engine) + " 配置")
 			}
-			c.MihomoFeed = input.ID
+			if engine == "mihomo" {
+				c.MihomoFeed = input.ID
+			} else {
+				c.SingboxFeed = input.ID
+			}
+		case "xray-select":
+			if input.ID == "" || selectedXrayNode(input.ID, a.xrayNodes(*c)).ID != input.ID {
+				return errors.New("未找到 Xray 节点")
+			}
+			c.XrayActive = input.ID
 		case "feed-auto":
 			feed, ok := c.feed(input.ID)
 			if !ok || feed.URL == "" {
@@ -249,15 +283,6 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 			c.Profiles = append(c.Profiles, p)
 		case "delete-profile":
 			c.Profiles = slices.DeleteFunc(c.Profiles, func(p Profile) bool { return p.ID == input.ID })
-		case "import-legacy":
-			if len(input.Texts) == 0 {
-				return errors.New("请上传文件或粘贴旧版 JSON")
-			}
-			for _, text := range input.Texts {
-				if err := c.migrateLegacy(text); err != nil {
-					return err
-				}
-			}
 		default:
 			return errors.New("未知操作")
 		}
@@ -268,10 +293,14 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 func (a *app) mihomoAction(ctx context.Context, action string, input actionInput) (any, error) {
 	a.mu.Lock()
 	run, ok := a.run.(*mihomoRuntime)
-	a.mu.Unlock()
 	if !ok {
-		return nil, errors.New("请先启动 Mihomo 内核")
+		defer a.mu.Unlock()
+		if action == "mihomo/proxies" && (a.cfg.Engine == "mihomo" || a.cfg.Engine == "singbox") {
+			return a.offlineClashProxies(a.cfg)
+		}
+		return nil, errors.New("请先启动 " + engineName(a.cfg.Engine) + " 内核")
 	}
+	a.mu.Unlock()
 	if run.ctx != nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)

@@ -15,25 +15,50 @@
       <a class="brand" href="/" data-tab="overview" aria-label="FLYXMESH 概览">
         <img class="brand-icon" src="/brand.svg" alt="">FLYXMESH
       </a>
-      <span class="status" id="status" role="status"><i></i><span>正在连接</span></span>
+      <span class="status" id="status" role="status"><i aria-hidden="true"></i><span>正在连接</span></span>
     </div>
     <nav role="tablist" aria-label="主导航" aria-orientation="vertical">
-      <button id="tab-overview" role="tab" aria-selected="true" aria-controls="overview" data-tab="overview"><span class="nav-icon" aria-hidden="true">&#xe80f;</span>概览与连接</button>
-      <button id="tab-profiles" role="tab" aria-selected="false" aria-controls="profiles" data-tab="profiles"><span class="nav-icon" aria-hidden="true">&#xe950;</span>服务器配置</button>
-      <button id="tab-rules" role="tab" aria-selected="false" aria-controls="rules" data-tab="rules"><span class="nav-icon" aria-hidden="true">&#xe8cb;</span>分流规则</button>
-      <button id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs"><span class="nav-icon" aria-hidden="true">&#xe9d5;</span>运行日志与诊断</button>
+      <button type="button" id="tab-overview" role="tab" aria-selected="true" aria-controls="overview" data-tab="overview">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>概览与连接
+      </button>
+      <button type="button" id="tab-profiles" role="tab" aria-selected="false" aria-controls="profiles" data-tab="profiles" tabindex="-1">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1"/><path d="M12 8v4m-7 4v-4h14v4"/><rect x="2" y="16" width="6" height="5" rx="1"/><rect x="16" y="16" width="6" height="5" rx="1"/></svg>代理节点
+        <span class="nav-count" id="nav-nodes" aria-hidden="true">0</span>
+      </button>
+      <button type="button" id="tab-subscriptions" role="tab" aria-selected="false" aria-controls="subscriptions" data-tab="subscriptions" tabindex="-1">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h4"/></svg>订阅与导入
+        <span class="nav-count" id="nav-feeds" aria-hidden="true">0</span>
+      </button>
+      <button type="button" id="tab-rules" role="tab" aria-selected="false" aria-controls="rules" data-tab="rules" tabindex="-1">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>分流规则
+      </button>
+      <button type="button" id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs" tabindex="-1">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>运行日志
+      </button>
     </nav>
     <div class="sidebar-controls">
       <div id="engine-label" class="control-label">代理内核</div>
-      <div class="switch engine-switch" role="group" aria-labelledby="engine-label">
-        <button data-engine="https" aria-pressed="false">内置 HTTPS</button><button data-engine="mihomo" aria-pressed="false">Mihomo</button>
+      <div class="segments engine-switch" role="group" aria-labelledby="engine-label">
+        <button type="button" data-engine="https" aria-pressed="false" title="内置 HTTPS">HTTPS</button><button type="button" data-engine="mihomo" aria-pressed="false">Mihomo</button>
+        <button type="button" data-engine="singbox" aria-pressed="false">sing-box</button><button type="button" data-engine="xray" aria-pressed="false">Xray</button>
       </div>
       <div id="mode-label" class="control-label">分流模式</div>
-      <div class="switch" id="modes" role="group" aria-labelledby="mode-label">
-        <button data-mode="rule" aria-pressed="false">规则分流</button><button data-mode="global" aria-pressed="false">全局代理</button><button data-mode="direct" aria-pressed="false">全局直连</button>
+      <div class="segments" id="modes" role="group" aria-labelledby="mode-label">
+        <button type="button" data-mode="rule" aria-pressed="false" title="规则分流">规则</button><button type="button" data-mode="global" aria-pressed="false" title="全局代理">全局</button><button type="button" data-mode="direct" aria-pressed="false" title="全局直连">直连</button>
       </div>
-      <button id="toggle" class="primary" disabled>启动代理</button>
-      <button id="theme" class="quiet" aria-pressed="false"><span aria-hidden="true">◐</span> 深色主题</button>
+      <button type="button" id="toggle" class="primary" disabled>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9m-5-6a8 8 0 1 0 10 0"/></svg><span>启动代理</span>
+      </button>
+      <div class="dock-actions">
+        <button type="button" id="theme" class="quiet" aria-pressed="false">
+          <svg class="icon theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 15A9 9 0 0 1 9 3.5 9 9 0 1 0 20.5 15Z"/></svg>
+          <svg class="icon theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19"/></svg>
+          <span>深色主题</span>
+        </button>
+        <button type="button" id="quit" class="quiet" aria-label="退出并恢复系统代理" title="退出并恢复系统代理">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4H5v16h6m-1-8h11m-4-4 4 4-4 4"/></svg>退出
+        </button>
+      </div>
     </div>
   </aside>
   <main>
@@ -41,29 +66,51 @@
       <span id="fault" role="alert"></span>
       <button id="fallback" type="button" hidden>切回内置 HTTPS 并启动</button>
     </div>
-    <section id="overview" role="tabpanel" aria-labelledby="tab-overview">
-      <h1>概览与连接</h1>
+    <section id="overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+      <header class="section-head">
+        <div><h1>概览与连接</h1><p>查看代理状态、系统集成和本机监听地址。</p></div>
+        <button type="button" class="primary" data-action="profiles"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4"/></svg><span>切换节点</span></button>
+      </header>
       <div class="workspace">
-        <div>
-          <div id="active-card" class="connection"></div>
-          <div id="mihomo-card" class="connection" hidden>
-            <h2 id="mihomo-title">Mihomo</h2>
-            <p id="mihomo-traffic" class="small"></p>
-            <div id="mihomo-controls" class="mihomo-controls" hidden>
-              <div class="actions">
-                <label class="grow">策略组<select id="mihomo-group"></select></label>
-                <button id="mihomo-group-test" type="button">策略组测速</button>
-              </div>
-              <div class="actions">
-                <label class="grow">节点<select id="mihomo-node"></select></label>
-                <button id="mihomo-select" type="button">切换节点</button>
-                <button id="mihomo-node-test" type="button">节点测速</button>
-              </div>
-              <output id="mihomo-test-result" hidden></output>
-            </div>
+        <section class="surface connection" aria-labelledby="active-node">
+          <div class="connection-top">
+            <div class="label-line"><span id="active-engine" class="badge active">—</span><span id="active-mode" class="badge">—</span></div>
+            <span id="core-traffic" class="connection-count" title="实时连接数" hidden></span>
           </div>
-          <div id="overview-feed" hidden></div>
-          <h2>本机代理地址</h2>
+          <div class="connection-node">
+            <p id="active-caption" class="small">当前节点</p>
+            <h2 id="active-node">正在读取节点…</h2>
+            <p id="active-feed" class="small active-feed" hidden></p>
+            <p id="active-detail" class="small" hidden></p>
+          </div>
+          <dl class="metrics">
+            <div><dt><span aria-hidden="true">↑</span> 上行速率</dt><dd id="speed-up">—</dd></div>
+            <div><dt><span aria-hidden="true">↓</span> 下行速率</dt><dd id="speed-down">—</dd></div>
+            <div><dt>当前延迟</dt><dd><span id="current-latency" class="latency" data-speed="idle">--</span>
+              <button id="test-current" class="quiet" type="button" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0H4Zm8-4 4-5"/><circle cx="12" cy="14" r="1"/></svg><span>测速</span></button></dd></div>
+          </dl>
+          <figure id="traffic-chart" class="traffic-chart" hidden>
+            <figcaption><span>实时流量</span><span class="traffic-key" data-channel="down">下行</span><span class="traffic-key" data-channel="up">上行</span></figcaption>
+            <svg viewBox="0 0 540 64" preserveAspectRatio="none" aria-hidden="true">
+              <path class="chart-grid" d="M0 16H540 M0 40H540 M0 63H540"/>
+              <path id="traffic-down-fill" class="chart-fill" data-channel="down"/>
+              <path id="traffic-up-fill" class="chart-fill" data-channel="up"/>
+              <path id="traffic-down-line" class="chart-line" data-channel="down"/>
+              <path id="traffic-up-line" class="chart-line" data-channel="up"/>
+            </svg>
+          </figure>
+        </section>
+        <section class="surface integration-panel" aria-labelledby="integration-title">
+          <h2 id="integration-title">Windows 系统集成</h2>
+          <div id="integration"></div>
+          <p id="proxy-hint" class="integration-hint" hidden>系统代理未开启。开启后，支持系统代理的应用可自动接入。</p>
+        </section>
+        <section class="surface quota-panel" aria-labelledby="quota-title">
+          <h2 id="quota-title">订阅配额</h2>
+          <div id="overview-feed"><p class="empty">导入订阅后可查看流量和到期时间。</p></div>
+        </section>
+        <section class="surface listener-panel" aria-labelledby="listener-title">
+          <h2 id="listener-title">本机代理监听</h2>
           <div id="addresses" class="addresses"></div>
           <details>
             <summary>修改监听端口</summary>
@@ -74,111 +121,249 @@
             </form>
             <p class="small">停止代理后可修改监听端口。</p>
           </details>
+          <p id="https-protection" class="protection"><strong>内网直连保护</strong> · 本机、局域网和 .local 域名始终直连。</p>
+        </section>
+      </div>
+    </section>
+    <section id="profiles" role="tabpanel" aria-labelledby="tab-profiles" tabindex="0" hidden>
+      <header class="section-head">
+        <div><h1>代理节点</h1><p>选择当前节点，或比较节点的连接延迟。</p></div>
+        <div class="actions">
+          <button type="button" id="sort-nodes" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h14M4 12h10M4 18h6m8-4 3 3-3 3m3-3h-6"/></svg><span>按延迟排序</span></button>
+          <button type="button" id="test-all"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0H4Zm8-4 4-5"/><circle cx="12" cy="14" r="1"/></svg><span>一键测速</span></button>
+          <button type="button" id="add-profile" class="primary">＋ 新增节点</button>
         </div>
-        <aside class="integration-panel">
-          <h2>Windows 系统集成</h2>
-          <div id="integration"></div>
-          <p id="https-protection" class="protection"><strong>内网直连保护</strong><br>所有模式均直连本机、局域网和 .local 域名。</p>
-          <button id="quit" class="quiet">退出并恢复系统代理</button>
-        </aside>
+      </header>
+      <div id="node-feeds" class="node-feeds" role="group" aria-label="节点来源" hidden>
+        <span class="small">节点来源</span><div id="node-feed-options" class="node-feed-options"></div>
       </div>
-    </section>
-    <section id="profiles" role="tabpanel" aria-labelledby="tab-profiles" hidden>
-      <div class="section-head">
-        <h1>服务器配置</h1>
-        <button id="add-profile" class="primary">＋ 新增节点</button>
+      <div id="node-groups" class="node-groups" role="group" aria-label="策略组" hidden></div>
+      <div class="toolbar">
+        <div class="search">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+          <input id="node-search" type="search" aria-label="搜索节点" placeholder="搜索节点">
+        </div>
+        <div id="node-filter" class="filter-chips" role="group" aria-label="节点状态">
+          <button type="button" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-filter="available" aria-pressed="false">可用</button>
+          <button type="button" data-filter="timeout" aria-pressed="false">超时</button>
+        </div>
+        <p class="badge" id="node-summary" role="status"></p>
       </div>
-      <div id="profile-list"></div>
-      <details open>
-        <summary>订阅</summary>
-        <p class="small">FLYX 链接可同时同步两个内核的节点。也可导入第三方 Clash/Mihomo 链接或离线配置。</p>
-        <form id="feed-url" class="actions">
-          <label class="grow">订阅链接<input type="url" name="link" required placeholder="https://…" autocomplete="off"></label>
-          <label>链接类型<select name="kind"><option value="auto">自动识别</option><option value="flyx">FLYX</option><option value="mihomo">Clash / Mihomo</option></select></label>
-          <button type="submit">拉取订阅</button>
-        </form>
-        <div id="feeds"></div>
-        <form id="feed-json" class="import">
-          <label>离线订阅 JSON<textarea name="text" rows="3" spellcheck="false" placeholder="粘贴 FLYXMESH 导出 JSON"></textarea></label>
-          <label class="small">或选择 JSON 文件<input type="file" name="files" accept=".json,application/json"></label>
-          <button type="submit">导入订阅 JSON</button>
-        </form>
-        <form id="feed-yaml" class="import">
-          <label>离线 Mihomo YAML<textarea name="text" rows="3" spellcheck="false" placeholder="粘贴 Clash/Mihomo 配置"></textarea></label>
-          <div class="actions">
-            <label>配置名称<input name="name" placeholder="默认使用文件名"></label>
-            <label class="small">或选择 YAML 文件<input type="file" name="files" accept=".yaml,.yml,text/yaml,application/yaml"></label>
-            <button type="submit">导入 YAML</button>
-          </div>
-        </form>
-      </details>
-      <details>
-        <summary>迁移旧版配置</summary>
-        <form id="legacy" class="import">
-          <label>旧版 JSON<textarea name="text" rows="3" spellcheck="false" placeholder="粘贴 config.json、rules.json 或 settings.json"></textarea></label>
-          <label class="small">或一次选择多个旧版 JSON 文件<input type="file" name="files" accept=".json,application/json" multiple></label>
-          <button type="submit">迁移配置</button>
-        </form>
-      </details>
+      <div id="test-progress" class="test-progress" hidden>
+        <span id="test-progress-label"></span>
+        <progress aria-labelledby="test-progress-label" value="0" max="1"></progress>
+      </div>
+      <div id="profile-list" class="node-grid"></div>
     </section>
-    <section id="rules" role="tabpanel" aria-labelledby="tab-rules" hidden>
+    <section id="subscriptions" role="tabpanel" aria-labelledby="tab-subscriptions" tabindex="0" hidden>
+      <header class="section-head">
+        <div><h1>订阅与导入</h1><p>拉取在线订阅，或导入本地配置和分享链接。</p></div>
+        <button type="button" id="open-import" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg><span>离线导入配置…</span></button>
+      </header>
+      <form id="feed-url" class="surface actions feed-pull">
+        <label class="grow">订阅链接<input type="url" name="link" required placeholder="https://…" autocomplete="off"></label>
+        <label>链接类型<select name="kind"><option value="auto">自动识别</option><option value="flyx">FLYX</option><option value="mihomo">Clash / Mihomo</option></select></label>
+        <button type="submit" class="primary">拉取订阅</button>
+      </form>
+      <div id="feeds" class="feed-list"></div>
+    </section>
+    <section id="rules" role="tabpanel" aria-labelledby="tab-rules" tabindex="0" hidden>
       <div id="https-rules">
-        <div class="section-head">
-          <div><h1>分流规则</h1><p class="small">每行一条域名、IP 或 CIDR。可直接粘贴 <code>*.example.com +proxy</code> 等 SwitchyOmega 规则。</p></div>
-          <button id="save-rules" class="primary">保存并热生效</button>
+        <header class="section-head">
+          <div><h1>分流规则</h1><p>内置 HTTPS 与 Xray 共用此处规则。每行一条域名、IP 或 CIDR，也支持 SwitchyOmega 规则。</p></div>
+          <div class="actions">
+            <span id="rule-dirty" class="badge warning-chip" role="status" hidden>有未保存修改</span>
+            <button type="button" id="save-rules" class="primary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm2 0v6h10V3M7 21v-7h10v7"/></svg><span>保存并热生效</span></button>
+          </div>
+        </header>
+        <div class="surface rule-options">
+          <fieldset class="rule-fallback" id="rule-fallback">
+            <legend>未命中规则时</legend>
+            <div class="rule-segments">
+              <label><input type="radio" name="rule-fallback" value="direct" checked><span>默认直连（白名单）</span></label>
+              <label><input type="radio" name="rule-fallback" value="proxy"><span>默认代理（仅直连名单和局域网直连）</span></label>
+            </div>
+          </fieldset>
+          <div id="feed-rule-import" class="actions" hidden>
+            <select id="rule-feed" aria-label="规则来源订阅"></select>
+            <button type="button" id="import-feed-rules" aria-haspopup="dialog">从当前订阅导入规则</button>
+          </div>
         </div>
-        <div class="actions rule-actions">
-          <label class="grow">搜索规则<input type="search" id="rule-search" placeholder="搜索两张名单"></label>
-          <button id="load-rules">导入 rules.json</button><input type="file" id="rule-file" accept=".json,application/json" hidden>
-          <button id="export-rules">导出 rules.json</button>
-          <button id="recommend">恢复推荐名单</button>
-          <button id="clear-rules">清空名单</button>
+        <div class="toolbar">
+          <div class="search">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+            <input type="search" id="rule-search" aria-label="搜索规则" placeholder="搜索两张名单">
+          </div>
+          <div class="actions">
+            <button type="button" id="load-rules">导入 rules.json</button><input type="file" id="rule-file" accept=".json,application/json" hidden>
+            <button type="button" id="export-rules">导出 rules.json</button>
+            <button type="button" id="recommend">恢复推荐名单</button>
+            <button type="button" id="clear-rules" class="quiet"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16m-11 0V4h6v3m-9 0 1 13h10l1-13m-8 4v5m4-5v5"/></svg><span>清空名单</span></button>
+          </div>
         </div>
         <output id="rule-matches" hidden></output>
         <div class="rule-columns">
-          <label><span class="label-line">走代理名单 <span id="proxy-count" class="badge">0</span></span><textarea id="proxy-rules" spellcheck="false" rows="16"></textarea></label>
-          <label><span class="label-line">强制直连名单 <span id="direct-count" class="badge">0</span></span><textarea id="direct-rules" spellcheck="false" rows="16"></textarea><span class="small">优先于走代理名单</span></label>
+          <label class="surface editor"><span class="label-line">走代理名单 <span id="proxy-count" class="badge">0</span></span><textarea id="proxy-rules" spellcheck="false" rows="16"></textarea></label>
+          <label class="surface editor"><span class="label-line">强制直连名单 <span id="direct-count" class="badge">0</span></span><textarea id="direct-rules" spellcheck="false" rows="16" aria-describedby="direct-priority"></textarea><span id="direct-priority" class="small">优先于走代理名单</span></label>
         </div>
       </div>
       <div id="mihomo-rules" hidden>
-        <h1>分流规则</h1>
-        <p id="mihomo-rule-source" class="small"></p>
-        <label>搜索生效规则<input type="search" id="mihomo-rule-search" placeholder="规则类型、匹配项或策略组"></label>
-        <output id="mihomo-rule-count"></output>
-        <ul id="mihomo-rule-list" class="mihomo-rule-list"></ul>
+        <header class="section-head"><div><h1>分流规则</h1><p id="mihomo-rule-source"></p></div></header>
+        <div class="toolbar">
+          <div class="search">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+            <input type="search" id="mihomo-rule-search" aria-label="搜索生效规则" placeholder="规则类型、匹配项或策略组">
+          </div>
+          <div id="rule-filter" class="filter-chips" role="group" aria-label="规则目标">
+            <button type="button" data-filter="all" aria-pressed="true">全部</button>
+            <button type="button" data-filter="proxy" aria-pressed="false">代理</button>
+            <button type="button" data-filter="direct" aria-pressed="false">直连</button>
+            <button type="button" data-filter="reject" aria-pressed="false">拒绝</button>
+          </div>
+          <output id="mihomo-rule-count" class="badge"></output>
+        </div>
+        <div class="surface rule-table" tabindex="0" role="region" aria-label="规则列表">
+          <table aria-label="生效分流规则">
+            <thead><tr><th scope="col">类型</th><th scope="col">匹配规则</th><th scope="col">目标策略组</th></tr></thead>
+            <tbody id="mihomo-rule-list"></tbody>
+          </table>
+        </div>
       </div>
     </section>
-    <section id="logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
-      <div class="section-head">
-        <h1>运行日志与诊断</h1>
-        <div class="actions"><button id="diagnostics">复制脱敏诊断</button><button id="clear-logs">清空</button></div>
+    <section id="logs" role="tabpanel" aria-labelledby="tab-logs" tabindex="0" hidden>
+      <header class="section-head">
+        <div><h1>运行日志</h1><p>按级别筛选连接记录，或复制脱敏诊断报告。</p></div>
+        <div class="actions"><button type="button" id="pause-logs" aria-pressed="false"><svg class="icon pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14m6-14v14"/></svg><svg class="icon resume-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 12 7-12 7z"/></svg><span>暂停刷新</span></button>
+          <button type="button" id="diagnostics"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/></svg><span>复制脱敏诊断</span></button><button type="button" id="clear-logs" class="quiet"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16m-11 0V4h6v3m-9 0 1 13h10l1-13m-8 4v5m4-5v5"/></svg><span>清空</span></button></div>
+      </header>
+      <div class="toolbar">
+        <div id="log-level" class="filter-chips" role="group" aria-label="日志级别">
+          <button type="button" data-level="" aria-pressed="true">全部</button>
+          <button type="button" data-level="ERROR" aria-pressed="false">ERROR</button>
+          <button type="button" data-level="WARN" aria-pressed="false">WARN</button>
+          <button type="button" data-level="PROXY" aria-pressed="false">PROXY</button>
+          <button type="button" data-level="DIRECT" aria-pressed="false">DIRECT</button>
+          <button type="button" data-level="INFO" aria-pressed="false">INFO</button>
+        </div>
+        <div class="search">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+          <input type="search" id="log-search" aria-label="搜索日志" placeholder="决策、目标或消息">
+        </div>
       </div>
-      <div class="actions">
-        <label>日志级别<select id="log-level"><option value="">全部</option><option>INFO</option><option>WARN</option><option>PROXY</option><option>DIRECT</option><option>ERROR</option></select></label>
-        <label class="grow">搜索日志<input type="search" id="log-search" placeholder="决策、目标或消息"></label>
-      </div>
-      <div id="log-list" class="logs" aria-label="运行日志"></div>
+      <div id="log-list" class="surface logs" aria-label="运行日志"></div>
     </section>
   </main>
-  <dialog id="profile-dialog" aria-labelledby="profile-title">
-    <form id="profile-form">
-      <div class="section-head"><h2 id="profile-title">编辑节点</h2><button id="close-profile" aria-label="关闭" type="button">×</button></div>
-      <input type="hidden" name="id">
-      <label>名称<input name="name" placeholder="默认与地址相同"></label>
-      <div class="fields">
-        <label>上游地址<input name="host" required placeholder="proxy.example.com" autocapitalize="off"></label>
-        <label>端口<input name="port" type="number" required min="1" max="65535"></label>
-        <label>SNI<input name="sni" placeholder="默认使用上游地址"></label>
-        <label>固定 IP<input name="upstream_ip" placeholder="可选，仅覆盖连接地址"></label>
-        <label>用户名<input name="username" autocomplete="off"></label>
-        <label>密码<input name="password" type="password" autocomplete="new-password"></label>
+  <dialog id="import-dialog" aria-labelledby="import-title">
+    <div class="dialog-body">
+      <header class="section-head dialog-head">
+        <h2 id="import-title">离线导入配置</h2>
+        <button type="button" id="close-import" class="quiet close-dialog" aria-label="关闭">×</button>
+      </header>
+      <div id="import-tabs" class="import-tabs" role="tablist" aria-label="导入类型">
+        <button type="button" id="import-tab-flyx" role="tab" aria-selected="true" aria-controls="feed-json">FLYX JSON</button>
+        <button type="button" id="import-tab-mihomo" role="tab" aria-selected="false" aria-controls="feed-yaml" tabindex="-1">Mihomo YAML</button>
+        <button type="button" id="import-tab-singbox" role="tab" aria-selected="false" aria-controls="feed-singbox" tabindex="-1">sing-box JSON</button>
+        <button type="button" id="import-tab-xray" role="tab" aria-selected="false" aria-controls="feed-xray" tabindex="-1">Xray 链接</button>
       </div>
-      <label class="check"><input name="insecure" type="checkbox">跳过证书验证（仅用于自签测试）</label>
-      <p class="warning" id="tls-warning" hidden>跳过验证后，网络中的第三方可能冒充上游并获取代理凭据。建议使用受信任的证书。</p>
-      <p class="small" id="sync-warning" hidden>订阅同步会更新节点信息，固定 IP 会保留。可复制为手动节点以保留其他修改。</p>
-      <div class="actions"><button class="primary" type="submit">保存节点</button></div>
-    </form>
+      <div id="feed-json" role="tabpanel" aria-labelledby="import-tab-flyx">
+        <form class="import">
+          <label>离线订阅 JSON<textarea name="text" rows="5" spellcheck="false" placeholder="粘贴 FLYXMESH 导出 JSON"></textarea></label>
+          <label class="dropzone">
+            <input type="file" name="files" accept=".json,application/json">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg>
+            <span>拖入文件，或点击选择<small>JSON 文件</small></span>
+            <output class="file-list" aria-live="polite" hidden></output>
+          </label>
+          <button type="submit" class="primary">导入订阅 JSON</button>
+        </form>
+      </div>
+      <div id="feed-yaml" role="tabpanel" aria-labelledby="import-tab-mihomo" hidden>
+        <form class="import">
+          <label>离线 Mihomo YAML<textarea name="text" rows="5" spellcheck="false" placeholder="粘贴 Clash/Mihomo 配置"></textarea></label>
+          <div class="fields">
+            <label>配置名称<input name="name" placeholder="默认使用文件名"></label>
+            <label class="dropzone">
+              <input type="file" name="files" accept=".yaml,.yml,text/yaml,application/yaml">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg>
+              <span>拖入文件，或点击选择<small>YAML 文件</small></span>
+              <output class="file-list" aria-live="polite" hidden></output>
+            </label>
+          </div>
+          <button type="submit" class="primary">导入 YAML</button>
+        </form>
+      </div>
+      <div id="feed-singbox" role="tabpanel" aria-labelledby="import-tab-singbox" hidden>
+        <form class="import">
+          <label>离线 sing-box JSON<textarea name="text" rows="5" spellcheck="false" placeholder="粘贴 sing-box 配置"></textarea></label>
+          <div class="fields">
+            <label>配置名称<input name="name" placeholder="默认使用文件名"></label>
+            <label class="dropzone">
+              <input type="file" name="files" accept=".json,application/json">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg>
+              <span>拖入文件，或点击选择<small>JSON 文件</small></span>
+              <output class="file-list" aria-live="polite" hidden></output>
+            </label>
+          </div>
+          <button type="submit" class="primary">导入 sing-box</button>
+        </form>
+      </div>
+      <div id="feed-xray" role="tabpanel" aria-labelledby="import-tab-xray" hidden>
+        <form class="import">
+          <label>Xray 节点<textarea name="text" rows="5" spellcheck="false" placeholder="粘贴 Base64 订阅或分享链接，每行一条"></textarea></label>
+          <div class="fields">
+            <label>配置名称<input name="name" placeholder="默认使用文件名"></label>
+            <label class="dropzone">
+              <input type="file" name="files" accept=".txt,.b64,text/plain">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg>
+              <span>拖入文件，或点击选择<small>订阅文件</small></span>
+              <output class="file-list" aria-live="polite" hidden></output>
+            </label>
+          </div>
+          <p class="small">支持 VLESS、VMess、Trojan、SS、HTTP(S)、SOCKS5。</p>
+          <button type="submit" class="primary">导入 Xray</button>
+        </form>
+      </div>
+      <div class="dialog-notice" role="status" hidden></div>
+    </div>
   </dialog>
-  <div id="notice" role="status" hidden></div>
+  <dialog id="profile-dialog" aria-labelledby="profile-title">
+    <div class="dialog-body">
+      <form id="profile-form">
+        <header class="section-head dialog-head"><h2 id="profile-title">编辑节点</h2><button id="close-profile" class="quiet close-dialog" aria-label="关闭" type="button">×</button></header>
+        <input type="hidden" name="id">
+        <label>名称<input name="name" placeholder="默认与地址相同"></label>
+        <div class="fields">
+          <label>上游地址<input name="host" required placeholder="proxy.example.com" autocapitalize="off"></label>
+          <label>端口<input name="port" type="number" required min="1" max="65535"></label>
+          <label>SNI<input name="sni" placeholder="默认使用上游地址"></label>
+          <label>固定 IP<input name="upstream_ip" placeholder="可选，仅覆盖连接地址"></label>
+          <label>用户名<input name="username" autocomplete="off"></label>
+          <label>密码<input name="password" type="password" autocomplete="new-password"></label>
+        </div>
+        <label class="check"><input name="insecure" type="checkbox">跳过证书验证（仅用于自签测试）</label>
+        <p class="warning" id="tls-warning" hidden>跳过验证后，网络中的第三方可能冒充上游并获取代理凭据。建议使用受信任的证书。</p>
+        <p class="small" id="sync-warning" hidden>订阅同步会更新节点信息，固定 IP 会保留。可复制为手动节点以保留其他修改。</p>
+        <div class="actions"><button class="primary" type="submit">保存节点</button><div id="profile-edit-actions" class="actions"></div></div>
+      </form>
+      <div class="dialog-notice" role="status" hidden></div>
+    </div>
+  </dialog>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <div class="dialog-body">
+      <div class="confirm-content">
+        <span class="confirm-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10.3 4.8-7.2 13A2 2 0 0 0 4.9 21h14.2a2 2 0 0 0 1.8-3.2l-7.2-13a2 2 0 0 0-3.4 0ZM12 9v4m0 4h.01"/></svg></span>
+        <div><h2 id="confirm-title"></h2><p id="confirm-message"></p></div>
+      </div>
+      <footer class="confirm-actions">
+        <button id="confirm-cancel" type="button" autofocus>取消</button>
+        <button id="confirm-accept" type="button" class="primary">确认</button>
+      </footer>
+    </div>
+  </dialog>
+  <div id="notice" hidden>
+    <span id="notice-text" role="status"></span>
+    <button id="close-notice" type="button" class="quiet close-dialog" aria-label="关闭通知">×</button>
+  </div>
 </body>
 </html>

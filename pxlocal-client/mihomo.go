@@ -14,12 +14,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"time"
 )
 
 type mihomoRuntime struct {
+	engine     string
 	controller *mihomoController
 	process    *mihomoProcess
 	ctx        context.Context
@@ -44,106 +44,76 @@ func (m *mihomoRuntime) setMode(mode string) error {
 	return m.controller.request(context.Background(), http.MethodPatch, "/configs", map[string]string{"mode": mode}, nil)
 }
 
-func (a *app) startMihomo(c Config) (proxyEngine, error) {
-	exe, err := a.mihomoBinary()
+func (a *app) startClash(c Config) (proxyEngine, error) {
+	engine := c.Engine
+	exe, err := a.coreBinary(engine)
 	if err != nil {
 		return nil, err
 	}
-	feed := c.mihomoProfile()
-	if !safeProfileID(feed.ID) || !safeProfileID(feed.YAML) {
-		return nil, errors.New("请先导入并选择 Mihomo 订阅")
-	}
-	f, err := os.Open(a.profilePath(feed))
+	feed := c.clashFeed(engine)
+	body, err := a.readClashFeed(engine, feed)
 	if err != nil {
-		return nil, errors.New("Mihomo 订阅文件缺失，请重新同步或导入")
+		return nil, err
 	}
-	body, err := io.ReadAll(io.LimitReader(f, maxYAML+1))
-	_ = f.Close()
+	listeners, err := reservePorts(c.HTTPPort, c.SOCKSPort, 0)
 	if err != nil {
-		return nil, errors.New("无法读取 Mihomo 订阅文件")
+		return nil, err
 	}
-
-	proxyPorts := make([]net.Listener, 0, 2)
-	for _, port := range []int{c.HTTPPort, c.SOCKSPort} {
-		listener, err := net.Listen("tcp4", localAddress(port))
-		if err != nil {
-			for _, l := range proxyPorts {
-				_ = l.Close()
-			}
-			return nil, fmt.Errorf("无法监听本地代理端口 %d", port)
-		}
-		proxyPorts = append(proxyPorts, listener)
-	}
-	for _, l := range proxyPorts {
-		defer l.Close()
-	}
-	controllerListener, err := net.Listen("tcp4", localAddress(0))
-	if err != nil {
-		return nil, errors.New("无法分配 Mihomo 控制端口")
-	}
-	defer controllerListener.Close()
-
-	address := controllerListener.Addr().String()
+	defer closeListeners(listeners)
+	address := listeners[2].Addr().String()
 	secret := hex.EncodeToString(randBytes(32))
-	generated, err := mihomoRuntimeYAML(body, c, address, secret)
+	home := filepath.Join(filepath.Dir(a.path), "runtime", engine, feed.ID)
+	configPath := filepath.Join(home, "config.yaml")
+	args := []string{"-d", home, "-f", configPath}
+	var generated []byte
+	if engine == "singbox" {
+		configPath = filepath.Join(home, "config.json")
+		args = []string{"run", "-D", home, "-c", configPath}
+		generated, err = singboxRuntimeJSON(body, c, address, secret)
+	} else {
+		generated, err = mihomoRuntimeYAML(body, c, address, secret)
+	}
 	if err != nil {
 		return nil, err
 	}
-	home := filepath.Join(filepath.Dir(a.path), "runtime", "mihomo", feed.ID)
-	configPath := filepath.Join(home, "config.yaml")
 	if err := os.MkdirAll(home, 0700); err != nil || writeFile(configPath, generated) != nil {
-		return nil, errors.New("无法写入 Mihomo 运行配置")
+		return nil, fmt.Errorf("无法写入 %s 运行配置", engineName(engine))
 	}
-
-	for _, l := range proxyPorts {
-		_ = l.Close()
-	}
-	_ = controllerListener.Close()
-	process, err := startMihomoProcess(exe, home, configPath)
+	closeListeners(listeners)
+	process, err := startCoreProcess(exe, home, args...)
 	if err != nil {
 		_ = os.Remove(configPath)
-		return nil, errors.New("无法启动 Mihomo，请检查内核文件与 Windows 权限")
+		return nil, fmt.Errorf("无法启动 %s，请检查内核文件与 Windows 权限", engineName(engine))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &mihomoRuntime{
-		controller: newMihomoController(address, secret), process: process, ctx: ctx, cancel: cancel, configPath: configPath,
+		engine: engine, controller: newMihomoController(address, secret), process: process, ctx: ctx, cancel: cancel, configPath: configPath,
 	}
-	if err := m.awaitReady(c); err != nil {
+	m.controller.engine = engineName(engine)
+	err = awaitCore(ctx, engine, process, func(ctx context.Context) bool {
+		var cfg struct {
+			HTTPPort  int `json:"port"`
+			SOCKSPort int `json:"socks-port"`
+		}
+		return m.controller.request(ctx, http.MethodGet, "/configs", nil, &cfg) == nil &&
+			(engine == "singbox" || cfg.HTTPPort == c.HTTPPort && cfg.SOCKSPort == c.SOCKSPort) &&
+			listenerReady(c.HTTPPort) && listenerReady(c.SOCKSPort)
+	})
+	if err == nil && engine == "singbox" {
+		// The isolated cache can remember the previous Clash mode.
+		err = m.setMode(c.Mode)
+	}
+	if err != nil {
 		m.close()
 		return nil, err
 	}
 	go func() {
 		<-process.done
-		a.listenerFailed(m, "Mihomo 进程意外退出")
+		a.listenerFailed(m, engineName(engine)+" 进程意外退出")
 	}()
 	go m.trackTraffic(ctx)
 	go m.trackLogs(ctx, &a.logs)
 	return m, nil
-}
-
-func (m *mihomoRuntime) awaitReady(c Config) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-m.process.done:
-			return errors.New("Mihomo 启动失败，请检查订阅配置和内核文件")
-		case <-ctx.Done():
-			return errors.New("Mihomo 启动超时或代理端口未就绪")
-		case <-ticker.C:
-			var cfg struct {
-				HTTPPort  int `json:"port"`
-				SOCKSPort int `json:"socks-port"`
-			}
-			if m.controller.request(ctx, http.MethodGet, "/configs", nil, &cfg) == nil &&
-				cfg.HTTPPort == c.HTTPPort && cfg.SOCKSPort == c.SOCKSPort &&
-				listenerReady(c.HTTPPort) && listenerReady(c.SOCKSPort) {
-				return nil
-			}
-		}
-	}
 }
 
 func listenerReady(port int) bool {
@@ -156,6 +126,7 @@ func listenerReady(port int) bool {
 }
 
 type mihomoController struct {
+	engine string
 	base   string
 	secret string
 	client *http.Client
@@ -163,7 +134,7 @@ type mihomoController struct {
 
 func newMihomoController(address, secret string) *mihomoController {
 	return &mihomoController{
-		base: "http://" + address, secret: secret,
+		base: "http://" + address, secret: secret, engine: "Mihomo",
 		client: &http.Client{
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
@@ -178,13 +149,13 @@ func (m *mihomoController) open(ctx context.Context, method, path string, input 
 	if input != nil {
 		b, err := json.Marshal(input)
 		if err != nil {
-			return nil, errors.New("Mihomo 请求格式无效")
+			return nil, fmt.Errorf("%s 请求格式无效", m.engine)
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, m.base+path, body)
 	if err != nil {
-		return nil, errors.New("Mihomo 请求格式无效")
+		return nil, fmt.Errorf("%s 请求格式无效", m.engine)
 	}
 	req.Header.Set("Authorization", "Bearer "+m.secret)
 	if input != nil {
@@ -192,11 +163,11 @@ func (m *mihomoController) open(ctx context.Context, method, path string, input 
 	}
 	res, err := m.client.Do(req)
 	if err != nil {
-		return nil, errors.New("无法访问 Mihomo 控制接口")
+		return nil, fmt.Errorf("无法访问 %s 控制接口", m.engine)
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		res.Body.Close()
-		return nil, fmt.Errorf("Mihomo 请求失败（HTTP %d）", res.StatusCode)
+		return nil, fmt.Errorf("%s 请求失败（HTTP %d）", m.engine, res.StatusCode)
 	}
 	return res, nil
 }
@@ -210,7 +181,7 @@ func (m *mihomoController) request(ctx context.Context, method, path string, inp
 	}
 	defer res.Body.Close()
 	if output != nil && readJSONLimit(res.Body, output, maxYAML) != nil {
-		return errors.New("无法解析 Mihomo 响应")
+		return fmt.Errorf("无法解析 %s 响应", m.engine)
 	}
 	return nil
 }
@@ -244,6 +215,8 @@ func (m *mihomoController) selectProxy(ctx context.Context, group, name string) 
 	return m.request(ctx, http.MethodPut, path, map[string]string{"name": name}, nil)
 }
 
+const delayURL = "https://www.gstatic.com/generate_204"
+
 func (m *mihomoController) delay(ctx context.Context, name string, group bool) (any, error) {
 	root := "/proxies/"
 	var single struct {
@@ -258,7 +231,7 @@ func (m *mihomoController) delay(ctx context.Context, name string, group bool) (
 	if err != nil {
 		return nil, err
 	}
-	query := url.Values{"timeout": {"5000"}, "url": {"https://www.gstatic.com/generate_204"}}
+	query := url.Values{"timeout": {"5000"}, "url": {delayURL}}
 	err = m.request(ctx, http.MethodGet, path+"/delay?"+query.Encode(), nil, result)
 	return result, err
 }
@@ -331,7 +304,13 @@ func (m *mihomoRuntime) trackTraffic(ctx context.Context) {
 }
 
 func (m *mihomoRuntime) trackLogs(ctx context.Context, logs *logBuffer) {
-	m.stream(ctx, "/logs?level=warning", func(line []byte) {
+	var proxies map[string]mihomoProxy
+	var lastRefresh time.Time
+	levelParam := "warning"
+	if m.engine == "singbox" {
+		levelParam = "warn"
+	}
+	m.stream(ctx, "/logs?level="+levelParam, func(line []byte) {
 		var event struct {
 			Type    string `json:"type"`
 			Payload string `json:"payload"`
@@ -339,19 +318,18 @@ func (m *mihomoRuntime) trackLogs(ctx context.Context, logs *logBuffer) {
 		if json.Unmarshal(line, &event) != nil {
 			return
 		}
-		level, message := "WARN", "Mihomo 运行警告"
+		level := "WARN"
 		if event.Type == "error" {
-			level, message = "ERROR", "Mihomo 运行错误"
+			level = "ERROR"
 		}
-		payload := strings.ToLower(event.Payload)
-		switch {
-		case strings.Contains(payload, "provider"):
-			message = "Mihomo 规则或节点提供者更新异常"
-		case strings.Contains(payload, "dns"):
-			message = "Mihomo DNS 请求异常"
-		case strings.Contains(payload, "dial"):
-			message = "Mihomo 上游连接异常"
+		if time.Since(lastRefresh) > 15*time.Second {
+			lastRefresh = time.Now()
+			lookup, cancel := context.WithTimeout(ctx, time.Second)
+			if updated, err := m.controller.proxies(lookup); err == nil {
+				proxies = updated
+			}
+			cancel()
 		}
-		logs.add(level, "", message)
+		logs.add(level, "", coreLogSummary(m.engine, event.Payload, proxies))
 	})
 }
