@@ -68,14 +68,23 @@ func TestXraySharingAndRouting(t *testing.T) {
 		"trojan://password%3Ahere@192.0.2.41:443?type=ws&path=%2Ftrojan",
 		"ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:password")) + "@192.0.2.41:443",
 		"ss://" + base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:password@192.0.2.41:443")),
-		"https://user:pass@192.0.2.41?sni=example.test",
+		"https://https-node.test:443#HTTPS-only",
+		"http://http-node.test:80#HTTP-only",
 		testXrayLink,
 		"hysteria2://pass@192.0.2.41:443",
 	}
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(strings.Join(links, "\n")))
 	nodes, err := parseXraySubscription([]byte(encoded), "test")
-	if err != nil || len(nodes) != 8 {
+	if err != nil || len(nodes) != 7 {
 		t.Fatalf("parsed %d nodes: %v", len(nodes), err)
+	}
+	for _, node := range nodes {
+		if node.Protocol == "http" || node.Protocol == "https" {
+			t.Fatalf("HTTP/HTTPS node leaked into Xray: %s", node.Protocol)
+		}
+	}
+	if _, err := parseXraySubscription([]byte("http://http-node.test:80\nhttps://https-node.test:443"), "test"); !errors.Is(err, noXrayNodes) {
+		t.Fatalf("HTTP/HTTPS-only feed returned %v", err)
 	}
 	if nodes[0].outbound["settings"].(map[string]any)["flow"] != "xtls-rprx-vision" ||
 		nodes[1].outbound["streamSettings"].(map[string]any)["network"] != "xhttp" ||
@@ -94,10 +103,19 @@ func TestXraySharingAndRouting(t *testing.T) {
 		t.Fatalf("public node list contains credentials or addresses: %s", public)
 	}
 	cfg := defaults()
-	cfg.Rules = RuleText{Proxy: "*.proxy.test\n203.0.113.0/24", Direct: "direct.proxy.test\n203.0.113.6"}
+	cfg.CustomRules = []CustomRule{
+		{ID: "1", Type: "domain", Value: "direct.proxy.test", Action: "direct", Enabled: true},
+		{ID: "2", Type: "ip_cidr", Value: "203.0.113.6", Action: "direct", Enabled: true},
+		{ID: "3", Type: "domain_suffix", Value: "proxy.test", Action: "proxy", Enabled: true},
+		{ID: "4", Type: "ip_cidr", Value: "203.0.113.0/24", Action: "proxy", Enabled: true},
+	}
+	compiled, err := compileRules(cfg.CustomRules, nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, mode := range []string{"rule", "global", "direct"} {
 		cfg.Mode = mode
-		body, err := xrayRuntimeJSON(cfg, nodes[0])
+		body, err := xrayRuntimeJSON(cfg, compiled, nodes[0], "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +169,7 @@ func TestOfficialCoreConfig(t *testing.T) {
 			}
 			for _, node := range nodes {
 				t.Run(node.Protocol, func(t *testing.T) {
-					body, err := xrayRuntimeJSON(defaults(), node)
+					body, err := xrayRuntimeJSON(defaults(), rules{}, node, "")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -201,9 +219,11 @@ func TestXrayRuleFallbackRouting(t *testing.T) {
 	}
 	node.outbound["tag"] = "proxy"
 	cfg := defaults()
-	cfg.Rules = RuleText{
-		Direct: "corp.internal\n192.0.2.0/24",
-		Proxy:  "*.example.com\n198.51.100.0/24",
+	cfg.CustomRules = []CustomRule{
+		{ID: "1", Type: "domain", Value: "corp.internal", Action: "direct", Enabled: true},
+		{ID: "2", Type: "ip_cidr", Value: "192.0.2.0/24", Action: "direct", Enabled: true},
+		{ID: "3", Type: "domain_suffix", Value: "example.com", Action: "proxy", Enabled: true},
+		{ID: "4", Type: "ip_cidr", Value: "198.51.100.0/24", Action: "proxy", Enabled: true},
 	}
 	type route struct {
 		Domain   []string `json:"domain"`
@@ -222,8 +242,12 @@ func TestXrayRuleFallbackRouting(t *testing.T) {
 	}
 	for _, fallback := range []string{"", "direct", "proxy"} {
 		t.Run("fallback="+fallback, func(t *testing.T) {
-			cfg.Rules.Fallback = fallback
-			body, err := xrayRuntimeJSON(cfg, node)
+			cfg.RuleFallback = fallback
+			compiled, err := compileRules(cfg.CustomRules, nil, fallback, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := xrayRuntimeJSON(cfg, compiled, node, "")
 			if err != nil {
 				t.Fatal(err)
 			}

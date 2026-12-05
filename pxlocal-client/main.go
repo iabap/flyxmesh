@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const appName = "FLYXMESH"
+const appName = "FlyxMesh"
 
 func main() {
 	minimized := flag.Bool("minimized", false, "只驻留托盘")
@@ -49,8 +49,7 @@ func run(minimized bool) error {
 	if err != nil {
 		return fmt.Errorf("无法读取程序目录中的 pxlocal.json: %w", err)
 	}
-	compiled, err := cfg.validate()
-	if err != nil {
+	if err := cfg.validate(); err != nil {
 		return err
 	}
 
@@ -60,9 +59,10 @@ func run(minimized bool) error {
 	}
 	defer listener.Close()
 	a := &app{
-		cfg: cfg, rules: compiled, path: path, platform: platform,
+		cfg: cfg, path: path, platform: platform,
 		probes: make(map[string]probeResult), controlPort: listener.Addr().(*net.TCPAddr).Port,
 	}
+	a.rules = a.compileEffectiveRules(cfg)
 	if cfg.Settings.AutoStart {
 		if err := platform.autoStart(true); err != nil {
 			a.logs.add("ERROR", "", fmt.Sprintf("更新开机自启失败: %v", err))

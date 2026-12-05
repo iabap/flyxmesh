@@ -5,127 +5,126 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
 
-func TestExtractClashRules(t *testing.T) {
+func TestParseClashFeedRules(t *testing.T) {
 	rows := []any{
 		" GEOIP,LAN,DIRECT ",
 		"DOMAIN, Login.Example.com. , PROXY",
-		"DOMAIN-SUFFIX, corp.internal, 直连",
+		"DOMAIN-SUFFIX, corp.internal, 全球直连",
+		"DOMAIN-KEYWORD, tracker, 广告拦截",
 		"IP-CIDR,192.0.2.7/24,DIRECT,no-resolve",
 		"IP-CIDR6,2001:db8::7/64,外网,no-resolve",
-		"DOMAIN,example.com,REJECT-DROP",
-		"DOMAIN,login.example.com,DIRECT",
-		"DOMAIN-SUFFIX,EXAMPLE.COM,PROXY",
-		"IP-CIDR6,192.0.2.7/24,PROXY",
-		"IP-CIDR,2001:db8::/64,PROXY",
-		"DOMAIN,https://example.com,PROXY",
-		"DOMAIN,192.0.2.7,PROXY",
-		"DOMAIN,ignored.example.com,",
-		"DOMAIN-KEYWORD,example,PROXY",
-		"PROCESS-NAME,example,PROXY",
-		"RULE-SET,example,PROXY",
-		42,
-		"MATCH,",
+		"RULE-SET,cn,全球直连",
 		"FINAL,外网",
-		"MATCH,DIRECT",
-		"DOMAIN,after.example.com,PROXY",
 	}
-	want := RuleText{
-		Proxy:    "login.example.com\n2001:db8::/64\n*.example.com",
-		Direct:   "*.corp.internal\n192.0.2.0/24",
-		Fallback: "proxy",
+	compiled, views, feedDefault, unsupported := parseClashFeedRules(rows)
+	if feedDefault != "proxy" || unsupported != 1 || len(views) != 8 || len(compiled) != 5 {
+		t.Fatalf("parsed feed rules: compiled=%d views=%d default=%q unsupported=%d", len(compiled), len(views), feedDefault, unsupported)
 	}
-	got, result, err := extractClashRules(rows)
-	if err != nil || got != want || result != (feedRuleImport{Proxy: 3, Direct: 2, Skipped: 15, Fallback: "proxy"}) {
-		t.Fatalf("extracted %+v, result %+v, error %v", got, result, err)
+	// GEOIP,LAN,DIRECT is covered by built-in LAN protection; RULE-SET is marked unsupported on HTTPS/Xray.
+	if !views[0].Supported || views[6].Supported {
+		t.Fatalf("unexpected support flags: lan=%+v ruleset=%+v", views[0], views[6])
 	}
-	if _, err := compileRules(got); err != nil {
-		t.Fatal(err)
-	}
-	for _, target := range []string{"direct", "直连", "REJECT", "Reject-Drop", "拒绝"} {
-		got, result, err := extractClashRules([]any{"MATCH," + target})
-		if err != nil || got != (RuleText{Fallback: "direct"}) || result != (feedRuleImport{Fallback: "direct"}) {
-			t.Errorf("terminal %q: %+v %+v %v", target, got, result, err)
-		}
-	}
-	got, result, err = extractClashRules([]any{"DOMAIN,example.com,Proxy group"})
-	if err != nil || got != (RuleText{Proxy: "example.com", Fallback: "direct"}) || result.Proxy != 1 {
-		t.Errorf("rules without a terminal match: %+v %+v %v", got, result, err)
+	if compiled[0].kind != "domain" || compiled[0].value != "login.example.com" || compiled[0].action != "proxy" ||
+		compiled[1].kind != "domain_suffix" || compiled[1].value != "corp.internal" || compiled[1].action != "direct" ||
+		compiled[2].kind != "domain_keyword" || compiled[2].value != "tracker" || compiled[2].action != "reject" {
+		t.Fatalf("unexpected compiled feed rules: %+v", compiled)
 	}
 }
 
-func TestImportFeedRulesAPI(t *testing.T) {
+func TestImmediateFeedRulesViewAndCustomRulesAPI(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pxlocal.json")
 	cfg, err := loadConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := &app{cfg: cfg, path: path}
-	for _, profile := range []struct{ name, yaml string }{
-		{"Mixed", "rules:\n  - GEOIP,LAN,DIRECT\n  - DOMAIN,corp.internal,DIRECT\n  - MATCH,PROXY"},
-		{"Unsupported", "rules:\n  - RULE-SET,example,PROXY"},
-		{"Empty", "proxies: []"},
-	} {
-		if err := a.action("import-mihomo", actionInput{Name: profile.name, Texts: []string{profile.yaml}}); err != nil {
-			t.Fatal(err)
-		}
+	// Fresh install has no hardcoded rules.
+	if len(a.cfg.CustomRules) != 0 {
+		t.Fatalf("fresh config should not contain hardcoded rules: %+v", a.cfg.CustomRules)
 	}
-	cfg, _ = a.routing()
-	mixed, unsupported, empty := cfg.Feeds[0].ID, cfg.Feeds[1].ID, cfg.Feeds[2].ID
+	// Import a Clash subscription; rules must immediately be visible and effective without manual import!
+	yamlProfile := "proxies: []\nproxy-groups:\n  - name: 节点选择\n    type: select\n    proxies: [DIRECT]\nrules:\n  - GEOIP,LAN,DIRECT,no-resolve\n  - DOMAIN,corp.internal,DIRECT\n  - DOMAIN-SUFFIX,example.org,节点选择\n  - MATCH,节点选择\n"
+	if err := a.action("import-mihomo", actionInput{Name: "Test Sub", Texts: []string{yamlProfile}}); err != nil {
+		t.Fatal(err)
+	}
 	handler := a.controlHandler("127.0.0.1:7892", "test-token", func() {})
 	request := func(method, path, body, token string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Host = "127.0.0.1:7892"
 		req.Header.Set("X-PxLocal-Token", token)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, req)
-		return response
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
 	}
-	state := request("GET", "/api/state", "", "test-token")
-	var value struct {
-		RuleFeeds []string `json:"rule_feeds"`
+
+	// Verify /api/rules/feed requires token and immediately shows feed rules even when stopped!
+	if w := request("GET", "/api/rules/feed", "", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated rules/feed: %d", w.Code)
 	}
-	if err := json.Unmarshal(state.Body.Bytes(), &value); err != nil || !slices.Equal(value.RuleFeeds, []string{mixed, unsupported}) {
-		t.Fatalf("rule feeds: %+v %v", value, err)
+	w := request("GET", "/api/rules/feed", "", "test-token")
+	var view feedRulesResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil {
+		t.Fatalf("rules/feed response: %d %s", w.Code, w.Body)
 	}
-	importRules := func(id, token string) *httptest.ResponseRecorder {
-		t.Helper()
-		body, _ := json.Marshal(actionInput{ID: id})
-		return request("POST", "/api/import-feed-rules", string(body), token)
+	if view.Source != "feed" || view.FeedName != "Test Sub" || view.Fallback != "proxy" || view.Unsupported != 0 || len(view.Rules) != 4 {
+		t.Fatalf("unexpected feed rules view: %+v", view)
 	}
-	if response := importRules(mixed, ""); response.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated import: %d", response.Code)
+
+	// Verify HTTPS effective rules immediately route using the subscription rules!
+	_, compiled := a.routing()
+	if d := compiled.decision("rule", "corp.internal", nil); d.Action != "direct" {
+		t.Fatalf("feed direct rule did not take effect: %+v", d)
 	}
-	for _, id := range []string{unsupported, empty, "missing", "../example"} {
-		if response := importRules(id, "test-token"); response.Code != http.StatusBadRequest {
-			t.Fatalf("failed import: %d %s", response.Code, response.Body)
-		}
-		current, _ := a.routing()
-		if current.Rules != cfg.Rules {
-			t.Fatal("failed import changed the rules")
-		}
+	if d := compiled.decision("rule", "unlisted.test", nil); d.Action != "proxy" {
+		t.Fatalf("feed MATCH,节点选择 fallback did not take effect: %+v", d)
 	}
-	response := importRules(mixed, "test-token")
-	var result feedRuleImport
-	if err := json.Unmarshal(response.Body.Bytes(), &result); response.Code != http.StatusOK || err != nil ||
-		result != (feedRuleImport{Direct: 1, Skipped: 1, Fallback: "proxy"}) {
-		t.Fatalf("import response: %d %s", response.Code, response.Body)
+
+	// Add a custom rule via API and verify it takes priority over subscription rules!
+	customBody, _ := json.Marshal(actionInput{
+		CustomRules: []CustomRule{{Type: "domain", Value: "corp.internal", Action: "proxy", Enabled: true}},
+	})
+	if w := request("POST", "/api/custom-rules", string(customBody), "test-token"); w.Code != http.StatusOK {
+		t.Fatalf("custom-rules update failed: %d %s", w.Code, w.Body)
 	}
-	current, compiled := a.routing()
-	stored, err := loadConfig(path)
-	want := RuleText{Direct: "corp.internal", Fallback: "proxy"}
-	if err != nil || stored.Rules != want || current.Rules != want {
-		t.Fatalf("stored %+v, active %+v: %v", stored.Rules, current.Rules, err)
+	_, compiled = a.routing()
+	if d := compiled.decision("rule", "corp.internal", nil); d.Action != "proxy" || !strings.HasPrefix(d.Rule, "自定义") {
+		t.Fatalf("custom rule did not override feed rule: %+v", d)
 	}
-	if proxy, _ := compiled.decision("rule", "corp.internal", nil); proxy {
-		t.Fatal("imported direct rule did not take effect")
+
+	// Batch import rules with deduplication.
+	importBody, _ := json.Marshal(actionInput{
+		Text:   "DOMAIN,corp.internal,DIRECT\nDOMAIN-SUFFIX,openai.com,PROXY\n*.claude.ai",
+		Action: "proxy",
+	})
+	w = request("POST", "/api/custom-rules-import", string(importBody), "test-token")
+	var importRes customRuleImportResult
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &importRes) != nil || importRes.Added != 2 || importRes.Skipped != 1 {
+		t.Fatalf("custom-rules-import: %d %s", w.Code, w.Body)
 	}
-	if proxy, _ := compiled.decision("rule", "example.com", nil); !proxy {
-		t.Fatal("imported proxy fallback did not take effect")
+
+	// Verify Mihomo runtime YAML prepends custom rules ahead of subscription rules.
+	mihomoBody, err := mihomoRuntimeYAML([]byte(yamlProfile), a.cfg, "127.0.0.1:9090", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(mihomoBody)
+	customIdx := strings.Index(text, "DOMAIN,corp.internal,节点选择")
+	feedIdx := strings.Index(text, "DOMAIN,corp.internal,DIRECT")
+	if customIdx < 0 || feedIdx < 0 || customIdx > feedIdx {
+		t.Fatalf("custom rules were not prepended in Mihomo YAML:\n%s", text)
+	}
+
+	// Verify sing-box runtime JSON prepends custom rules with clash_mode=rule.
+	singBody, err := singboxRuntimeJSON([]byte(testSingboxProfile), a.cfg, "127.0.0.1:9090", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(singBody), `"domain_suffix": [`) || !strings.Contains(string(singBody), `"openai.com"`) {
+		t.Fatalf("custom rules were not prepended in sing-box JSON:\n%s", string(singBody))
 	}
 }

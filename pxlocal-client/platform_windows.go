@@ -230,29 +230,46 @@ func (p platform) apply(settings Settings, address string) error {
 }
 
 func (p platform) autoStart(enabled bool) error {
-	value := registryValue{}
-	if enabled {
-		value = registryValue{Type: registry.SZ, Text: `"` + p.exe + `" --minimized`}
-	}
-	if err := writeRegistry(runKey, map[string]registryValue{appName: value}); err != nil {
-		return err
-	}
-	// Move the old entry only when it points to this portable installation.
-	key, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE|registry.SET_VALUE)
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
 	defer key.Close()
-	legacy, _, err := key.GetStringValue("PxLocal")
-	if errors.Is(err, registry.ErrNotExist) {
-		return nil
-	}
+	names, err := key.ReadValueNames(-1)
 	if err != nil {
 		return err
 	}
-	args, err := windows.DecomposeCommandLine(legacy)
-	if err == nil && len(args) > 0 && strings.EqualFold(filepath.Dir(args[0]), filepath.Dir(p.exe)) {
-		return key.DeleteValue("PxLocal")
+	// Registry value names are case-insensitive. Delete the legacy uppercase
+	// entry before writing the new name so Windows records the new casing.
+	preserveLegacy := false
+	for _, name := range names {
+		if name != "FLYXMESH" && !strings.EqualFold(name, "PxLocal") {
+			continue
+		}
+		command, _, err := key.GetStringValue(name)
+		if errors.Is(err, registry.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		args, err := windows.DecomposeCommandLine(command)
+		if err != nil || len(args) == 0 || !strings.EqualFold(filepath.Dir(args[0]), filepath.Dir(p.exe)) {
+			preserveLegacy = preserveLegacy || name == "FLYXMESH"
+			continue
+		}
+		if err := key.DeleteValue(name); err != nil && !errors.Is(err, registry.ErrNotExist) {
+			return err
+		}
+	}
+	if enabled {
+		return key.SetStringValue(appName, `"`+p.exe+`" --minimized`)
+	}
+	if preserveLegacy {
+		return nil
+	}
+	if err := key.DeleteValue(appName); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return err
 	}
 	return nil
 }

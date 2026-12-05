@@ -18,15 +18,24 @@ type probeResult struct {
 }
 
 type app struct {
-	mu       sync.Mutex
-	cfg      Config
-	rules    rules
-	revision uint64
-	probes   map[string]probeResult
-	run      proxyEngine
-	closing  bool
-	fault    string
-	logs     logBuffer
+	// Operations that need both locks take opMu before mu.
+	opMu      sync.Mutex
+	mu        sync.Mutex
+	cfg       Config
+	rules     rules
+	revision  uint64
+	probes    map[string]probeResult
+	run       proxyEngine
+	closing   bool
+	switching bool
+	fault     string
+	logs      logBuffer
+
+	siteCtx      context.Context
+	siteCancel   context.CancelFunc
+	siteChanging bool
+	siteRevision uint64
+	siteSlots    chan struct{}
 
 	syncMu  sync.Mutex
 	syncing map[string]bool
@@ -46,6 +55,7 @@ type proxyRuntime struct {
 	http         *http.Server
 	httpListener net.Listener
 	socks        net.Listener
+	traffic      proxyTraffic
 }
 
 func (run *proxyRuntime) close() {
@@ -64,6 +74,9 @@ func (a *app) routing() (Config, rules) {
 }
 
 func (a *app) statusLocked() string {
+	if a.switching {
+		return "switching"
+	}
 	if a.fault != "" || a.run != nil && a.cfg.Engine == "https" && a.cfg.Mode != "direct" && a.probes[a.cfg.Active].Error != "" {
 		return "error"
 	}
@@ -92,11 +105,14 @@ func (a *app) testNode(ctx context.Context, id string) (probeResult, error) {
 	if !ok {
 		return probeResult{}, errors.New("未找到节点")
 	}
-	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	conn, elapsed, err := upstreamConnect(ctx, p, "example.com:443")
+	conn, elapsed, err := upstreamConnect(probeCtx, p, "example.com:443")
 	if conn != nil {
 		conn.Close()
+	}
+	if ctx.Err() != nil {
+		return probeResult{}, ctx.Err()
 	}
 	result := a.recordProbe(p, elapsed, err)
 	if err != nil {
@@ -108,153 +124,189 @@ func (a *app) testNode(ctx context.Context, id string) (probeResult, error) {
 }
 
 func (a *app) update(edit func(*Config) error) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.updateLocked(edit)
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
+	return a.updateConfig(edit)
 }
 
-func (a *app) updateLocked(edit func(*Config) error) error {
-	if a.closing {
+// updateConfig requires opMu.
+func (a *app) updateConfig(edit func(*Config) error) error {
+	a.mu.Lock()
+	old, run, closing := a.cfg, a.run, a.closing
+	a.mu.Unlock()
+	if closing {
 		return fmt.Errorf("%s 正在退出", appName)
 	}
-	next := a.cfg
+	next := old
 	next.Profiles = slices.Clone(next.Profiles)
 	next.Feeds = slices.Clone(next.Feeds)
+	next.CustomRules = slices.Clone(next.CustomRules)
 	if err := edit(&next); err != nil {
 		return err
 	}
-	compiled, err := next.validate()
-	if err != nil {
+	if err := next.validate(); err != nil {
 		return err
 	}
+	compiled := a.compileEffectiveRules(next)
 	if next.HTTPPort == a.controlPort || next.SOCKSPort == a.controlPort {
 		return errors.New("该端口已用于当前本地控制页")
 	}
-	if a.run != nil && (next.HTTPPort != a.cfg.HTTPPort || next.SOCKSPort != a.cfg.SOCKSPort) {
+	if run != nil && (next.HTTPPort != old.HTTPPort || next.SOCKSPort != old.SOCKSPort) {
 		return errors.New("请先停止代理再修改监听端口")
 	}
-	old := a.cfg
-	restart := a.run != nil && a.engineNeedsRestart(old, next)
+	restart := run != nil && a.engineNeedsRestart(old, next)
 	if next.Engine != "https" && (next.Engine != old.Engine || restart) {
 		if _, err := a.coreBinary(next.Engine); err != nil {
 			return err
 		}
 	}
-	modeChanged := a.run != nil && !restart && next.Mode != old.Mode
+	modeChanged := run != nil && !restart && next.Mode != old.Mode
+	rulesChanged := !slices.Equal(old.CustomRules, next.CustomRules) || old.RuleFallback != next.RuleFallback ||
+		a.activeRuleFeedSignature(old) != a.activeRuleFeedSignature(next)
+	oldNode, _ := old.profile(old.Active)
+	nextNode, _ := next.profile(next.Active)
+	if run != nil && (restart || modeChanged || rulesChanged || oldNode != nextNode) {
+		a.beginSiteRouteChange()
+		defer a.endSiteRouteChange()
+	}
+	rollback := func() error {
+		if !restart && (!modeChanged || run.setMode(old.Mode) == nil) {
+			return nil
+		}
+		return a.restoreEngine(old, run)
+	}
+	var err error
 	if restart {
-		a.run.close()
-		a.run, err = a.startEngine(next)
+		a.detachRuntime()
+		run.close()
+		run, err = a.startEngine(next)
 		if err != nil {
-			return errors.Join(err, a.restoreEngineLocked(old))
+			return errors.Join(err, rollback())
 		}
 	} else if modeChanged {
-		if err := a.run.setMode(next.Mode); err != nil {
+		if err := run.setMode(next.Mode); err != nil {
 			// A timed-out PATCH may already have taken effect.
-			return errors.Join(err, a.restoreModeLocked(old))
+			return errors.Join(err, rollback())
 		}
 	}
 	if err := writeJSON(a.path, next); err != nil {
-		return errors.Join(errors.New("保存配置失败"), a.restoreRuntimeLocked(old, restart, modeChanged))
+		return errors.Join(errors.New("保存配置失败"), rollback())
 	}
-	if err := a.applySettings(old.Settings, next.Settings); err != nil {
-		restoreErr := errors.Join(a.applySettings(next.Settings, old.Settings), writeJSON(a.path, old),
-			a.restoreRuntimeLocked(old, restart, modeChanged))
-		if restoreErr != nil {
+	if err := a.applySettings(old.Settings, next, run != nil); err != nil {
+		settingsErr := a.applySettings(next.Settings, old, run != nil)
+		configErr := writeJSON(a.path, old)
+		runErr := rollback()
+		if settingsErr != nil || configErr != nil {
+			a.mu.Lock()
 			a.fault = "Windows 代理设置恢复失败，请查看 proxy-backup.json"
+			a.mu.Unlock()
 		}
-		return errors.Join(err, restoreErr)
+		return errors.Join(err, settingsErr, configErr, runErr)
 	}
+	engineChanged := next.Engine != old.Engine
+	a.mu.Lock()
 	for id := range a.probes {
-		prev, _ := a.cfg.profile(id)
+		prev, _ := old.profile(id)
 		if updated, ok := next.profile(id); !ok || updated != prev {
 			delete(a.probes, id)
 		}
 	}
-	a.cfg, a.rules = next, compiled
-	if restart || next.Engine != old.Engine {
+	a.cfg, a.rules, a.run, a.switching = next, compiled, run, false
+	if restart || engineChanged {
 		a.fault = ""
-		if next.Engine == old.Engine {
-			a.logs.add("INFO", "", "已重新加载 "+engineName(next.Engine)+" 配置")
-		} else {
-			a.logs.add("INFO", "", "已切换到 "+engineName(next.Engine)+" 内核")
-		}
 	}
 	a.revision++
-	return nil
-}
-
-func (a *app) restoreRuntimeLocked(old Config, restart, modeChanged bool) error {
-	if restart {
-		return a.restoreEngineLocked(old)
-	}
-	if modeChanged {
-		return a.restoreModeLocked(old)
+	a.mu.Unlock()
+	if engineChanged {
+		a.logs.add("INFO", "", "已切换到 "+engineName(next.Engine)+" 内核")
+	} else if restart {
+		a.logs.add("INFO", "", "已重新加载 "+engineName(next.Engine)+" 配置")
 	}
 	return nil
 }
 
-func (a *app) restoreModeLocked(old Config) error {
-	if err := a.run.setMode(old.Mode); err != nil {
-		return a.restoreEngineLocked(old)
-	}
-	return nil
+func (a *app) detachRuntime() proxyEngine {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	run := a.run
+	a.cancelSiteRequestsLocked()
+	a.run, a.switching = nil, true
+	return run
 }
 
-func (a *app) restoreEngineLocked(old Config) error {
-	if a.run != nil {
-		a.run.close()
+func (a *app) commitRuntime(run proxyEngine, fault string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.run, a.fault, a.switching = run, fault, false
+	a.revision++
+}
+
+func (a *app) restoreEngine(old Config, run proxyEngine) error {
+	a.detachRuntime()
+	if run != nil {
+		run.close()
 	}
-	var err error
-	a.run, err = a.startEngine(old)
+	restored, err := a.startEngine(old)
 	if err != nil {
-		a.fault = "恢复原代理内核失败"
-		a.logs.add("ERROR", "", a.fault)
-		return errors.Join(err, a.platform.apply(Settings{}, ""))
+		const fault = "恢复原代理内核失败"
+		a.logs.add("ERROR", "", fault)
+		err = errors.Join(err, a.platform.apply(Settings{}, ""))
+		a.commitRuntime(nil, fault)
+		return err
 	}
+	a.commitRuntime(restored, "")
 	return nil
 }
 
-func (a *app) applySettings(old, next Settings) error {
-	if old.AutoStart != next.AutoStart {
-		if err := a.platform.autoStart(next.AutoStart); err != nil {
+func (a *app) applySettings(old Settings, next Config, running bool) error {
+	if old.AutoStart != next.Settings.AutoStart {
+		if err := a.platform.autoStart(next.Settings.AutoStart); err != nil {
 			return fmt.Errorf("更新开机自启失败: %w", err)
 		}
 	}
-	if a.run != nil && (old.SystemProxy != next.SystemProxy || old.EnvVars != next.EnvVars) {
-		return a.platform.apply(next, localAddress(a.cfg.HTTPPort))
+	if running && (old.SystemProxy != next.Settings.SystemProxy || old.EnvVars != next.Settings.EnvVars) {
+		return a.platform.apply(next.Settings, localAddress(next.HTTPPort))
 	}
 	return nil
 }
 
 func (a *app) setRunning(enabled bool) error {
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
+	return a.changeRunning(enabled)
+}
+
+func (a *app) changeRunning(enabled bool) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.closing {
+	cfg, run, closing := a.cfg, a.run, a.closing
+	a.mu.Unlock()
+	if closing {
 		return fmt.Errorf("%s 正在退出", appName)
 	}
 	if !enabled {
-		return a.stopLocked()
+		return a.stopRuntime("")
 	}
-	if a.run != nil {
+	if run != nil {
 		return nil
 	}
+	a.detachRuntime()
 	fail := func(err error) error {
-		a.fault = err.Error()
+		a.commitRuntime(nil, err.Error())
 		a.logs.add("ERROR", "", "启动本地代理失败")
 		return err
 	}
 	if err := a.platform.apply(Settings{}, ""); err != nil {
 		return fail(err)
 	}
-	run, err := a.startEngine(a.cfg)
+	run, err := a.startEngine(cfg)
 	if err != nil {
 		return fail(err)
 	}
-	if err := a.platform.apply(a.cfg.Settings, localAddress(a.cfg.HTTPPort)); err != nil {
+	if err := a.platform.apply(cfg.Settings, localAddress(cfg.HTTPPort)); err != nil {
 		run.close()
 		return fail(errors.Join(err, a.platform.apply(Settings{}, "")))
 	}
-	a.run, a.fault = run, ""
+	a.commitRuntime(run, "")
 	a.logs.add("INFO", "", "本地代理已启动")
 	return nil
 }
@@ -271,24 +323,21 @@ func (a *app) startEngine(c Config) (proxyEngine, error) {
 }
 
 func (a *app) startHTTPS(c Config) (proxyEngine, error) {
-	httpListener, err := net.Listen("tcp4", localAddress(c.HTTPPort))
+	listeners, err := reservePorts(c.HTTPPort, c.SOCKSPort)
 	if err != nil {
-		return nil, fmt.Errorf("无法监听 HTTP 端口 %d", c.HTTPPort)
+		return nil, err
 	}
-	socksListener, err := net.Listen("tcp4", localAddress(c.SOCKSPort))
-	if err != nil {
-		httpListener.Close()
-		return nil, fmt.Errorf("无法监听 SOCKS5 端口 %d", c.SOCKSPort)
-	}
+	httpListener, socksListener := listeners[0], listeners[1]
 	ctx, cancel := context.WithCancel(context.Background())
-	server := &http.Server{
-		Handler: a.httpProxy(ctx), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second,
+	run := &proxyRuntime{cancel: cancel, httpListener: httpListener, socks: socksListener}
+	run.http = &http.Server{
+		Handler: a.httpProxy(ctx, &run.traffic), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	run := &proxyRuntime{cancel: cancel, http: server, httpListener: httpListener, socks: socksListener}
+	go run.traffic.sample(ctx)
 	go func() {
 		defer httpListener.Close()
-		if err := server.Serve(httpListener); !errors.Is(err, http.ErrServerClosed) {
+		if err := run.http.Serve(httpListener); !errors.Is(err, http.ErrServerClosed) {
 			a.listenerFailed(run, "HTTP 监听中断")
 		}
 	}()
@@ -301,7 +350,7 @@ func (a *app) startHTTPS(c Config) (proxyEngine, error) {
 				}
 				return
 			}
-			go a.socksProxy(ctx, conn)
+			go a.socksProxy(ctx, conn, &run.traffic)
 		}
 	}()
 	return run, nil
@@ -309,33 +358,41 @@ func (a *app) startHTTPS(c Config) (proxyEngine, error) {
 
 func (a *app) shutdown() error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.closing = true
-	return a.stopLocked()
+	a.mu.Unlock()
+
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
+	return a.stopRuntime("")
 }
 
 func (a *app) listenerFailed(run proxyEngine, message string) {
+	// These callbacks run on separate goroutines. Engine close waits only for
+	// listener/process exit, so callbacks can wait for the operation to commit.
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.run != run {
-		return
+	current := a.run == run && !a.closing
+	a.mu.Unlock()
+	if current {
+		_ = a.stopRuntime(message)
+		a.logs.add("ERROR", "", message)
 	}
-	_ = a.stopLocked()
-	a.fault = message
-	a.logs.add("ERROR", "", message)
 }
 
-func (a *app) stopLocked() error {
-	if a.run != nil {
-		a.run.close()
-		a.run = nil
+func (a *app) stopRuntime(fault string) error {
+	if run := a.detachRuntime(); run != nil {
+		run.close()
 		a.logs.add("INFO", "", "本地代理已停止")
 	}
 	err := a.platform.apply(Settings{}, "")
-	a.fault = ""
 	if err != nil {
-		a.fault = "恢复 Windows 代理设置失败"
-		a.logs.add("ERROR", "", a.fault)
+		const restoreFault = "恢复 Windows 代理设置失败"
+		a.logs.add("ERROR", "", restoreFault)
+		if fault == "" {
+			fault = restoreFault
+		}
 	}
+	a.commitRuntime(nil, fault)
 	return err
 }

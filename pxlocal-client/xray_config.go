@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -31,7 +30,7 @@ func decodeShareBase64(value string) ([]byte, error) {
 }
 
 var (
-	noXrayNodes          = errors.New("未找到 Xray 兼容节点（VLESS、VMess、Trojan、SS、HTTP(S)、SOCKS5）")
+	noXrayNodes          = errors.New("未找到 Xray 兼容节点（VLESS、VMess、Trojan、SS、SOCKS5）")
 	xrayRequiresSecurity = errors.New("当前 Xray 版本要求公网 VLESS 或 Trojan 节点使用 TLS、REALITY 或 VLESS 加密")
 )
 
@@ -121,15 +120,8 @@ func parseXrayURI(raw string) (xrayNode, error) {
 		}
 	}
 	host = canonicalHost(host)
-	if port == "" {
-		switch protocol {
-		case "http":
-			port = "80"
-		case "https":
-			port = "443"
-		case "socks", "socks5":
-			port = "1080"
-		}
+	if port == "" && (protocol == "socks" || protocol == "socks5") {
+		port = "1080"
 	}
 	n, err := strconv.Atoi(port)
 	if !validHost(host) || err != nil || !validPort(n) {
@@ -171,12 +163,8 @@ func parseXrayURI(raw string) (xrayNode, error) {
 			return xrayNode{}, noXrayNodes
 		}
 		xrayProtocol, server["method"], server["password"] = "shadowsocks", user, password
-	case "http", "https", "socks", "socks5":
-		xrayProtocol = "http"
-		tlsDefault = protocol == "https"
-		if protocol == "socks" || protocol == "socks5" {
-			xrayProtocol, protocol = "socks", "socks5"
-		}
+	case "socks", "socks5":
+		xrayProtocol, protocol = "socks", "socks5"
 		if user != "" || password != "" {
 			server["user"], server["pass"] = user, password
 			server["users"] = []map[string]string{{"user": user, "pass": password}}
@@ -297,11 +285,7 @@ func xrayInbound(proto string, port int) map[string]any {
 	}
 }
 
-func xrayRuntimeJSON(c Config, node xrayNode) ([]byte, error) {
-	compiled, err := compileRules(c.Rules)
-	if err != nil {
-		return nil, err
-	}
+func xrayRuntimeJSON(c Config, compiled rules, node xrayNode, metricsAddress string) ([]byte, error) {
 	if node.outbound == nil && c.Mode != "direct" {
 		return nil, noXrayNodes
 	}
@@ -316,48 +300,74 @@ func xrayRuntimeJSON(c Config, node xrayNode) ([]byte, error) {
 		routes = append(routes, xrayRoute("network", "tcp,udp", "proxy"))
 	case "rule":
 		outbounds = append(outbounds, node.outbound)
-		routes = append(routes, xrayRules(compiled.direct, "direct")...)
-		routes = append(routes, xrayRules(compiled.proxy, "proxy")...)
+		ordered := make([]compiledRule, 0, len(compiled.custom)+len(compiled.feed))
+		ordered = append(ordered, compiled.custom...)
+		ordered = append(ordered, compiled.feed...)
+		ruleRoutes, hasReject := xrayOrderedRules(ordered)
+		if hasReject {
+			outbounds = append(outbounds, map[string]any{"protocol": "blackhole", "tag": "reject"})
+		}
+		routes = append(routes, ruleRoutes...)
 		if compiled.defaultProxy {
 			routes = append(routes, xrayRoute("network", "tcp,udp", "proxy"))
 		}
 	}
-	return json.MarshalIndent(map[string]any{
+	config := map[string]any{
 		"log":       map[string]any{"loglevel": "warning", "access": "none"},
 		"inbounds":  []map[string]any{xrayInbound("http", c.HTTPPort), xrayInbound("socks", c.SOCKSPort)},
 		"outbounds": outbounds, "routing": map[string]any{"domainStrategy": "AsIs", "rules": routes},
-	}, "", "  ")
+	}
+	if metricsAddress != "" {
+		config["metrics"] = map[string]any{"listen": metricsAddress}
+		config["stats"] = map[string]any{}
+		config["policy"] = map[string]any{"system": map[string]bool{
+			"statsInboundUplink": true, "statsInboundDownlink": true,
+		}}
+	}
+	return json.MarshalIndent(config, "", "  ")
 }
 
 func xrayRoute(key string, value any, tag string) map[string]any {
 	return map[string]any{"type": "field", key: value, "outboundTag": tag}
 }
 
-func xrayRules(set ruleset, tag string) []map[string]any {
-	var domains, ips []string
-	for host := range set.exact {
-		if _, err := netip.ParseAddr(host); err == nil {
-			ips = append(ips, host)
-		} else {
-			domains = append(domains, "full:"+host)
+func xrayOrderedRules(items []compiledRule) ([]map[string]any, bool) {
+	var routes []map[string]any
+	hasReject := false
+	var curKey, curTag string
+	var curValues []string
+	flush := func() {
+		if len(curValues) > 0 {
+			routes = append(routes, xrayRoute(curKey, curValues, curTag))
+			curValues = nil
 		}
 	}
-	for host := range set.suffix {
-		domains = append(domains, "domain:"+host)
+	for _, item := range items {
+		tag := item.action
+		if tag == "reject" {
+			hasReject = true
+		}
+		var key, val string
+		switch item.kind {
+		case "domain":
+			key, val = "domain", "full:"+item.value
+		case "domain_suffix":
+			key, val = "domain", "domain:"+item.value
+		case "domain_keyword":
+			key, val = "domain", "keyword:"+item.value
+		case "ip_cidr":
+			key, val = "ip", item.prefix.String()
+		default:
+			continue
+		}
+		if key != curKey || tag != curTag {
+			flush()
+			curKey, curTag = key, tag
+		}
+		curValues = append(curValues, val)
 	}
-	for _, prefix := range set.networks {
-		ips = append(ips, prefix.String())
-	}
-	sort.Strings(domains)
-	sort.Strings(ips)
-	var routes []map[string]any
-	if len(domains) > 0 {
-		routes = append(routes, xrayRoute("domain", domains, tag))
-	}
-	if len(ips) > 0 {
-		routes = append(routes, xrayRoute("ip", ips, tag))
-	}
-	return routes
+	flush()
+	return routes, hasReject
 }
 
 func testProxyURL(port int) *url.URL {

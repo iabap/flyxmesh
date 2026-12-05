@@ -14,6 +14,7 @@ type logEntry struct {
 	Level   string    `json:"level"`
 	Target  string    `json:"target,omitempty"`
 	Message string    `json:"message"`
+	route   siteRoute
 }
 
 type logBuffer struct {
@@ -22,6 +23,10 @@ type logBuffer struct {
 }
 
 func (l *logBuffer) add(level, target, message string) {
+	l.addEntry(logEntry{At: time.Now(), Level: level, Target: target, Message: message})
+}
+
+func (l *logBuffer) addEntry(entry logEntry) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	const capacity = 300
@@ -31,7 +36,7 @@ func (l *logBuffer) add(level, target, message string) {
 	}
 	// Callers pass a hostname and a user-facing message, never request headers,
 	// raw errors, URLs, or profile data.
-	l.entries = append(l.entries, logEntry{time.Now(), level, target, message})
+	l.entries = append(l.entries, entry)
 }
 
 func (l *logBuffer) list() []logEntry {

@@ -27,15 +27,15 @@ $("#theme").onclick = (e) => perform(async () => {
 systemTheme.addEventListener("change", () => { if (!config?.theme) setTheme(); });
 
 document.addEventListener("contextmenu", (e) => {
-  if (!e.target.closest("input, textarea, code, .logs, #rule-matches")) e.preventDefault();
+  if (!e.target.closest("input, textarea, code, .logs")) e.preventDefault();
 });
 
 let config, status, isWindows;
-let ruleFeedIDs = [];
 let tab = "overview";
-let rulesDirty = false;
 let portsDirty = false;
 let pending = false;
+let actionVersion = 0;
+let changingEngine = false;
 let exiting = false;
 let noticeTimer;
 let logs = [];
@@ -55,11 +55,15 @@ const button = (label, action, id = "", css = "") =>
 const badge = (label, css = "") => `<span class="badge ${css}">${escape(label)}</span>`;
 const engines = { https: "内置 HTTPS", mihomo: "Mihomo", singbox: "sing-box", xray: "Xray" };
 const modes = { rule: "规则分流", global: "全局代理", direct: "全局直连" };
-const statuses = { running: "运行中", stopped: "已停止", error: "异常" };
+const statuses = { running: "运行中", stopped: "已停止", error: "异常", switching: "切换中…" };
 
-async function api(path, payload) {
+async function api(path, payload, signal) {
+  if (pending && siteRouteActions.has(path)) {
+    siteMutating = true;
+    syncSitePage();
+  }
   const headers = { "X-PxLocal-Token": token || "" };
-  const options = { headers, cache: "no-store" };
+  const options = { headers, cache: "no-store", signal };
   if (payload !== undefined) {
     options.method = "POST";
     headers["Content-Type"] = "application/json";
@@ -99,6 +103,7 @@ async function perform(work, element) {
   if (pending || exiting || !config) return;
   const hadFocus = document.activeElement === element;
   pending = true;
+  actionVersion++;
   if (element) element.disabled = true;
   try {
     await work();
@@ -106,6 +111,10 @@ async function perform(work, element) {
     notify(err.message || "操作失败", true);
   } finally {
     pending = false;
+    if (siteMutating) {
+      siteMutating = false;
+      syncSitePage();
+    }
     if (element && !exiting) {
       element.disabled = false;
       if (hadFocus && document.activeElement === document.body) {
@@ -124,15 +133,17 @@ async function command(action, data = {}, message = "已保存") {
 }
 
 async function refresh() {
+  const version = actionVersion;
   const data = await api("state");
+  if (version !== actionVersion || exiting) return;
   config = data.config;
   xrayNodes = data.xray_nodes || [];
   xrayActive = data.xray_active;
-  ruleFeedIDs = data.rule_feeds || [];
   status = data.status;
   isWindows = data.windows;
   render();
-  await pollClash();
+  void pollClash();
+  if (tab === "rules") void pollFeedRules();
 }
 
 function activate(name) {
@@ -144,12 +155,17 @@ function activate(name) {
     control.tabIndex = control.dataset.tab === tab ? 0 : -1;
   });
   if (tab === "logs" && config) pollLogs()?.catch(() => {});
-  if (tab === "rules" && clashEngine()) renderMihomoRules();
+  if (tab === "rules" && config) {
+    renderCustomRules();
+    renderFeedRules();
+    void pollFeedRules();
+  }
   if (config) pollClash();
+  syncSitePage();
 }
 
 function sameControl(from, to) {
-  const keys = ["action", "id", "feedAuto", "setting"];
+  const keys = ["action", "id", "feedAuto", "setting", "ruleToggle", "ruleAction", "ruleMove", "ruleDelete"];
   return (from.id && from.id === to.id) || keys.some((key) => from.dataset[key] !== undefined)
     && keys.every((key) => from.dataset[key] === to.dataset[key]);
 }
@@ -188,7 +204,7 @@ $("nav").onkeydown = (event) => navigateTabs(event, all("nav [role=tab]"), "vert
 document.addEventListener("keydown", (event) => {
   if (event.defaultPrevented || event.isComposing || $("dialog[open]")) return;
   const { altKey, ctrlKey, metaKey, shiftKey } = event;
-  if (altKey && !ctrlKey && !metaKey && !shiftKey && /^Digit[1-5]$/.test(event.code)) {
+  if (altKey && !ctrlKey && !metaKey && !shiftKey && /^Digit[1-6]$/.test(event.code)) {
     event.preventDefault();
     const control = all("nav [role=tab]")[Number(event.code.at(-1)) - 1];
     activate(control.dataset.tab);
@@ -197,11 +213,6 @@ document.addEventListener("keydown", (event) => {
   }
   if (!config || altKey || shiftKey) return;
   const key = event.key.toLowerCase();
-  if ((ctrlKey || metaKey) && key === "s" && tab === "rules" && !clashEngine()) {
-    event.preventDefault();
-    if (rulesDirty) $("#save-rules").click();
-    return;
-  }
   const editable = event.target.closest?.("input, textarea, select, [contenteditable]");
   if ((ctrlKey && !metaKey && key === "k") || (!ctrlKey && !metaKey && key === "/" && !editable)) {
     const search = $(`#${tab} input[type=search]:not([hidden] input)`);
@@ -211,23 +222,37 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+function isSwitching() {
+  return changingEngine || status.state === "switching";
+}
+
 function renderStatus() {
+  const switching = isSwitching();
+  if (switching) cancelCoreRequests();
   const el = $("#status");
-  el.dataset.state = status.state;
-  const label = statuses[status.state];
+  el.dataset.state = switching ? "switching" : status.state;
+  const label = statuses[el.dataset.state];
   const statusText = el.querySelector("span");
   if (statusText.textContent !== label) statusText.textContent = label;
   $("#fault-box").hidden = !status.fault;
-  $("#fallback").hidden = config.engine === "https" || status.running;
+  $("#fallback").hidden = switching || config.engine === "https" || status.running;
   $("#proxy-hint").hidden = !isWindows || !status.running || config.settings.system_proxy;
   $("#fault").textContent = status.fault || "";
-  $("#toggle").disabled = false;
+  $("#toggle").disabled = switching;
   $("#toggle").dataset.running = String(status.running);
   $("#toggle span").textContent = status.running ? "停止代理" : "启动代理";
-  if (!status.running) clearTraffic();
-  all("[data-engine]").forEach((el) => el.setAttribute("aria-pressed", String(el.dataset.engine === config.engine)));
+  const statusTraffic = !clashEngine() ? status.traffic : null;
+  if (switching || !status.running ||
+      (!clashEngine() && (!statusTraffic || trafficRevision !== status.site_revision))) clearTraffic();
+  trafficRevision = status.site_revision;
+  all("[data-engine]").forEach((control) => {
+    control.disabled = switching;
+    control.setAttribute("aria-pressed", String(control.dataset.engine === config.engine));
+  });
   all("[data-mode]").forEach((el) => el.setAttribute("aria-pressed", String(el.dataset.mode === config.mode)));
   renderNodes();
+  if (tab === "overview" && !switching && status.running && statusTraffic) recordTraffic(statusTraffic);
+  syncSitePage();
 }
 
 const byteUnits = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
@@ -283,13 +308,10 @@ function render() {
   const activeFeed = config.feeds.find((feed) => feed.id === activeNodeFeedId());
   const summary = activeFeed || config.feeds[0];
   $("#https-protection").hidden = isClash;
-  $("#https-rules").hidden = isClash;
-  $("#mihomo-rules").hidden = !isClash;
+  $("#rule-fallback-bar").hidden = isClash;
   $("#overview-feed").innerHTML = summary
     ? `<div class="feed-heading"><strong>${escape(summary.name)}</strong><div class="label-line">${feedHealth(summary)}</div></div>${feedMetrics(summary)}`
     : '<p class="empty">导入订阅后可查看流量和到期时间。</p>';
-  $("#mihomo-rule-source").textContent = activeFeed
-    ? `规则来源 · ${activeFeed.name}（订阅内规则与规则提供者）` : "请先导入并选择订阅";
   $("#add-profile").hidden = config.engine !== "https";
   replaceMarkup($("#addresses"), [["HTTP", config.http_port], ["SOCKS5", config.socks_port]].map(([kind, port]) =>
     `<div><span class="badge">${kind}</span><code>${local(port)}</code><button type="button" class="quiet" data-action="copy-address" data-id="${local(port)}" aria-label="复制 ${kind} 监听地址"><span>复制</span></button></div>`,
@@ -334,19 +356,33 @@ function render() {
         </div>
       </footer>
     </article>`).join("") || '<p class="surface empty">还没有订阅。可拉取在线链接，或离线导入配置。</p>');
-  if (!rulesDirty) {
-    fillRules(config.rules);
-  }
-  renderRuleFeeds(activeFeed?.id);
-  renderRules();
+  renderCustomRules();
+  renderRuleFallback();
   renderStatus();
-  if (isClash && tab === "rules") renderMihomoRules();
+  if (tab === "rules") {
+    renderFeedRules();
+    void pollFeedRules();
+  }
+}
+
+async function changeEngine(action, data, message) {
+  changingEngine = true;
+  renderStatus();
+  try {
+    await api(action, data);
+    await refresh();
+    notify(message);
+  } finally {
+    changingEngine = false;
+    renderStatus();
+    void pollClash();
+  }
 }
 
 all("[data-engine]").forEach((el) => {
-  el.onclick = () => perform(() => command("engine", { engine: el.dataset.engine }, "已切换代理内核"), el);
+  el.onclick = () => perform(() => changeEngine("engine", { engine: el.dataset.engine }, "已切换代理内核"), el);
 });
-$("#fallback").onclick = (e) => perform(() => command("fallback", {}, "内置 HTTPS 已启动"), e.currentTarget);
+$("#fallback").onclick = (e) => perform(() => changeEngine("fallback", {}, "内置 HTTPS 已启动"), e.currentTarget);
 document.addEventListener("change", (e) => {
   const id = e.target.dataset.feedAuto;
   if (!id) return;
@@ -423,11 +459,13 @@ $("#confirm-accept").onclick = () => confirmDialog.close("accept");
 
 $("#quit").onclick = async (e) => {
   const control = e.currentTarget;
-  if (!await askConfirm({ title: "退出 FLYXMESH？", message: "将停止代理并恢复系统代理和环境变量。", confirmLabel: "退出" })) return;
+  if (!await askConfirm({ title: "退出 FlyxMesh？", message: "将停止代理并恢复系统代理和环境变量。", confirmLabel: "退出" })) return;
   perform(async () => {
     await api("quit", {});
     exiting = true;
-    if (!desktop) notify("FLYXMESH 已退出，可以关闭此页面");
+    cancelCoreRequests();
+    syncSitePage();
+    if (!desktop) notify("FlyxMesh 已退出，可以关闭此页面");
     clearInterval(refreshTimer);
     clearTraffic();
     $("#toggle").disabled = true;
@@ -506,6 +544,7 @@ document.addEventListener("click", async (e) => {
   }
   if (action === "node-test") { testNodes(scopedNodes().filter((node) => node.id === id)); return; }
   if (action === "node-group") { selectedGroup = id; renderNodes(); return; }
+  if (action === "toggle-groups") { groupsExpanded = !groupsExpanded; renderNodes(); return; }
   if (action === "node-select") {
     perform(async () => {
       if (clashEngine()) {
@@ -638,16 +677,6 @@ importForm("#feed-yaml", "import-mihomo");
 importForm("#feed-singbox", "import-singbox");
 importForm("#feed-xray", "import-xray");
 
-function draftRules() {
-  return {
-    proxy_text: $("#proxy-rules").value,
-    direct_text: $("#direct-rules").value,
-    fallback: $("#rule-fallback input:checked").value,
-  };
-}
-function ruleLines(text) {
-  return text.split("\n").map((line) => line.trim()).filter((line) => line && !/^[#!;[@]/.test(line));
-}
 function highlightMatch(text, matcher) {
   let markup = "";
   let end = 0;
@@ -662,116 +691,179 @@ function searchMatcher(query) {
   return new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
 }
 
-function renderRules() {
-  const rules = draftRules();
-  const proxy = ruleLines(rules.proxy_text);
-  const direct = ruleLines(rules.direct_text);
-  $("#proxy-count").textContent = proxy.length;
-  $("#direct-count").textContent = direct.length;
-  $("#rule-dirty").hidden = !rulesDirty;
-  const query = $("#rule-search").value.trim();
-  const filter = query.toLowerCase();
-  const matches = $("#rule-matches");
-  matches.hidden = !filter;
-  if (filter) {
-    const match = (lines) => lines.filter((line) => line.toLowerCase().includes(filter));
-    const p = match(proxy), d = match(direct);
-    const matcher = searchMatcher(query);
-    const preview = [...p, ...d].slice(0, 30).map((line) => highlightMatch(line, matcher));
-    const limit = p.length + d.length > 30 ? " · 显示前 30 条" : "";
-    matches.innerHTML = `<strong>走代理 ${p.length} 条 · 强制直连 ${d.length} 条${limit}</strong>${preview.length ? `<pre>${preview.join("\n")}</pre>` : ""}`;
-  }
-}
-function fillRules(rules) {
-  $("#proxy-rules").value = rules.proxy_text;
-  $("#direct-rules").value = rules.direct_text;
-  $("#rule-fallback [value=proxy]").checked = rules.fallback === "proxy";
-  $("#rule-fallback [value=direct]").checked = rules.fallback !== "proxy";
-}
-function changeRules(rules) {
-  fillRules(rules);
-  rulesDirty = true;
-  renderRules();
-}
-$("#rule-fallback").onchange = () => { rulesDirty = true; renderRules(); };
-["#proxy-rules", "#direct-rules"].forEach((selector) => {
-  $(selector).oninput = () => { rulesDirty = true; renderRules(); };
-});
-$("#rule-search").oninput = renderRules;
-$("#save-rules").onclick = (e) => perform(async () => {
-  const rules = draftRules();
-  await api("rules", { rules });
-  const current = draftRules();
-  rulesDirty = Object.keys(rules).some((key) => rules[key] !== current[key]);
-  await refresh();
-  notify("规则已热生效");
-}, e.currentTarget);
-$("#clear-rules").onclick = () => {
-  changeRules({ ...draftRules(), proxy_text: "", direct_text: "" });
-  notify("名单已清空，保存后生效");
+const ruleTypeLabels = {
+  domain_suffix: "DOMAIN-SUFFIX",
+  domain: "DOMAIN",
+  domain_keyword: "KEYWORD",
+  ip_cidr: "IP-CIDR",
 };
-$("#recommend").onclick = async (e) => {
-  const control = e.currentTarget;
-  if (!await askConfirm({
-    title: "恢复推荐名单？", message: "推荐名单将立即替换当前规则。", confirmLabel: "恢复推荐名单", danger: true,
-  })) return;
-  perform(async () => {
-    await api("recommend", {});
-    rulesDirty = false;
-    await refresh();
-    notify("推荐名单已恢复");
-  }, control);
-};
-$("#load-rules").onclick = () => $("#rule-file").click();
-$("#rule-file").onchange = (e) => perform(async () => {
-  const file = e.target.files[0];
-  e.target.value = "";
-  if (!file) return;
-  const rules = JSON.parse(await readFile(file));
-  if (typeof rules.proxy_text !== "string" || typeof rules.direct_text !== "string") throw new Error("rules.json 需要 proxy_text 和 direct_text 字段");
-  if (rules.fallback !== undefined && !["", "direct", "proxy"].includes(rules.fallback)) {
-    throw new Error("rules.json 的 fallback 需要 direct 或 proxy");
-  }
-  changeRules(rules);
-  notify("规则已载入，保存后生效");
-});
-$("#export-rules").onclick = () => {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(draftRules(), null, 2)], { type: "application/json" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "rules.json";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+const ruleTypePlaceholders = {
+  domain_suffix: "输入域名或粘贴网址，如 openai.com",
+  domain: "输入完整域名，如 api.github.com",
+  domain_keyword: "输入域名关键词，如 google",
+  ip_cidr: "输入 IP 或 CIDR，如 1.1.1.1 或 203.0.113.0/24",
 };
 
-let ruleFeedChoice;
-function renderRuleFeeds(active) {
-  const sources = config.feeds.filter((feed) => ruleFeedIDs.includes(feed.id));
-  const select = $("#rule-feed");
-  $("#feed-rule-import").hidden = !sources.length;
-  select.innerHTML = sources.map((feed) => `<option value="${escape(feed.id)}">${escape(feed.name)}</option>`).join("");
-  select.value = [ruleFeedChoice, active, sources[0]?.id].find((id) => ruleFeedIDs.includes(id)) || "";
-  select.hidden = sources.length < 2;
-  $("#import-feed-rules").textContent = select.value === active ? "从当前订阅导入规则" : "从所选订阅导入规则";
+function customRules() {
+  return Array.isArray(config?.custom_rules) ? config.custom_rules : [];
 }
-$("#rule-feed").onchange = (e) => {
-  ruleFeedChoice = e.target.value;
-  $("#import-feed-rules").textContent = ruleFeedChoice === activeNodeFeedId() ? "从当前订阅导入规则" : "从所选订阅导入规则";
+
+async function saveCustomRules(next, message) {
+  await api("custom-rules", { custom_rules: next });
+  await refresh();
+  if (message) notify(message);
+}
+
+function renderCustomRules() {
+  const list = customRules();
+  $("#custom-rule-count").textContent = list.length;
+  $("#clear-custom-rules").hidden = !list.length;
+  const container = $("#custom-rule-list");
+  if (!list.length) {
+    container.innerHTML = '<p class="empty">暂无自定义规则。在上方输入域名、网址、关键词或 IP 即可快速添加，支持回车提交。</p>';
+    return;
+  }
+  replaceMarkup(container, list.map((rule, index) => `
+    <div class="custom-rule-row" data-enabled="${rule.enabled}">
+      <input type="checkbox" role="switch" data-rule-toggle="${escape(rule.id)}" aria-label="启用规则 ${escape(rule.value)}" ${rule.enabled ? "checked" : ""}>
+      <span class="badge">${escape(ruleTypeLabels[rule.type] || rule.type)}</span>
+      <code>${escape(rule.value)}</code>
+      <select class="rule-action-select" data-rule-action="${escape(rule.id)}" data-action-kind="${escape(rule.action)}" aria-label="规则动作 ${escape(rule.value)}">
+        <option value="proxy"${rule.action === "proxy" ? " selected" : ""}>走代理</option>
+        <option value="direct"${rule.action === "direct" ? " selected" : ""}>直连</option>
+        <option value="reject"${rule.action === "reject" ? " selected" : ""}>拒绝</option>
+      </select>
+      <div class="rule-row-actions">
+        <button type="button" class="quiet" data-rule-move="up" data-id="${escape(rule.id)}" aria-label="上移" title="上移优先级"${index === 0 ? " disabled" : ""}>↑</button>
+        <button type="button" class="quiet" data-rule-move="down" data-id="${escape(rule.id)}" aria-label="下移" title="下移优先级"${index === list.length - 1 ? " disabled" : ""}>↓</button>
+        <button type="button" class="quiet destructive" data-rule-delete="${escape(rule.id)}" aria-label="删除 ${escape(rule.value)}" title="删除">×</button>
+      </div>
+    </div>`).join(""));
+}
+
+function renderRuleFallback() {
+  if (!config) return;
+  const current = config.rule_fallback || "";
+  for (const input of all("#rule-fallback input[name=rule-fallback]")) {
+    input.checked = input.value === current;
+  }
+  const subDefault = feedRulesData?.feed_default;
+  $("#fallback-auto-label").textContent = subDefault === "proxy"
+    ? "跟随订阅（默认代理）" : subDefault === "direct" ? "跟随订阅（默认直连）" : "跟随订阅（默认直连）";
+}
+
+$("#custom-rule-type").onchange = (e) => {
+  $("#custom-rule-value").placeholder = ruleTypePlaceholders[e.target.value] || "";
 };
-$("#import-feed-rules").onclick = async (e) => {
-  const control = e.currentTarget;
-  const feed = config.feeds.find((item) => item.id === $("#rule-feed").value);
-  if (!feed || !await askConfirm({
-    title: "导入订阅分流规则？",
-    message: `将用「${feed.name}」的 Clash 规则替换本地名单和兜底策略。未保存的修改也会被替换。`,
-    confirmLabel: "替换并导入", danger: true,
-  })) return;
+
+$("#custom-rule-form").onsubmit = (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const value = form.elements.value.value.trim();
+  if (!value) return;
+  const entry = {
+    type: form.elements.type.value,
+    value,
+    action: form.elements.action.value,
+    enabled: true,
+  };
   perform(async () => {
-    const result = await api("import-feed-rules", { id: feed.id });
-    rulesDirty = false;
+    await saveCustomRules([entry, ...customRules()], "已添加自定义规则并生效");
+    form.elements.value.value = "";
+    form.elements.value.focus();
+  }, e.submitter);
+};
+
+$("#custom-rule-list").addEventListener("change", (e) => {
+  const toggleId = e.target.dataset.ruleToggle;
+  if (toggleId) {
+    const enabled = e.target.checked;
+    e.target.checked = !enabled;
+    const next = customRules().map((r) => (r.id === toggleId ? { ...r, enabled } : r));
+    perform(() => saveCustomRules(next, enabled ? "规则已启用" : "规则已暂停"), e.target);
+    return;
+  }
+  const actionId = e.target.dataset.ruleAction;
+  if (actionId) {
+    const action = e.target.value;
+    const next = customRules().map((r) => (r.id === actionId ? { ...r, action } : r));
+    perform(() => saveCustomRules(next, "规则动作已更新"), e.target);
+  }
+});
+
+$("#custom-rule-list").addEventListener("click", (e) => {
+  const moveBtn = e.target.closest("button[data-rule-move]");
+  if (moveBtn) {
+    const id = moveBtn.dataset.id;
+    const dir = moveBtn.dataset.ruleMove === "up" ? -1 : 1;
+    const list = customRules().slice();
+    const index = list.findIndex((r) => r.id === id);
+    const target = index + dir;
+    if (index < 0 || target < 0 || target >= list.length) return;
+    [list[index], list[target]] = [list[target], list[index]];
+    perform(() => saveCustomRules(list, "规则顺序已更新"), moveBtn);
+    return;
+  }
+  const delBtn = e.target.closest("button[data-rule-delete]");
+  if (delBtn) {
+    const id = delBtn.dataset.ruleDelete;
+    const next = customRules().filter((r) => r.id !== id);
+    perform(() => saveCustomRules(next, "规则已删除"), delBtn);
+  }
+});
+
+$("#clear-custom-rules").onclick = async (e) => {
+  const control = e.currentTarget;
+  if (!await askConfirm({
+    title: "清空自定义规则？",
+    message: "将移除所有自定义规则，订阅分流规则不受影响。",
+    confirmLabel: "清空自定义", danger: true,
+  })) return;
+  perform(() => saveCustomRules([], "已清空自定义规则"), control);
+};
+
+$("#rule-fallback").onchange = (e) => {
+  if (e.target.name !== "rule-fallback") return;
+  const fallback = e.target.value;
+  perform(() => command("rule-fallback", { rule_fallback: fallback }, "兜底策略已生效"), e.target);
+};
+
+const ruleImportDialog = $("#rule-import-dialog");
+$("#open-rule-import").onclick = () => {
+  ruleImportDialog.querySelector(".dialog-notice").hidden = true;
+  showDialog(ruleImportDialog);
+  ruleImportDialog.querySelector("textarea").focus();
+};
+$("#close-rule-import").onclick = () => ruleImportDialog.close();
+$("#rule-import-form").onsubmit = (e) => {
+  e.preventDefault();
+  const form = e.target;
+  perform(async () => {
+    const chunks = [];
+    for (const file of form.elements.files.files) {
+      chunks.push(await readFile(file, 2));
+    }
+    if (form.elements.text.value.trim()) chunks.push(form.elements.text.value);
+    if (!chunks.length) throw new Error("请粘贴规则内容或选择文件");
+    const result = await api("custom-rules-import", {
+      text: chunks.join("\n"),
+      action: form.elements.action.value,
+    });
+    form.reset();
+    ruleImportDialog.close();
     await refresh();
-    notify(`已导入 ${result.imported_proxy} 条代理、${result.imported_direct} 条直连，跳过 ${result.skipped} 条 · ${result.fallback === "proxy" ? "默认代理" : "默认直连"}`);
-  }, control);
+    notify(`已导入 ${result.added} 条规则${result.skipped ? `，跳过 ${result.skipped} 条` : ""}`);
+  }, e.submitter);
+};
+
+$("#export-rules").onclick = () => {
+  const payload = { custom_rules: customRules(), rule_fallback: config.rule_fallback || "" };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "flyxmesh-rules.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
 let logsPaused = false;
@@ -850,15 +942,19 @@ $("#clear-logs").onclick = (e) => perform(async () => {
 
 let clashProxies = {};
 let selectedGroup = "";
+let groupsExpanded = false;
+const visibleGroupCount = 6;
 let clashKey = "";
 let clashTraffic = null;
+let trafficRevision;
 const trafficLimit = 28;
 const trafficHistory = [];
 let trafficSampleTime = 0;
-const clashRequests = new Set();
+let clashRequest;
 let clashProxyRevision = -1;
-let mihomoRules = [];
-let mihomoRulesRevision = -1;
+let feedRulesData = null;
+let feedRulesKey = "";
+let feedRulesRequest = null;
 let xrayNodes = [];
 let xrayActive = "";
 let byDelay = false;
@@ -874,6 +970,7 @@ const allFeeds = "all";
 const latencies = new Map();
 const testing = new Set();
 const batches = new Map();
+let nodeTestController = new AbortController();
 const testKey = (scope, id) => `${scope}\n${id}`;
 
 function clashEngine() {
@@ -890,9 +987,41 @@ function nodeScope() {
   return config.engine;
 }
 
+function groupPriority(name, group) {
+  const label = name.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+  if (["global", "direct", "全球直连", "漏网之鱼", "兜底", "final", "fallback"].includes(label)) return 3;
+  if (isSelector(group) && ["节点选择", "proxy", "select", "代理选择"].includes(label)) return 0;
+  if (/^(ai\b|openai\b|chatgpt\b|claude\b|人工智能|流媒体|telegram\b|netflix\b|youtube\b)/.test(label)) return 1;
+  return 2;
+}
+
 function groupEntries() {
   return Object.entries(clashProxies).filter(([, value]) => value.all?.length).sort(([a, left], [b, right]) =>
+    groupPriority(a, left) - groupPriority(b, right) ||
     Number(isSelector(right)) - Number(isSelector(left)) || a.localeCompare(b));
+}
+
+function renderNodeGroups(groups, unavailableFeed) {
+  const container = $("#node-groups");
+  container.hidden = !groups.length || Boolean(unavailableFeed);
+  const collapsible = groups.length > visibleGroupCount;
+  let visible = groups;
+  if (collapsible && !groupsExpanded) {
+    visible = groups.slice(0, visibleGroupCount);
+    const selectedIndex = groups.findIndex(([name]) => name === selectedGroup);
+    if (selectedIndex >= visibleGroupCount) visible[visibleGroupCount - 1] = groups[selectedIndex];
+  }
+  const markup = visible.map(([name, group]) => `
+    <button type="button" data-action="node-group" data-id="${escape(name)}" aria-pressed="${name === selectedGroup}">
+      <strong>${escape(name)}</strong>${group.now ? `<span title="${escape(group.now)}">${escape(group.now)}</span>` : ""}
+    </button>`).join("") + (collapsible ? `
+    <button type="button" class="group-toggle quiet" data-action="toggle-groups" aria-expanded="${groupsExpanded}">
+      ${groupsExpanded ? "收起 ▴" : `展开全部 (${groups.length}) ▾`}
+    </button>` : "");
+  if (markup !== groupMarkup) {
+    replaceMarkup(container, markup);
+    groupMarkup = markup;
+  }
 }
 
 function isSelector(group) {
@@ -1029,12 +1158,12 @@ function currentNodeId() {
 
 function renderConnection(selected, node, scope) {
   const isClash = clashEngine();
-  const traffic = isClash && status.running ? clashTraffic?.traffic : null;
+  const traffic = status.running && !isSwitching() ? (isClash ? clashTraffic?.traffic : status.traffic) : null;
   const result = selected ? latencyFor(scope, selected) : null;
   const busy = Boolean(selected && testing.has(testKey(scope, selected)));
   const latency = latencyDisplay(result);
   const test = $("#test-current");
-  test.disabled = !node || busy || (isClash && !status.running);
+  test.disabled = isSwitching() || !node || busy || (isClash && !status.running);
   test.querySelector("span").textContent = busy ? "测速中…" : "测速";
   const detail = $("#active-detail");
   $("#active-engine").textContent = engines[config.engine];
@@ -1084,14 +1213,14 @@ function renderNodes() {
     nodeFeed = null;
   }
   if (clashKey !== nodeScope()) {
+    cancelCoreRequests();
+    groupsExpanded = false;
     if (clashKey.startsWith("mihomo:") || clashKey.startsWith("singbox:")) latencies.delete(clashKey);
     clashKey = nodeScope();
     clashProxies = {};
     clearTraffic();
     clashProxyRevision = -1;
     selectedGroup = "";
-    mihomoRules = [];
-    mihomoRulesRevision = -1;
   }
   const groups = clashEngine() ? groupEntries() : [];
   if (!groups.some(([name]) => name === selectedGroup)) {
@@ -1121,20 +1250,12 @@ function renderNodes() {
     return p?.error ? Infinity : p?.latency_ms ?? Number.MAX_SAFE_INTEGER;
   };
   if (byDelay) filtered.sort((a, b) => score(a.id) - score(b.id));
-  const canSelect = !clashEngine() || status.running && isSelector(clashProxies[selectedGroup]);
-  const canTest = !clashEngine() || status.running;
+  const canSelect = !isSwitching() && (!clashEngine() || status.running && isSelector(clashProxies[selectedGroup]));
+  const canTest = !isSwitching() && (!clashEngine() || status.running);
 
   renderConnection(selected, allRows.find((node) => node.id === selected), scope);
   $("#nav-nodes").textContent = allRows.length;
-  $("#node-groups").hidden = groups.length === 0 || Boolean(unavailableFeed);
-  const nextGroupMarkup = groups.map(([name, group]) => `
-    <button type="button" data-action="node-group" data-id="${escape(name)}" aria-pressed="${name === selectedGroup}" title="${escape(name)}">
-      <strong>${escape(name)}</strong>${group.now ? `<span title="${escape(group.now)}">${escape(group.now)}</span>` : ""}
-    </button>`).join("");
-  if (nextGroupMarkup !== groupMarkup) {
-    replaceMarkup($("#node-groups"), nextGroupMarkup);
-    groupMarkup = nextGroupMarkup;
-  }
+  renderNodeGroups(groups, unavailableFeed);
   const runningTests = rows.filter((node) => testing.has(testKey(scope, node.id))).length;
   $("#node-summary").textContent = [
     `${filtered.length} 个节点`,
@@ -1161,7 +1282,7 @@ function renderNodes() {
     const busy = testing.has(testKey(scope, node.id));
     const { speed, value, title } = latencyDisplay(result, busy);
     return `<article class="node-card${current ? " selected" : ""}">
-      <button type="button" class="node-choice" data-action="node-select" data-id="${id}" aria-pressed="${current}" title="${name}" ${canSelect ? "" : "disabled"}>
+      <button type="button" class="node-choice" data-action="node-select" data-id="${id}" aria-pressed="${current}" ${canSelect ? "" : "disabled"}>
         <strong class="node-name" title="${name}">${name}</strong>
         <span class="node-badges">${node.protocol ? badge(protocolName(node.protocol)) : ""}${node.line_type ? badge(node.line_type) : ""}
           ${current ? badge("✓ 当前", "active") : ""}</span>
@@ -1190,7 +1311,8 @@ function nodeBatchKey(scope) {
 async function testNodes(nodes, bulk = false) {
   const scope = nodeScope();
   const clash = clashEngine();
-  if (!nodes.length || (clash && !status.running)) return;
+  if (exiting || isSwitching() || !nodes.length || (clash && !status.running)) return;
+  const { signal } = nodeTestController;
   const action = clash ? "mihomo-delay" : config.engine === "xray" ? "xray-test" : "test";
   const queue = nodes.filter((node) => !testing.has(testKey(scope, node.id)));
   if (!queue.length) return;
@@ -1203,18 +1325,21 @@ async function testNodes(nodes, bulk = false) {
   renderNodes();
   let index = 0;
   await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
-    while (index < queue.length) {
+    while (!signal.aborted && index < queue.length) {
       const { id } = queue[index++];
       try {
         if (scope !== nodeScope() || (clash && !status.running)) continue;
-        const result = await api(action, clash ? { name: id } : { id });
+        const result = await api(action, clash ? { name: id } : { id }, signal);
+        if (signal.aborted) return;
         results.set(id, !clash ? result : Number.isFinite(result.delay) ? { latency_ms: result.delay } : { error: "测速未返回延迟" });
       } catch (err) {
-        results.set(id, { error: err.message, at: new Date().toISOString() });
+        if (!signal.aborted) results.set(id, { error: err.message, at: new Date().toISOString() });
       } finally {
-        testing.delete(testKey(scope, id));
-        if (batch && ++batch.done === batch.total) batches.delete(batchKey);
-        renderNodes();
+        if (!signal.aborted) {
+          testing.delete(testKey(scope, id));
+          if (batch && ++batch.done === batch.total) batches.delete(batchKey);
+          renderNodes();
+        }
       }
     }
   }));
@@ -1249,84 +1374,385 @@ $("#sort-nodes").onclick = () => { byDelay = !byDelay; if (config) renderNodes()
 $("#test-all").onclick = () => { if (config) testNodes(matchingNodes(scopedNodes()), true); };
 $("#test-current").onclick = () => testNodes(nodeRows().filter((node) => node.id === currentNodeId()));
 
+function cancelCoreRequests() {
+  clashRequest?.controller.abort();
+  clashRequest = null;
+  nodeTestController.abort();
+  nodeTestController = new AbortController();
+  testing.clear();
+  batches.clear();
+}
+
 async function pollClash() {
-  if (!clashEngine()) return;
+  if (exiting || !clashEngine() || isSwitching()) return;
   const scope = nodeScope();
   const revision = status.revision;
   const running = status.running;
   const view = tab;
   const showNodes = view === "overview" || view === "profiles";
   const loadProxies = showNodes || clashProxyRevision !== revision;
-  const request = JSON.stringify([scope, revision, running, view]);
-  if ((!loadProxies && view !== "rules") || clashRequests.has(request)) return;
-  clashRequests.add(request);
+  const key = JSON.stringify([scope, revision, running, view]);
+  if (clashRequest?.key === key) return;
+  clashRequest?.controller.abort();
+  clashRequest = null;
+  if (!loadProxies) return;
+  const controller = new AbortController();
+  const request = { key, controller };
+  clashRequest = request;
+  const { signal } = controller;
+  const current = () => !signal.aborted && scope === nodeScope() &&
+    revision === status.revision && running === status.running && view === tab;
   try {
-    if (view === "rules") {
-      if (running && mihomoRulesRevision !== revision) {
-        const rules = await api("mihomo/rules");
-        if (scope !== nodeScope() || revision !== status.revision || !status.running) return;
-        mihomoRules = rules || [];
-        mihomoRulesRevision = revision;
-        renderMihomoRules();
-      } else if (!running && mihomoRulesRevision !== -1) {
-        mihomoRules = [];
-        mihomoRulesRevision = -1;
-        renderMihomoRules();
-      }
-    }
-    if (!loadProxies) return;
+    const proxiesRequest = api("mihomo/proxies", undefined, signal);
     const [proxies, overview] = await Promise.all([
-      view === "rules" ? api("mihomo/proxies").catch(() => null) : api("mihomo/proxies"),
-      view === "overview" && running ? api("mihomo/overview") : null,
+      proxiesRequest,
+      view === "overview" && running ? api("mihomo/overview", undefined, signal) : null,
     ]);
-    if (scope !== nodeScope() || revision !== status.revision || running !== status.running) return;
-    if (proxies || view !== "rules") {
-      clashProxies = proxies || {};
-      clashProxyRevision = revision;
-      if (overview) {
-        clashTraffic = overview;
-        recordTraffic(overview.traffic);
-      }
-      renderNodes();
+    if (!current()) return;
+    clashProxies = proxies || {};
+    clashProxyRevision = revision;
+    if (overview) {
+      clashTraffic = overview;
+      recordTraffic(overview.traffic);
     }
+    renderNodes();
   } catch (err) {
-    if (scope !== nodeScope() || revision !== status.revision || view !== tab) return;
-    if (view === "rules") $("#mihomo-rule-count").textContent = err.message;
-    else if (view === "overview") $("#core-traffic").textContent = err.message;
+    if (!current()) return;
+    if (view === "overview") $("#core-traffic").textContent = err.message;
     else $("#node-summary").textContent = err.message;
   } finally {
-    clashRequests.delete(request);
+    controller.abort();
+    if (clashRequest === request) clashRequest = null;
   }
 }
 
-function renderMihomoRules() {
+async function pollFeedRules() {
+  if (exiting || !config || tab !== "rules") return;
+  const key = JSON.stringify([config.engine, status.running, status.revision, activeNodeFeedId()]);
+  if (feedRulesKey === key && feedRulesData) {
+    renderFeedRules();
+    return;
+  }
+  if (feedRulesRequest?.key === key) return;
+  feedRulesRequest?.controller.abort();
+  const controller = new AbortController();
+  const request = { key, controller };
+  feedRulesRequest = request;
+  try {
+    const data = await api("rules/feed", undefined, controller.signal);
+    if (controller.signal.aborted || feedRulesRequest !== request) return;
+    feedRulesData = data;
+    feedRulesKey = key;
+    renderRuleFallback();
+    renderFeedRules();
+  } catch (err) {
+    if (controller.signal.aborted || feedRulesRequest !== request) return;
+    $("#feed-rule-count").textContent = err.message;
+  } finally {
+    if (feedRulesRequest === request) feedRulesRequest = null;
+  }
+}
+
+function renderFeedRules() {
   if (!config) return;
-  const query = $("#mihomo-rule-search").value.trim();
+  const data = feedRulesData;
+  const sourceEl = $("#feed-rule-source");
+  const unsupportedEl = $("#feed-rule-unsupported");
+  if (!data || data.source === "none") {
+    sourceEl.textContent = "未关联订阅规则";
+    unsupportedEl.hidden = true;
+    $("#feed-rule-count").textContent = "0 条规则";
+    $("#feed-rule-list").innerHTML = '<tr><td colspan="3" class="empty">拉取或导入订阅后，订阅中的分流规则将自动显示在此处。</td></tr>';
+    return;
+  }
+  const sourceText = data.source === "runtime"
+    ? `${data.feed_name ? `${data.feed_name} · ` : ""}${engines[config.engine]} 实时生效`
+    : `${data.feed_name || "订阅"} · ${clashEngine() ? "订阅预览（启动后生效）" : "自动同步生效"}`;
+  sourceEl.textContent = sourceText;
+  unsupportedEl.hidden = !data.unsupported;
+  if (data.unsupported) {
+    unsupportedEl.textContent = `其中 ${data.unsupported} 条高级规则仅 Mihomo / sing-box 生效`;
+  }
+  const query = $("#feed-rule-search").value.trim();
   const filter = query.toLowerCase();
   const matcher = query ? searchMatcher(query) : null;
   const format = (value) => matcher ? highlightMatch(value || "—", matcher) : escape(value || "—");
-  const rules = status.running ? mihomoRules : [];
-  const matches = rules.filter(({ type, payload, proxy }) =>
-    (ruleFilter === "all" || ruleTarget(proxy) === ruleFilter) &&
-    `${type} ${payload} ${proxy}`.toLowerCase().includes(filter));
+  const rules = data.rules || [];
+  const matches = rules.filter(({ type, payload, target, action }) =>
+    (ruleFilter === "all" || action === ruleFilter) &&
+    `${type} ${payload} ${target}`.toLowerCase().includes(filter));
   const ruleLimit = 300;
-  $("#mihomo-rule-count").textContent = status.running
-    ? `${matches.length} / ${rules.length} 条规则${matches.length > ruleLimit ? ` · 显示前 ${ruleLimit} 条` : ""}` : `启动 ${engines[config.engine]} 后可查看生效规则`;
+  $("#feed-rule-count").textContent = `${matches.length} / ${rules.length} 条规则${matches.length > ruleLimit ? ` · 显示前 ${ruleLimit} 条` : ""}`;
   const colors = { direct: "good-chip", reject: "danger-chip", proxy: "active" };
-  $("#mihomo-rule-list").innerHTML = matches.slice(0, ruleLimit).map(({ type, payload, proxy }) => `<tr>
-    <td><span class="badge">${format(type)}</span></td><td><code>${format(payload)}</code></td>
-    <td><span class="badge ${colors[ruleTarget(proxy)]}">${format(proxy)}</span></td>
-    </tr>`).join("") || `<tr><td colspan="3" class="empty">${status.running ? "暂无匹配的规则。" : "代理运行后将在此显示生效规则。"}</td></tr>`;
+  $("#feed-rule-list").innerHTML = matches.slice(0, ruleLimit).map(({ type, payload, target, action, supported }) => `
+    <tr class="${supported === false ? "rule-unsupported" : ""}">
+      <td><span class="badge">${format(type)}</span>${supported === false ? '<span class="badge warning-chip rule-unsupported-tag">仅 Mihomo / sing-box</span>' : ""}</td>
+      <td><code>${format(payload)}</code></td>
+      <td><span class="badge ${colors[action] || "active"}">${format(target)}</span></td>
+    </tr>`).join("") || '<tr><td colspan="3" class="empty">暂无匹配的订阅规则。</td></tr>';
 }
 
-function ruleTarget(proxy) {
-  const target = proxy?.trim().toUpperCase();
-  if (target === "DIRECT" || target === "直连") return "direct";
-  if (["REJECT", "REJECT-DROP", "拒绝"].includes(target)) return "reject";
-  return "proxy";
+bindFilters("#rule-filter", (filter) => { ruleFilter = filter; renderFeedRules(); });
+$("#feed-rule-search").oninput = renderFeedRules;
+const sitePresets = [
+  ["google", "Google", "www.google.com"],
+  ["chatgpt", "ChatGPT", "chatgpt.com"],
+  ["openai", "OpenAI API", "api.openai.com"],
+  ["gemini", "Gemini", "gemini.google.com"],
+  ["claude", "Claude", "claude.ai"],
+  ["github", "GitHub", "github.com"],
+  ["youtube", "YouTube", "www.youtube.com"],
+].map(([id, name, host]) => ({ id, name, host }));
+const siteRouteActions = new Set([
+  "engine", "fallback", "run", "mode", "select", "xray-select", "mihomo-select", "mihomo-feed", "singbox-feed",
+  "subscribe", "sync", "import-flyx", "import-mihomo", "import-singbox", "import-xray", "delete-feed",
+  "save-profile", "delete-profile", "rules", "recommend", "import-feed-rules", "quit",
+  "custom-rules", "rule-fallback", "custom-rules-import",
+]);
+const siteResults = new Map();
+let siteScope;
+let siteVisible = false;
+let siteMutating = false;
+let siteRequest;
+let siteRegion = "";
+let siteError = "";
+let siteGridMarkup;
+let liveRequest;
+let liveData;
+let liveError = "";
+let livePaused = false;
+let liveRowsMarkup;
+
+function isSiteSwitching() {
+  return siteMutating || (!!status && (isSwitching() || status.site_changing));
 }
-bindFilters("#rule-filter", (filter) => { ruleFilter = filter; renderMihomoRules(); });
-$("#mihomo-rule-search").oninput = renderMihomoRules;
+
+function canProbeSites() {
+  return !!status?.running && !isSiteSwitching() && !exiting;
+}
+
+function syncSitePage() {
+  const visible = tab === "site-probes" && !document.hidden && !exiting;
+  const switching = !!isSiteSwitching();
+  const scope = JSON.stringify([config?.engine, config?.mode, config?.active, xrayActive,
+    config?.mihomo_feed, config?.singbox_feed, status?.site_revision, status?.running, switching]);
+  const changed = scope !== siteScope;
+  if (changed || !visible) {
+    siteRequest?.controller.abort();
+    liveRequest?.abort();
+    siteRequest = liveRequest = undefined;
+  }
+  if (changed) {
+    siteScope = scope;
+    siteResults.clear();
+    siteRegion = siteError = liveError = "";
+    liveData = undefined;
+  }
+  const opened = visible && !siteVisible;
+  siteVisible = visible;
+  if (!visible) return;
+  renderSiteProbes();
+  if (changed || opened) {
+    renderSiteConnections();
+    void pollSiteConnections();
+  }
+}
+
+function renderSiteProbes() {
+  const canProbe = canProbeSites();
+  const buttonsDisabled = !canProbe || !!siteRequest;
+  $("#probe-context").innerHTML = config
+    ? badge(engines[config.engine], "active") + badge(modes[config.mode])
+      + (siteRegion ? badge("出口地区 · " + siteRegion) : "")
+    : "";
+  const hint = $("#probe-hint");
+  hint.hidden = canProbe;
+  const message = isSiteSwitching()
+    ? "代理配置切换中，请稍候。" : "请先启动代理后再进行连通检测。";
+  if (hint.textContent !== message) hint.textContent = message;
+  const allButton = $("#probe-all");
+  allButton.disabled = buttonsDisabled;
+  allButton.querySelector("span").textContent = siteRequest?.all ? "检测中…" : "一键检测全部";
+  const customButton = $("#probe-submit");
+  customButton.disabled = buttonsDisabled;
+  customButton.textContent = siteRequest?.ids.has("custom") ? "检测中…" : "检测站点";
+  $("#probe-grid").setAttribute("aria-busy", String(!!siteRequest));
+  $("#probe-error").hidden = !siteError;
+  $("#probe-error").textContent = siteError;
+
+  const custom = siteResults.get("custom");
+  const targets = custom ? [custom, ...sitePresets] : sitePresets;
+  const markup = targets.map((target) => {
+    const isCustom = target.id === "custom";
+    const result = siteResults.get(target.id);
+    const busy = siteRequest?.ids.has(target.id);
+    const state = busy ? "idle" : ["ok", "restricted", "error"].includes(result?.state) ? result.state : "idle";
+    const detail = busy ? "检测中…" : result?.reason || "未检测";
+    const latency = latencyDisplay(result && { ...result, error: result.state === "error" && !result.status_code ? result.reason : "" }, busy);
+    const latencyValue = latency.speed === "timeout" && result.reason !== "超时" ? "--" : latency.value;
+    const routeText = siteRouteText(result);
+    const routeMode = siteRouteMode(result);
+    const routeDetail = result?.attribution === "inferred" ? "规则推断" : result?.attribution === "local" ? "本地规则" : "";
+    return `<article class="surface probe-card" data-custom="${isCustom}">
+      <header><div><h2>${isCustom ? "自定义站点" : escape(target.name)}</h2><p class="small">${escape(result?.host || target.host)}</p></div>
+        <span class="badge probe-state" data-state="${state}">${escape(detail)}</span></header>
+      <div class="probe-route">
+        <div><span class="small">出口节点</span><strong class="route-exit" data-route="${routeMode}">${escape(result?.exit_node || "—")}</strong></div>
+        ${routeText || routeDetail ? `<p class="small">${escape([routeDetail, routeText].filter(Boolean).join(" · "))}</p>` : ""}
+        ${result?.source ? `<p class="small">${escape(result.source)}</p>` : ""}
+      </div>
+      <footer><div class="label-line"><span class="badge latency" data-speed="${latency.speed}" title="${escape(latency.title)}">${escape(latencyValue)}</span>
+        ${result?.status_code ? badge("HTTP " + result.status_code) : ""}</div>
+        <div class="actions">
+          ${isCustom ? '<button type="button" class="quiet" data-action="probe-remove">移除</button>' : ""}
+          <button type="button" class="quiet" data-action="probe-one" data-id="${target.id}"
+            aria-label="${escape((result ? "重测 " : "检测 ") + target.name)}" ${buttonsDisabled ? "disabled" : ""}>${result ? "重测" : "检测"}</button>
+        </div>
+      </footer>
+    </article>`;
+  }).join("");
+  if (markup !== siteGridMarkup) {
+    siteGridMarkup = markup;
+    replaceMarkup($("#probe-grid"), markup);
+  }
+}
+
+function siteRouteMode(row) {
+  return ["proxy", "direct", "reject"].includes(row?.route_mode) ? row.route_mode : "";
+}
+
+function siteRouteText(row) {
+  const chain = row?.chain?.length > 1 ? row.chain.join(" → ") : "";
+  return [chain, row?.rule].filter(Boolean).join(" · ");
+}
+
+async function runSiteProbe(data, ids, allSites = false) {
+  if (!siteVisible || !canProbeSites() || siteRequest) return;
+  const controller = new AbortController();
+  const request = { controller, ids: new Set(ids), all: allSites };
+  siteRequest = request;
+  siteError = "";
+  renderSiteProbes();
+  try {
+    const result = await api("site-probe", data, controller.signal);
+    if (siteRequest !== request || !canProbeSites() || result.engine !== config.engine || result.mode !== config.mode) return;
+    for (const row of result.results) siteResults.set(row.id, row);
+    if (allSites) siteRegion = result.region || "";
+    if (data.custom_url && siteResults.has("custom")) $("#probe-url").value = "";
+    void pollSiteConnections();
+  } catch (err) {
+    if (siteRequest === request) siteError = err.message || "站点检测失败";
+  } finally {
+    if (siteRequest === request) {
+      siteRequest = undefined;
+      renderSiteProbes();
+    }
+  }
+}
+
+function renderSiteConnections() {
+  const canProbe = canProbeSites();
+  const recent = config?.engine === "https";
+  const live = canProbe && clashEngine();
+  const data = liveData;
+  const rows = live ? data?.connections || [] : recent ? data?.recent || [] : [];
+  const summary = $("#live-summary");
+  if (live) {
+    summary.textContent = livePaused ? "自动刷新已暂停" : "每 2 秒刷新 · 最多 100 条活跃连接";
+  } else if (canProbe) {
+    const context = [modes[config.mode], data?.active_node && ("当前出口 · " + data.active_node), data?.source];
+    summary.textContent = context.filter(Boolean).join(" · ");
+  } else {
+    summary.textContent = isSiteSwitching() ? "代理配置切换中" : "代理未启动";
+  }
+  $("#live-pause").disabled = !live && !recent;
+  $("#live-pause").setAttribute("aria-pressed", String(livePaused));
+  $("#live-pause").textContent = livePaused ? "继续刷新" : "暂停刷新";
+  $("#live-refresh").disabled = !config || !!liveRequest || isSiteSwitching();
+  const note = $("#live-note");
+  note.textContent = liveError || (recent ? "显示内置 HTTPS 最近记录的代理和直连域名。" :
+    !live && canProbe ? "Xray 使用单节点作为代理出口，规则命中的直连请求仍走本地网络。" : "");
+  note.hidden = !note.textContent;
+  const showTable = live || recent;
+  $("#live-table").hidden = !showTable;
+  $("#live-search").disabled = !showTable;
+  const query = $("#live-search").value.trim().toLowerCase();
+  const matches = rows.filter((row) => [row.host, row.rule, row.exit_node, ...(row.chain || [])]
+    .some((part) => part?.toLowerCase().includes(query)));
+  const markup = matches.map((row) => `<tr>
+    <td><strong>${escape(row.host || "—")}</strong>
+      ${row.destination_port || row.network ? `<p class="small">${escape([row.network, row.destination_port].filter(Boolean).join(" · "))}</p>` : ""}</td>
+    <td>${escape(row.rule || "—")}</td>
+    <td><strong class="route-exit" data-route="${siteRouteMode(row)}">${escape(row.exit_node || "—")}</strong></td>
+    <td>${escape(row.chain?.join(" → ") || "—")}</td>
+  </tr>`).join("") || `<tr><td colspan="4" class="empty">${query ? "暂无匹配的连接。" : liveRequest && !data ? "正在读取连接…" : "暂无连接记录。"}</td></tr>`;
+  if (markup !== liveRowsMarkup) {
+    liveRowsMarkup = markup;
+    $("#live-rows").innerHTML = markup;
+  }
+}
+
+async function pollSiteConnections(force = false) {
+  if (!siteVisible || !config || liveRequest || isSiteSwitching() || (!force && livePaused)) return;
+  if (!force && liveData && config.engine === "xray") return;
+  const controller = new AbortController();
+  liveRequest = controller;
+  renderSiteConnections();
+  try {
+    const result = await api("connections", undefined, controller.signal);
+    if (liveRequest !== controller || result.engine !== config.engine || result.mode !== config.mode) return;
+    liveData = result;
+    liveError = "";
+  } catch (err) {
+    if (liveRequest === controller) liveError = err.message || "读取连接失败";
+  } finally {
+    if (liveRequest === controller) {
+      liveRequest = undefined;
+      renderSiteConnections();
+    }
+  }
+}
+
+$("#probe-all").onclick = () => runSiteProbe({}, sitePresets.map(({ id }) => id), true);
+$("#probe-custom").onsubmit = (event) => {
+  event.preventDefault();
+  const value = $("#probe-url").value.trim();
+  if (value) void runSiteProbe({ custom_url: value }, ["custom"]);
+};
+$("#probe-grid").onclick = (event) => {
+  const control = event.target.closest("button[data-action]");
+  if (!control) return;
+  // This grid owns its actions; the app's generic click handler handles node and feed operations.
+  event.stopPropagation();
+  if (control.dataset.action === "probe-remove") {
+    if (siteRequest?.ids.has("custom")) {
+      siteRequest.controller.abort();
+      siteRequest = undefined;
+    }
+    siteResults.delete("custom");
+    renderSiteProbes();
+    $("#probe-url").focus();
+  } else if (control.dataset.id === "custom") {
+    const custom = siteResults.get("custom");
+    if (custom) void runSiteProbe({ custom_url: custom.url }, ["custom"]);
+  } else {
+    const id = control.dataset.id;
+    void runSiteProbe({ targets: [id] }, [id]);
+  }
+};
+$("#live-search").oninput = renderSiteConnections;
+$("#live-refresh").onclick = () => pollSiteConnections(true);
+$("#live-pause").onclick = () => {
+  livePaused = !livePaused;
+  if (livePaused) {
+    liveRequest?.abort();
+    liveRequest = undefined;
+  }
+  renderSiteConnections();
+  if (!livePaused) void pollSiteConnections();
+};
+document.addEventListener("visibilitychange", syncSitePage);
+
 activate("overview");
 refresh().catch((err) => {
   $("#fault-box").hidden = false;
@@ -1336,16 +1762,22 @@ let polling = false;
 const refreshTimer = setInterval(async () => {
   if (!config || pending || polling || document.hidden) return;
   polling = true;
+  const version = actionVersion;
   try {
     const next = await api("status");
-    if (pending) return;
+    if (version !== actionVersion || exiting) return;
     if (next.revision !== status.revision) await refresh();
-    else { status = next; renderStatus(); }
+    else {
+      status = next;
+      renderStatus();
+      void pollClash();
+    }
     if (tab === "logs") await pollLogs();
-    await pollClash();
+    if (tab === "site-probes") void pollSiteConnections();
   } catch {
+    if (version !== actionVersion || exiting) return;
     $("#fault-box").hidden = false;
-    $("#fault").textContent = "本地控制服务已断开。请重新打开 FLYXMESH。";
+    $("#fault").textContent = "本地控制服务已断开。请重新打开 FlyxMesh。";
   } finally {
     polling = false;
   }

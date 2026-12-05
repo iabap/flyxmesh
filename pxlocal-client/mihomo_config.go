@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -67,7 +68,87 @@ func mihomoRuntimeYAML(body []byte, c Config, controller, secret string) ([]byte
 	config["external-controller"], config["secret"] = controller, secret
 	config["tun"] = map[string]any{"enable": false}
 	config["profile"] = map[string]any{"store-selected": true}
+	if custom := mihomoCustomRules(c.CustomRules, mihomoProxyTarget(imported)); len(custom) > 0 {
+		existing, _ := config["rules"].([]any)
+		merged := make([]any, 0, len(custom)+len(existing))
+		for _, line := range custom {
+			merged = append(merged, line)
+		}
+		merged = append(merged, existing...)
+		config["rules"] = merged
+	}
 	return yaml.Marshal(config)
+}
+
+func mihomoProxyTarget(imported map[string]any) string {
+	groups, _ := imported["proxy-groups"].([]any)
+	groupNames := make([]string, 0, len(groups))
+	hasGroup := make(map[string]bool, len(groups))
+	for _, item := range groups {
+		m, _ := item.(map[string]any)
+		if name := stringField(m, "name"); name != "" {
+			groupNames = append(groupNames, name)
+			hasGroup[name] = true
+		}
+	}
+	for _, preferred := range []string{"节点选择", "PROXY", "Proxy"} {
+		if hasGroup[preferred] {
+			return preferred
+		}
+	}
+	if rows, ok := imported["rules"].([]any); ok {
+		for _, row := range rows {
+			line, _ := row.(string)
+			kind, rest, _ := strings.Cut(strings.TrimSpace(line), ",")
+			kind = strings.ToUpper(strings.TrimSpace(kind))
+			if kind == "MATCH" || kind == "FINAL" {
+				target := strings.TrimSpace(rest)
+				if target != "" && !strings.Contains(target, ",") && !clashDirect(target) && !clashReject(target) {
+					return target
+				}
+			}
+		}
+	}
+	for _, name := range groupNames {
+		if !clashDirect(name) && !clashReject(name) {
+			return name
+		}
+	}
+	if proxies, ok := imported["proxies"].([]any); ok {
+		for _, item := range proxies {
+			m, _ := item.(map[string]any)
+			if name := stringField(m, "name"); name != "" {
+				return name
+			}
+		}
+	}
+	return "PROXY"
+}
+
+func mihomoCustomRules(custom []CustomRule, proxyTarget string) []string {
+	var lines []string
+	for _, rule := range custom {
+		if !rule.Enabled {
+			continue
+		}
+		if err := rule.normalize(); err != nil {
+			continue
+		}
+		target := proxyTarget
+		switch rule.Action {
+		case "direct":
+			target = "DIRECT"
+		case "reject":
+			target = "REJECT"
+		}
+		kind := clashRuleTypeName(rule.Type, rule.Value)
+		if rule.Type == "ip_cidr" {
+			lines = append(lines, kind+","+rule.Value+","+target+",no-resolve")
+		} else {
+			lines = append(lines, kind+","+rule.Value+","+target)
+		}
+	}
+	return lines
 }
 
 func (a *app) profilePath(f Feed) string {

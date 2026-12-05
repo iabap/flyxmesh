@@ -12,6 +12,11 @@ import (
 	"time"
 )
 
+type trafficRate struct {
+	Up   int64 `json:"up"`
+	Down int64 `json:"down"`
+}
+
 func engineName(engine string) string {
 	switch engine {
 	case "https":
@@ -101,14 +106,22 @@ func readProfileFile(path string) ([]byte, error) {
 }
 
 func reservePorts(ports ...int) ([]net.Listener, error) {
+	deadline := time.Now().Add(1500 * time.Millisecond)
 	listeners := make([]net.Listener, 0, len(ports))
 	for _, port := range ports {
-		listener, err := net.Listen("tcp4", localAddress(port))
-		if err != nil {
-			closeListeners(listeners)
-			return nil, fmt.Errorf("无法分配本地代理端口 %d", port)
+		for {
+			listener, err := net.Listen("tcp4", localAddress(port))
+			if err == nil {
+				listeners = append(listeners, listener)
+				break
+			}
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				closeListeners(listeners)
+				return nil, fmt.Errorf("无法分配本地代理端口 %d", port)
+			}
+			time.Sleep(min(50*time.Millisecond, remaining))
 		}
-		listeners = append(listeners, listener)
 	}
 	return listeners, nil
 }
@@ -124,9 +137,9 @@ func closeListeners(listeners []net.Listener) {
 }
 
 func awaitCore(ctx context.Context, engine string, process *mihomoProcess, ready func(context.Context) bool) error {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {

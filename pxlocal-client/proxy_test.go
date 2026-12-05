@@ -96,20 +96,31 @@ func TestLocalHTTPAndSOCKSUsePrivateDirectRoute(t *testing.T) {
 	cfg := defaults()
 	cfg.Mode = "global" // Private destination must stay direct even without an upstream.
 	a := &app{cfg: cfg}
-	proxy := httptest.NewServer(a.httpProxy(context.Background()))
+	var traffic proxyTraffic
+	checkTraffic := func(protocol string, transfer func()) {
+		t.Helper()
+		up, down := traffic.up.Load(), traffic.down.Load()
+		transfer()
+		if traffic.up.Load() <= up || traffic.down.Load() <= down {
+			t.Fatalf("%s transfer did not count bytes in both directions", protocol)
+		}
+	}
+	proxy := httptest.NewServer(a.httpProxy(context.Background(), &traffic))
 	defer proxy.Close()
 	client := http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{Proxy: func(*http.Request) (*url.URL, error) { return url.Parse(proxy.URL) }}}
 	req, _ := http.NewRequest("GET", target.URL, nil)
 	req.Header.Set("Proxy-Authorization", "Basic synthetic")
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || string(data) != "origin" {
-		t.Fatalf("plain proxy request: %d %q", resp.StatusCode, data)
-	}
+	checkTraffic("HTTP", func() {
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || string(data) != "origin" {
+			t.Fatalf("plain proxy request: %d %q", resp.StatusCode, data)
+		}
+	})
 	host, portText, _ := net.SplitHostPort(target.Listener.Addr().String())
 	proxyHost := strings.TrimPrefix(proxy.URL, "http://")
 	tunnel, err := net.DialTimeout("tcp", proxyHost, time.Second)
@@ -124,14 +135,14 @@ func TestLocalHTTPAndSOCKSUsePrivateDirectRoute(t *testing.T) {
 	if err != nil || handshake.StatusCode != 200 {
 		t.Fatalf("local CONNECT failed: %v %v", handshake, err)
 	}
-	requestOrigin(t, tunnel, reader)
+	checkTraffic("HTTP CONNECT", func() { requestOrigin(t, tunnel, reader) })
 
 	port, _ := strconv.Atoi(portText)
 	peer, clientConn := net.Pipe()
 	defer clientConn.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go a.socksProxy(ctx, peer)
+	go a.socksProxy(ctx, peer, &traffic)
 	_ = clientConn.SetDeadline(time.Now().Add(3 * time.Second))
 	_, _ = clientConn.Write([]byte{5, 1, 0})
 	reply := make([]byte, 10)
@@ -144,7 +155,7 @@ func TestLocalHTTPAndSOCKSUsePrivateDirectRoute(t *testing.T) {
 	if _, err := io.ReadFull(clientConn, reply); err != nil || reply[1] != 0 {
 		t.Fatalf("bad SOCKS5 connection: %v %v", reply, err)
 	}
-	requestOrigin(t, clientConn, bufio.NewReader(clientConn))
+	checkTraffic("SOCKS5", func() { requestOrigin(t, clientConn, bufio.NewReader(clientConn)) })
 }
 
 func requestOrigin(t *testing.T, conn net.Conn, reader *bufio.Reader) {

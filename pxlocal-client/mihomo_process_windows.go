@@ -4,6 +4,7 @@ package main
 
 import (
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -61,9 +62,15 @@ func startCoreProcess(exe, home string, args ...string) (*mihomoProcess, error) 
 	var closeOnce sync.Once
 	process.stop = func() {
 		closeOnce.Do(func() {
+			_ = windows.TerminateJobObject(job, 1)
 			_ = windows.CloseHandle(job)
+			timer := time.NewTimer(3 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-process.done:
+			case <-timer.C:
+			}
 		})
-		<-process.done
 	}
 	return process, nil
 }

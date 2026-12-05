@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -78,7 +79,7 @@ func TestEngineSwitchReleasesPortsAndFallback(t *testing.T) {
 	if err := a.action("engine", actionInput{Engine: "mihomo"}); err == nil || !strings.Contains(err.Error(), "可切换至内置 HTTPS") {
 		t.Fatalf("expected missing binary error: %v", err)
 	}
-	if active, _ := a.routing(); active.Engine != "https" || !listenerReady(cfg.HTTPPort) {
+	if active, _ := a.routing(); active.Engine != "https" || !listenerReady(context.Background(), cfg.HTTPPort) {
 		t.Fatal("missing Mihomo took the HTTPS engine offline")
 	}
 
@@ -108,7 +109,7 @@ func TestEngineSwitchReleasesPortsAndFallback(t *testing.T) {
 	a.mu.Lock()
 	run, ok := a.run.(*mihomoRuntime)
 	a.mu.Unlock()
-	if !ok || !listenerReady(cfg.HTTPPort) || !listenerReady(cfg.SOCKSPort) {
+	if !ok || !listenerReady(context.Background(), cfg.HTTPPort) || !listenerReady(context.Background(), cfg.SOCKSPort) {
 		t.Fatal("Mihomo did not take over both listening ports")
 	}
 	if binary != "" {
@@ -134,7 +135,7 @@ func TestEngineSwitchReleasesPortsAndFallback(t *testing.T) {
 	a.mu.Lock()
 	restored, ok := a.run.(*mihomoRuntime)
 	a.mu.Unlock()
-	if !ok || restored == run || !listenerReady(cfg.HTTPPort) || !listenerReady(cfg.SOCKSPort) {
+	if !ok || restored == run || !listenerReady(context.Background(), cfg.HTTPPort) || !listenerReady(context.Background(), cfg.SOCKSPort) {
 		t.Fatal("failed profile reload did not restore Mihomo")
 	}
 	if err := a.action("engine", actionInput{Engine: "https"}); err != nil {
@@ -148,7 +149,7 @@ func TestEngineSwitchReleasesPortsAndFallback(t *testing.T) {
 	if err := a.setRunning(false); err != nil {
 		t.Fatal(err)
 	}
-	if listenerReady(cfg.HTTPPort) || listenerReady(cfg.SOCKSPort) {
+	if listenerReady(context.Background(), cfg.HTTPPort) || listenerReady(context.Background(), cfg.SOCKSPort) {
 		t.Fatal("proxy ports are still listening")
 	}
 	if _, err := os.Stat(run.configPath); !os.IsNotExist(err) {

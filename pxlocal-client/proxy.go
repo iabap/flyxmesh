@@ -16,11 +16,14 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 const connectTimeout = 12 * time.Second
+
+var errRuleRejected = errors.New("规则已拒绝连接")
 
 type bufferedConn struct {
 	net.Conn
@@ -30,10 +33,63 @@ type bufferedConn struct {
 func (c bufferedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
 
 func (c bufferedConn) CloseWrite() error {
-	if w, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+	return closeWrite(c.Conn)
+}
+
+func closeWrite(conn net.Conn) error {
+	if w, ok := conn.(interface{ CloseWrite() error }); ok {
 		return w.CloseWrite()
 	}
-	return c.Close()
+	return conn.Close()
+}
+
+type proxyTraffic struct {
+	up, down atomic.Int64
+	rate     atomic.Pointer[trafficRate]
+}
+
+func (t *proxyTraffic) sample(ctx context.Context) {
+	previousAt := time.Now()
+	var previousUp, previousDown int64
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			now := time.Now()
+			up, down := t.up.Load(), t.down.Load()
+			seconds := now.Sub(previousAt).Seconds()
+			t.rate.Store(&trafficRate{
+				Up:   int64(float64(up-previousUp) / seconds),
+				Down: int64(float64(down-previousDown) / seconds),
+			})
+			previousAt, previousUp, previousDown = now, up, down
+		}
+	}
+}
+
+// Count bytes on the destination side, after any upstream CONNECT handshake.
+type trafficConn struct {
+	net.Conn
+	traffic *proxyTraffic
+}
+
+func (c trafficConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.traffic.down.Add(int64(n))
+	return n, err
+}
+
+func (c trafficConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.traffic.up.Add(int64(n))
+	return n, err
+}
+
+func (c trafficConn) CloseWrite() error {
+	return closeWrite(c.Conn)
 }
 
 func openTLS(ctx context.Context, p Profile) (net.Conn, time.Duration, error) {
@@ -118,7 +174,7 @@ func destination(address string, defaultPort int) (string, string, error) {
 	return host, strconv.Itoa(portNumber), nil
 }
 
-func (a *app) dial(ctx context.Context, address string) (net.Conn, error) {
+func (a *app) dial(ctx context.Context, address string, traffic *proxyTraffic) (net.Conn, error) {
 	host, port, err := destination(address, 0)
 	if err != nil {
 		return nil, err
@@ -132,9 +188,14 @@ func (a *app) dial(ctx context.Context, address string) (net.Conn, error) {
 		addresses, _ = net.DefaultResolver.LookupNetIP(lookupCtx, "ip", host)
 		cancel()
 	}
-	proxy, private := activeRules.decision(cfg.Mode, host, addresses)
+	decision := activeRules.decision(cfg.Mode, host, addresses)
 	target := net.JoinHostPort(host, port)
-	if proxy {
+	if decision.Action == "reject" {
+		a.logs.addEntry(logEntry{At: time.Now(), Level: "WARN", Target: host, Message: "规则已拒绝连接",
+			route: localSiteRoute(decision, "", "")})
+		return nil, errRuleRejected
+	}
+	if decision.Action == "proxy" {
 		p, ok := cfg.profile(cfg.Active)
 		if !ok {
 			a.logs.add("ERROR", host, "请选择上游节点")
@@ -146,11 +207,12 @@ func (a *app) dial(ctx context.Context, address string) (net.Conn, error) {
 			a.logs.add("ERROR", host, err.Error())
 			return nil, err
 		}
-		a.logs.add("PROXY", host, "已通过上游连接")
-		return conn, nil
+		a.logs.addEntry(logEntry{At: time.Now(), Level: "PROXY", Target: host, Message: "已通过上游连接",
+			route: localSiteRoute(decision, p.Name, siteSource(cfg, p.Feed))})
+		return trafficConn{conn, traffic}, nil
 	}
-	if private.IsValid() {
-		target = net.JoinHostPort(private.String(), port)
+	if decision.Private.IsValid() {
+		target = net.JoinHostPort(decision.Private.String(), port)
 	}
 	dialer := net.Dialer{Timeout: connectTimeout}
 	// Check the actual resolved address, including direct mode where DNS
@@ -169,8 +231,9 @@ func (a *app) dial(ctx context.Context, address string) (net.Conn, error) {
 		a.logs.add("ERROR", host, "直连失败")
 		return nil, errors.New("直连失败")
 	}
-	a.logs.add("DIRECT", host, "已直连")
-	return conn, nil
+	a.logs.addEntry(logEntry{At: time.Now(), Level: "DIRECT", Target: host, Message: "已直连",
+		route: localSiteRoute(decision, "", "")})
+	return trafficConn{conn, traffic}, nil
 }
 
 func bridge(ctx context.Context, left, right net.Conn) {
@@ -200,9 +263,9 @@ func bridge(ctx context.Context, left, right net.Conn) {
 	<-done
 }
 
-func (a *app) httpProxy(runtime context.Context) http.Handler {
+func (a *app) httpProxy(runtime context.Context, traffic *proxyTraffic) http.Handler {
 	transport := &http.Transport{
-		DialContext:       func(ctx context.Context, _, address string) (net.Conn, error) { return a.dial(ctx, address) },
+		DialContext:       func(ctx context.Context, _, address string) (net.Conn, error) { return a.dial(ctx, address, traffic) },
 		DisableKeepAlives: true, DisableCompression: true, ResponseHeaderTimeout: 30 * time.Second,
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +275,7 @@ func (a *app) httpProxy(runtime context.Context) http.Handler {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			upstream, err := a.dial(r.Context(), net.JoinHostPort(host, port))
+			upstream, err := a.dial(r.Context(), net.JoinHostPort(host, port), traffic)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return
@@ -267,7 +330,7 @@ func removeHopHeaders(headers http.Header) {
 	}
 }
 
-func (a *app) socksProxy(ctx context.Context, conn net.Conn) {
+func (a *app) socksProxy(ctx context.Context, conn net.Conn, traffic *proxyTraffic) {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
@@ -328,9 +391,13 @@ func (a *app) socksProxy(ctx context.Context, conn net.Conn) {
 		host = net.IP(address[:size]).String()
 	}
 	port := binary.BigEndian.Uint16(address[size:])
-	upstream, err := a.dial(ctx, net.JoinHostPort(host, strconv.Itoa(int(port))))
+	upstream, err := a.dial(ctx, net.JoinHostPort(host, strconv.Itoa(int(port))), traffic)
 	if err != nil {
-		_ = reply(4)
+		if errors.Is(err, errRuleRejected) {
+			_ = reply(2)
+		} else {
+			_ = reply(4)
+		}
 		return
 	}
 	defer upstream.Close()

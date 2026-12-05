@@ -131,12 +131,49 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 	}
 	route["default_domain_resolver"] = "dns-local"
 	original, _ := route["rules"].([]any)
-	route["rules"] = append([]any{
+	prepended := []any{
 		map[string]any{"ip_is_private": true, "outbound": direct},
 		map[string]any{"domain_suffix": []string{"localhost", ".localhost", "local", ".local"}, "outbound": direct},
 		map[string]any{"clash_mode": "direct", "outbound": direct},
 		map[string]any{"clash_mode": "global", "outbound": global},
 		map[string]any{"clash_mode": "rule", "action": "sniff"},
-	}, original...)
+	}
+	prepended = append(prepended, singboxCustomRules(c.CustomRules, global, direct)...)
+	route["rules"] = append(prepended, original...)
 	return json.MarshalIndent(config, "", "  ")
+}
+
+func singboxCustomRules(custom []CustomRule, proxyTag, directTag string) []any {
+	var out []any
+	for _, rule := range custom {
+		if !rule.Enabled {
+			continue
+		}
+		if err := rule.normalize(); err != nil {
+			continue
+		}
+		entry := map[string]any{"clash_mode": "rule"}
+		switch rule.Type {
+		case "domain_suffix":
+			entry["domain_suffix"] = []string{rule.Value}
+		case "domain":
+			entry["domain"] = []string{rule.Value}
+		case "domain_keyword":
+			entry["domain_keyword"] = []string{rule.Value}
+		case "ip_cidr":
+			entry["ip_cidr"] = []string{rule.Value}
+		default:
+			continue
+		}
+		switch rule.Action {
+		case "direct":
+			entry["outbound"] = directTag
+		case "reject":
+			entry["action"] = "reject"
+		default:
+			entry["outbound"] = proxyTag
+		}
+		out = append(out, entry)
+	}
+	return out
 }

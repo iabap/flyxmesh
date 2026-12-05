@@ -118,7 +118,7 @@ func pullSubscription(ctx context.Context, link, format string, limit int64) ([]
 	if err != nil {
 		return nil, nil, errors.New("订阅链接格式无效")
 	}
-	agent := "FLYXMESH/1 Mihomo"
+	agent := "FlyxMesh/1 Mihomo"
 	if format != "" {
 		req.Header.Set("X-Flyxmesh-Subscription", "1")
 	}
@@ -126,7 +126,7 @@ func pullSubscription(ctx context.Context, link, format string, limit int64) ([]
 	case "pxlocal":
 		agent = "PxLocal/1"
 	case "singbox":
-		agent = "FLYXMESH/1 sing-box/1.14.7"
+		agent = "FlyxMesh/1 sing-box/1.14.7"
 	}
 	req.Header.Set("User-Agent", agent)
 	res, err := client.Do(req)
@@ -356,9 +356,10 @@ func pullFLYXFormats(ctx context.Context, u *url.URL) (feedBodies, error) {
 }
 
 func (a *app) saveFeed(feed Feed, bodies feedBodies, nodes []Profile, replaceNodes, requireExisting bool) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	old, exists := a.cfg.feed(feed.ID)
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
+	cfg, _ := a.routing()
+	old, exists := cfg.feed(feed.ID)
 	if requireExisting && !exists {
 		return errors.New("订阅在拉取期间已删除")
 	}
@@ -411,7 +412,7 @@ func (a *app) saveFeed(feed Feed, bodies feedBodies, nodes []Profile, replaceNod
 			}
 		}
 	}
-	err := a.updateLocked(func(c *Config) error {
+	err := a.updateConfig(func(c *Config) error {
 		if replaceNodes {
 			c.replaceHTTPSNodes(feed.ID, nodes)
 		}

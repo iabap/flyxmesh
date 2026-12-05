@@ -62,6 +62,13 @@ func TestDualSubscriptionAndPersistentDenial(t *testing.T) {
 				_, _ = io.WriteString(w, `{"version":1,"name":"Synthetic feed","nodes":[],"subscription":{"download_bytes":10}}`)
 			}
 		case "clash", "singbox", "base64":
+			agent := "FlyxMesh/1 Mihomo"
+			if r.URL.Query().Get("format") == "singbox" {
+				agent = "FlyxMesh/1 sing-box/1.14.7"
+			}
+			if r.UserAgent() != agent {
+				t.Errorf("unexpected subscription User-Agent: %q", r.UserAgent())
+			}
 			if r.Header.Get("X-Flyxmesh-Subscription") != "1" {
 				t.Error("core request did not opt in to explicit denial")
 			}
@@ -154,7 +161,7 @@ func TestAutomaticFeedSync(t *testing.T) {
 	if err := a.action("save-profile", actionInput{Profile: profile}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.action("rules", actionInput{Rules: RuleText{Proxy: "*.custom.example.test"}}); err != nil {
+	if err := a.action("custom-rules", actionInput{CustomRules: []CustomRule{{Type: "domain_suffix", Value: "custom.example.test", Action: "proxy", Enabled: true}}}); err != nil {
 		t.Fatal(err)
 	}
 	a.syncDueFeeds(ctx, feed.AttemptedAt.Add(59*time.Minute))
@@ -163,7 +170,7 @@ func TestAutomaticFeedSync(t *testing.T) {
 	}
 	a.syncDueFeeds(ctx, feed.AttemptedAt.Add(time.Hour))
 	if pulls.Load() != 2 || a.cfg.Profiles[0].Password != "synthetic-2" ||
-		a.cfg.Profiles[0].IP != "192.0.2.5" || a.cfg.Rules.Proxy != "*.custom.example.test" {
+		a.cfg.Profiles[0].IP != "192.0.2.5" || len(a.cfg.CustomRules) != 1 || a.cfg.CustomRules[0].Value != "custom.example.test" {
 		t.Fatal("automatic refresh failed to update nodes or preserve local edits")
 	}
 	if err := a.action("feed-auto", actionInput{ID: feed.ID, Enabled: false}); err != nil {

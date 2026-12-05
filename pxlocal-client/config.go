@@ -60,25 +60,27 @@ type Feed struct {
 }
 
 type Config struct {
-	Version     int       `json:"version"`
-	Engine      string    `json:"engine"`
-	MihomoFeed  string    `json:"mihomo_feed,omitempty"`
-	SingboxFeed string    `json:"singbox_feed,omitempty"`
-	XrayActive  string    `json:"xray_active,omitempty"`
-	Mode        string    `json:"mode"`
-	Theme       string    `json:"theme,omitempty"`
-	HTTPPort    int       `json:"http_port"`
-	SOCKSPort   int       `json:"socks_port"`
-	Active      string    `json:"active"`
-	Profiles    []Profile `json:"profiles"`
-	Feeds       []Feed    `json:"feeds"`
-	Rules       RuleText  `json:"rules"`
-	Settings    Settings  `json:"settings"`
+	Version      int          `json:"version"`
+	Engine       string       `json:"engine"`
+	MihomoFeed   string       `json:"mihomo_feed,omitempty"`
+	SingboxFeed  string       `json:"singbox_feed,omitempty"`
+	XrayActive   string       `json:"xray_active,omitempty"`
+	Mode         string       `json:"mode"`
+	Theme        string       `json:"theme,omitempty"`
+	HTTPPort     int          `json:"http_port"`
+	SOCKSPort    int          `json:"socks_port"`
+	Active       string       `json:"active"`
+	Profiles     []Profile    `json:"profiles"`
+	Feeds        []Feed       `json:"feeds"`
+	CustomRules  []CustomRule `json:"custom_rules"`
+	RuleFallback string       `json:"rule_fallback,omitempty"`
+	LegacyRules  *RuleText    `json:"rules,omitempty"`
+	Settings     Settings     `json:"settings"`
 }
 
 func defaults() Config {
 	return Config{Version: configVersion, Engine: "https", Mode: "rule", HTTPPort: 7890, SOCKSPort: 7891,
-		Profiles: []Profile{}, Feeds: []Feed{}, Rules: RuleText{Proxy: recommendedRules}}
+		Profiles: []Profile{}, Feeds: []Feed{}, CustomRules: []CustomRule{}}
 }
 
 func localAddress(port int) string {
@@ -157,15 +159,15 @@ func (c Config) feed(id string) (Feed, bool) {
 	return Feed{}, false
 }
 
-func (c *Config) validate() (rules, error) {
+func (c *Config) validate() error {
 	if c.Version != configVersion || !validMode(c.Mode) {
-		return rules{}, errors.New("配置版本或分流模式无效")
+		return errors.New("配置版本或分流模式无效")
 	}
 	if c.Engine == "" {
 		c.Engine = "https"
 	}
 	if engineName(c.Engine) == "" {
-		return rules{}, errors.New("无效的代理内核")
+		return errors.New("无效的代理内核")
 	}
 	for _, engine := range []string{"mihomo", "singbox"} {
 		feed := c.clashFeed(engine)
@@ -176,21 +178,42 @@ func (c *Config) validate() (rules, error) {
 		}
 	}
 	if !validPort(c.HTTPPort) || !validPort(c.SOCKSPort) || c.HTTPPort == c.SOCKSPort {
-		return rules{}, errors.New("请填写两个不同的有效监听端口")
+		return errors.New("请填写两个不同的有效监听端口")
 	}
 	names := make(map[string]bool)
 	for i := range c.Profiles {
 		p := &c.Profiles[i]
 		if p.ID == "" || names[p.ID] {
-			return rules{}, errors.New("配置 ID 缺失或重复")
+			return errors.New("配置 ID 缺失或重复")
 		}
 		names[p.ID] = true
 		if err := p.normalize(); err != nil {
-			return rules{}, err
+			return err
 		}
 	}
+	if !validRuleFallback(c.RuleFallback) {
+		return errors.New("未命中规则时的策略无效（使用 auto、direct 或 proxy）")
+	}
+	if c.RuleFallback == "auto" {
+		c.RuleFallback = ""
+	}
+	if c.CustomRules == nil {
+		c.CustomRules = []CustomRule{}
+	}
+	ruleIDs := make(map[string]bool, len(c.CustomRules))
+	for i := range c.CustomRules {
+		r := &c.CustomRules[i]
+		if r.ID == "" || ruleIDs[r.ID] {
+			r.ID = uniqueID()
+		}
+		ruleIDs[r.ID] = true
+		if err := r.normalize(); err != nil {
+			return fmt.Errorf("第 %d 条自定义规则无效：%w", i+1, err)
+		}
+	}
+	c.LegacyRules = nil
 	c.selectAvailable()
-	return compileRules(c.Rules)
+	return nil
 }
 
 func readJSON(r io.Reader, dest any) error {
@@ -225,8 +248,18 @@ func loadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 	defer f.Close()
-	err = readJSON(f, &c)
-	return c, err
+	c.CustomRules = nil
+	if err = readJSON(f, &c); err != nil {
+		return c, err
+	}
+	if c.CustomRules == nil && c.LegacyRules != nil {
+		c.CustomRules, c.RuleFallback = migrateLegacyRuleText(*c.LegacyRules)
+		c.LegacyRules = nil
+	}
+	if c.CustomRules == nil {
+		c.CustomRules = []CustomRule{}
+	}
+	return c, nil
 }
 
 func writeJSON(path string, value any) error {

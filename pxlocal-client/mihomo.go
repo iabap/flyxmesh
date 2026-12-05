@@ -25,12 +25,7 @@ type mihomoRuntime struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	configPath string
-	traffic    atomic.Pointer[mihomoTraffic]
-}
-
-type mihomoTraffic struct {
-	Up   int64 `json:"up"`
-	Down int64 `json:"down"`
+	traffic    atomic.Pointer[trafficRate]
 }
 
 func (m *mihomoRuntime) close() {
@@ -95,9 +90,11 @@ func (a *app) startClash(c Config) (proxyEngine, error) {
 			HTTPPort  int `json:"port"`
 			SOCKSPort int `json:"socks-port"`
 		}
-		return m.controller.request(ctx, http.MethodGet, "/configs", nil, &cfg) == nil &&
+		probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+		return m.controller.request(probeCtx, http.MethodGet, "/configs", nil, &cfg) == nil &&
 			(engine == "singbox" || cfg.HTTPPort == c.HTTPPort && cfg.SOCKSPort == c.SOCKSPort) &&
-			listenerReady(c.HTTPPort) && listenerReady(c.SOCKSPort)
+			listenerReady(ctx, c.HTTPPort) && listenerReady(ctx, c.SOCKSPort)
 	})
 	if err == nil && engine == "singbox" {
 		// The isolated cache can remember the previous Clash mode.
@@ -116,8 +113,9 @@ func (a *app) startClash(c Config) (proxyEngine, error) {
 	return m, nil
 }
 
-func listenerReady(port int) bool {
-	conn, err := net.DialTimeout("tcp4", localAddress(port), 200*time.Millisecond)
+func listenerReady(ctx context.Context, port int) bool {
+	dialer := net.Dialer{Timeout: 150 * time.Millisecond}
+	conn, err := dialer.DialContext(ctx, "tcp4", localAddress(port))
 	if err != nil {
 		return false
 	}
@@ -138,7 +136,7 @@ func newMihomoController(address, secret string) *mihomoController {
 		client: &http.Client{
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
-				DialContext: (&net.Dialer{Timeout: time.Second}).DialContext,
+				DialContext: (&net.Dialer{Timeout: 200 * time.Millisecond}).DialContext,
 			},
 		},
 	}
@@ -173,7 +171,7 @@ func (m *mihomoController) open(ctx context.Context, method, path string, input 
 }
 
 func (m *mihomoController) request(ctx context.Context, method, path string, input, output any) error {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	res, err := m.open(ctx, method, path, input)
 	if err != nil {
@@ -251,21 +249,41 @@ func (m *mihomoController) rules(ctx context.Context) ([]mihomoRule, error) {
 }
 
 type mihomoOverview struct {
-	Connections int            `json:"connections"`
-	Active      []string       `json:"active_groups"`
-	Traffic     *mihomoTraffic `json:"traffic,omitempty"`
+	Connections int          `json:"connections"`
+	Active      []string     `json:"active_groups"`
+	Traffic     *trafficRate `json:"traffic,omitempty"`
+}
+
+type mihomoConnection struct {
+	ID       string `json:"id"`
+	Metadata struct {
+		Host            string          `json:"host"`
+		DestinationIP   string          `json:"destinationIP"`
+		DestinationPort json.RawMessage `json:"destinationPort"`
+		SourcePort      json.RawMessage `json:"sourcePort"`
+		Network         string          `json:"network"`
+	} `json:"metadata"`
+	Chains      []string  `json:"chains"`
+	Rule        string    `json:"rule"`
+	RulePayload string    `json:"rulePayload"`
+	Upload      int64     `json:"upload"`
+	Download    int64     `json:"download"`
+	Start       time.Time `json:"start"`
+}
+
+func (m *mihomoController) connections(ctx context.Context) ([]mihomoConnection, error) {
+	var result struct {
+		Connections []mihomoConnection `json:"connections"`
+	}
+	err := m.request(ctx, http.MethodGet, "/connections", nil, &result)
+	return result.Connections, err
 }
 
 func (m *mihomoRuntime) overview(ctx context.Context) (mihomoOverview, error) {
-	var result struct {
-		Connections []struct {
-			Chains []string `json:"chains"`
-		} `json:"connections"`
-	}
-	err := m.controller.request(ctx, http.MethodGet, "/connections", nil, &result)
-	view := mihomoOverview{Connections: len(result.Connections), Traffic: m.traffic.Load()}
+	connections, err := m.controller.connections(ctx)
+	view := mihomoOverview{Connections: len(connections), Traffic: m.traffic.Load()}
 	seen := make(map[string]bool)
-	for _, connection := range result.Connections {
+	for _, connection := range connections {
 		for _, name := range connection.Chains {
 			if !seen[name] {
 				seen[name] = true
@@ -296,7 +314,7 @@ func (m *mihomoRuntime) stream(ctx context.Context, path string, consume func([]
 
 func (m *mihomoRuntime) trackTraffic(ctx context.Context) {
 	m.stream(ctx, "/traffic", func(line []byte) {
-		var traffic mihomoTraffic
+		var traffic trafficRate
 		if json.Unmarshal(line, &traffic) == nil {
 			m.traffic.Store(&traffic)
 		}

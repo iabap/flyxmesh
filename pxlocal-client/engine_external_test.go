@@ -3,13 +3,19 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExternalHelperProcess(t *testing.T) {
@@ -29,6 +35,9 @@ func TestExternalHelperProcess(t *testing.T) {
 			ListenPort int `json:"listen_port"`
 			Port       int `json:"port"`
 		} `json:"inbounds"`
+		Metrics struct {
+			Address string `json:"listen"`
+		} `json:"metrics"`
 		Experimental struct {
 			ClashAPI struct {
 				Address string `json:"external_controller"`
@@ -48,13 +57,20 @@ func TestExternalHelperProcess(t *testing.T) {
 	}
 	defer closeListeners(listeners)
 	if engine == "xray" {
+		if config.Metrics.Address != "" {
+			metrics := http.NewServeMux()
+			metrics.HandleFunc("GET /debug/vars", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"stats":{"inbound":{}}}`)
+			})
+			go func() { _ = http.ListenAndServe(config.Metrics.Address, metrics) }()
+		}
 		t.Fatal(http.Serve(listeners[0], http.NotFoundHandler()))
 		return
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /configs", func(w http.ResponseWriter, _ *http.Request) { sendJSON(w, map[string]string{"mode": "rule"}) })
 	mux.HandleFunc("PATCH /configs", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	mux.HandleFunc("GET /traffic", func(w http.ResponseWriter, _ *http.Request) { sendJSON(w, mihomoTraffic{}) })
+	mux.HandleFunc("GET /traffic", func(w http.ResponseWriter, _ *http.Request) { sendJSON(w, trafficRate{}) })
 	mux.HandleFunc("GET /logs", func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	t.Fatal(http.ListenAndServe(config.Experimental.ClashAPI.Address, mux))
 }
@@ -124,7 +140,7 @@ func TestFourEngineSwitchAndRollback(t *testing.T) {
 		if err := a.action("engine", actionInput{Engine: engine}); err != nil {
 			t.Fatalf("switch to %s: %v", engine, err)
 		}
-		if current, _ := a.routing(); current.Engine != engine || !listenerReady(cfg.HTTPPort) || !listenerReady(cfg.SOCKSPort) {
+		if current, _ := a.routing(); current.Engine != engine || !listenerReady(context.Background(), cfg.HTTPPort) || !listenerReady(context.Background(), cfg.SOCKSPort) {
 			t.Fatalf("%s did not bind both ports", engine)
 		}
 		switch engine {
@@ -189,26 +205,87 @@ func checkXray(t *testing.T, a *app, binary string) {
 		t.Fatal("invalid Xray node should fail and trigger rollback")
 	}
 	restored, _ := a.routing()
-	if restored.XrayActive != initial.XrayActive || a.run == before || !listenerReady(initial.HTTPPort) || !listenerReady(initial.SOCKSPort) {
+	if restored.XrayActive != initial.XrayActive || a.run == before || !listenerReady(context.Background(), initial.HTTPPort) || !listenerReady(context.Background(), initial.SOCKSPort) {
 		t.Fatal("invalid Xray change did not restore the previous runtime")
 	}
 	before = a.run.(*xrayRuntime)
-	feed := restored.clashFeed("mihomo")
-	result, err := a.importFeedRules(feed.ID)
-	if err != nil || result.Fallback != "proxy" || a.run == before {
-		t.Fatalf("Clash rule import did not restart Xray: %+v %v", result, err)
+	if body, err := os.ReadFile(before.configPath); err != nil ||
+		!strings.Contains(string(body), `"network": "tcp,udp"`) {
+		t.Fatalf("Xray did not automatically inherit subscription proxy fallback: %v", err)
+	}
+	if err := a.action("custom-rules", actionInput{CustomRules: []CustomRule{{Type: "domain", Value: "example.test", Action: "direct", Enabled: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if a.run == before {
+		t.Fatal("custom rule change did not restart Xray")
 	}
 	if body, err := os.ReadFile(a.run.(*xrayRuntime).configPath); err != nil ||
-		!strings.Contains(string(body), `"network": "tcp,udp"`) {
-		t.Fatalf("Xray reload is missing the proxy fallback: %v", err)
+		!strings.Contains(string(body), "full:example.test") {
+		t.Fatalf("Xray reload is missing custom rule: %v", err)
 	}
 	if err := a.action("mode", actionInput{Mode: "direct"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.action("rules", actionInput{Rules: RuleText{Proxy: "example.test"}}); err != nil {
-		t.Fatal(err)
-	}
+	checkXrayTraffic(t, a, binary != "")
 	if err := a.action("mode", actionInput{Mode: "rule"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func checkXrayTraffic(t *testing.T, a *app, realCore bool) {
+	t.Helper()
+	control := a.controlHandler("127.0.0.1:1", "test-token", nil)
+	waitForTraffic := func(want func(trafficRate) bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			r := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+			r.Host = "127.0.0.1:1"
+			r.Header.Set("X-PxLocal-Token", "test-token")
+			w := httptest.NewRecorder()
+			control.ServeHTTP(w, r)
+			var snapshot status
+			if err := json.Unmarshal(w.Body.Bytes(), &snapshot); err != nil || !snapshot.Running {
+				t.Fatalf("invalid Xray status: %d %s", w.Code, w.Body.String())
+			}
+			if snapshot.Traffic != nil && want(*snapshot.Traffic) {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatal("expected Xray traffic rates were not reported")
+	}
+	idle := func(rate trafficRate) bool { return rate.Up == 0 && rate.Down == 0 }
+	waitForTraffic(idle)
+	if !realCore {
+		return
+	}
+
+	payload := bytes.Repeat([]byte("x"), 32<<10)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+	cfg, _ := a.routing()
+	for _, proxy := range []url.URL{
+		{Scheme: "http", Host: localAddress(cfg.HTTPPort)},
+		{Scheme: "socks5", Host: localAddress(cfg.SOCKSPort)},
+	} {
+		transport := &http.Transport{Proxy: http.ProxyURL(&proxy)}
+		client := &http.Client{Transport: transport, Timeout: 3 * time.Second}
+		res, err := client.Post(server.URL, "application/octet-stream", bytes.NewReader(payload))
+		if err != nil {
+			transport.CloseIdleConnections()
+			t.Fatal(err)
+		}
+		n, err := io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		transport.CloseIdleConnections()
+		if err != nil || res.StatusCode != http.StatusOK || n != int64(len(payload)) {
+			t.Fatalf("%s transfer: HTTP %d, %d bytes, %v", proxy.Scheme, res.StatusCode, n, err)
+		}
+		waitForTraffic(func(rate trafficRate) bool { return rate.Up > 0 && rate.Down > 0 })
+		waitForTraffic(idle)
 	}
 }

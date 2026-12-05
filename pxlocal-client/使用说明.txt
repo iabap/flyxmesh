@@ -1,13 +1,14 @@
-FLYXMESH · Windows 64 位便携版
+FlyxMesh · Windows 64 位便携版
 
 开始使用
 
-1. 解压整个 ZIP 到当前用户可写的目录，保留 cores 子目录。双击 FLYXMESH.exe 打开桌面窗口。关闭窗口会缩进托盘并继续运行。单击托盘图标或再次双击 FLYXMESH.exe 可回到窗口。
+1. 解压整个 ZIP 到当前用户可写的目录。完整包需保留 cores 子目录，HTTPS 精简包仅提供内置 HTTPS。双击 FlyxMesh.exe 打开桌面窗口。关闭窗口会缩进托盘并继续运行。单击托盘图标或再次双击 FlyxMesh.exe 可回到窗口。
 2. 默认使用「内置 HTTPS」。在侧栏或托盘可切换内置 HTTPS、Mihomo、sing-box、Xray，并选择规则分流、全局代理或全局直连。内置 HTTPS 支持手动添加 HTTPS 正向代理和导入 FLYX JSON。
-3. 在「订阅与导入」粘贴 FLYX 订阅链接可同步四个内核的配置，也可拉取第三方 Clash/Mihomo 在线链接。使用「离线导入配置…」可导入 FLYX JSON、Mihomo YAML、sing-box JSON、Xray Base64 订阅或分享链接。Xray 支持 VLESS、VMess、Trojan、SS、HTTP(S)、SOCKS5。新版 Xray 使用系统信任或分享链接中的 pcs 证书指纹验证 TLS，公网 VLESS 和 Trojan 需启用加密。
-4. 在「代理节点」先选订阅，再选策略组或节点。订阅卡片中的「查看节点」也可直接打开对应列表。内置 HTTPS 与 Xray 默认展示当前节点所属订阅，手动添加的 HTTPS 节点集中在「手动节点」。搜索、状态筛选和一键测速均作用于当前列表。Mihomo 与 sing-box 启动后可在 Selector 策略组中切换节点，并在概览查看实时连接和速率。
-   在「分流规则」可搜索 Mihomo 与 sing-box 的生效规则。内置 HTTPS 与 Xray 共用本地分流规则，可选择未命中时「默认直连」或「默认代理」。默认代理仍保留强制直连名单和局域网保护。Xray 在路由匹配时使用主机名，避免为匹配 IP 规则而触发本地 DNS 查询。可从订阅的 Clash YAML 导入域名、域名后缀和 CIDR，MATCH 或 FINAL 决定兜底策略。GEOIP、规则集和拒绝项等会跳过。导入会替换本地规则。
-5. 在「概览与连接」和「订阅与导入」查看流量、到期时间和同步状态。在线新增订阅默认自动同步，缺少刷新头时每 12 小时尝试，既有订阅可手动开启。同步保留本地分流规则和内置 HTTPS 节点的固定 IP。切换内核、更新活动配置或切换 Xray 节点及分流时会重启代理，现有连接可能需要重连。
+3. 在「订阅与导入」粘贴 FLYX 订阅链接可同步四个内核的配置，也可拉取第三方 Clash/Mihomo 在线链接。使用「离线导入配置…」可导入 FLYX JSON、Mihomo YAML、sing-box JSON、Xray Base64 订阅或分享链接。Xray 支持 VLESS、VMess、Trojan、SS、SOCKS5。新版 Xray 使用系统信任或分享链接中的 pcs 证书指纹验证 TLS，公网 VLESS 和 Trojan 需启用加密。
+4. 在「代理节点」先选订阅，再选策略组或节点。订阅卡片中的「查看节点」也可直接打开对应列表。内置 HTTPS 与 Xray 默认展示当前节点所属订阅，手动添加的 HTTPS 节点集中在「手动节点」。策略组较多时可点「展开全部」，收起后仍可看到当前组。搜索、状态筛选和一键测速均作用于当前列表。Mihomo 与 sing-box 启动后可在 Selector 策略组中切换节点，并在概览查看实时连接和速率。
+   在「分流规则」采用「自定义规则优先 + 订阅规则自动生效」的两层分流设计，不再预设写死名单。拉取或同步订阅后，订阅中的分流规则会立即在页面展示并生效（Mihomo 与 sing-box 支持完整规则与规则集，内置 HTTPS 与 Xray 自动同步订阅中的域名、关键词、CIDR 与兜底策略）。自定义规则支持域名后缀、完整域名、域名关键词与 IP/CIDR，支持走代理、直连和拒绝，跨所有内核置顶优先匹配，并在订阅同步时保留；同时支持批量添加、导入导出和调整优先级。内置 HTTPS 与 Xray 还可设置未命中时的兜底策略（默认跟随订阅），且始终保留局域网直连保护。
+   在「连通检测」（Alt+3）可通过正在运行的代理一键检测七个关键站点，也可检测自定义公网网址。结果显示 HTTP 状态、延迟、出口节点和分流规则。Mihomo 与 sing-box 支持实时连接追踪，未捕获到探测连接时会标明规则推断。内置 HTTPS 可回看近期连接，Xray 显示当前出口与分流模式。诊断报告会隐藏目标地址。
+5. 在「概览与连接」和「订阅与导入」查看流量、到期时间和同步状态。在线新增订阅默认自动同步，缺少刷新头时每 12 小时尝试，既有订阅可手动开启。同步会自动更新订阅规则，并保留自定义分流规则与内置 HTTPS 节点的固定 IP。切换内核、更新活动配置或修改自定义规则时会热生效或自动重载代理，现有连接可能需要重连。
 6. 默认回环地址为 HTTP 127.0.0.1:7890 和 SOCKS5 127.0.0.1:7891。停止代理后可修改端口。需要浏览器自动使用代理时，可在概览开启「系统代理」。开机自启仅作用于当前用户，启动后驻留托盘。
 7. 在侧栏底部可切换主题或退出。停止代理或退出时会还原系统代理和环境变量。异常退出后，再从原目录运行会先尝试使用 proxy-backup.json 恢复原设置。缺少某个核心文件时，窗口会显示文件名，可从侧栏切换其他可用内核。
 8. pxlocal.json 和 runtime 保存订阅、节点及凭据，请妥善保管。便携包首次启动时没有预设订阅或账号。在「运行日志」可复制脱敏报告。
@@ -15,7 +16,7 @@ FLYXMESH · Windows 64 位便携版
 
 从源码打包
 
-在 pxlocal-client 目录执行 bash scripts/build-windows.sh（需要 Go 1.25+、Python 3 和 curl）。完整包位于 dist/FLYXMESH-windows-amd64.zip。加 --https-only 生成 dist/FLYXMESH-windows-amd64-https-only.zip。
+在 pxlocal-client 目录执行 bash scripts/build-windows.sh（需要 Go 1.25+、Python 3 和 curl）。完整包位于 dist/FlyxMesh-windows-amd64.zip。加 --https-only 生成 dist/FlyxMesh-windows-amd64-https-only.zip。
 脚本核对官方 ZIP 和 EXE 的 SHA-256。MIHOMO_BIN、SINGBOX_BIN、XRAY_BIN 可指定本地 EXE，默认仍按官方 EXE 校验。自备版本需同时通过对应的 MIHOMO_SHA256、SINGBOX_SHA256、XRAY_SHA256 提供文件摘要。
 
 内核项目、许可证和对应版本源码

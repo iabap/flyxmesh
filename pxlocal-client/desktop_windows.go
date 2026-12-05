@@ -59,7 +59,7 @@ func runDesktop(ctx context.Context, a *app, url string, minimized bool, quit fu
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	enableWindowDPI()
-	win32.SetCurrentProcessExplicitAppUserModelID(windows.StringToUTF16Ptr("FLYXMESH.Desktop"))
+	win32.SetCurrentProcessExplicitAppUserModelID(windows.StringToUTF16Ptr("FlyxMesh.Desktop"))
 
 	d := &desktop{app: a, quit: quit, ctx: ctx, url: url}
 	className := windows.StringToUTF16Ptr(desktopClass)

@@ -17,7 +17,10 @@ func TestFLYXImportsAndRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := defaults()
-	cfg.Rules = RuleText{Proxy: "*.custom.example.com", Direct: "example.test"}
+	cfg.CustomRules = []CustomRule{
+		{ID: "r1", Type: "domain_suffix", Value: "custom.example.com", Action: "proxy", Enabled: true},
+		{ID: "r2", Type: "domain", Value: "example.test", Action: "direct", Enabled: true},
+	}
 	cfg.Profiles = append(cfg.Profiles, Profile{ID: "manual", Source: "manual", Host: "manual.example.com", Port: 443})
 	a := &app{cfg: cfg, path: filepath.Join(t.TempDir(), "pxlocal.json")}
 	feed := Feed{ID: feedID("url:", "https://panel.example.com/api/v1/open_api/sub/example?format=pxlocal")}
@@ -38,8 +41,8 @@ func TestFLYXImportsAndRefresh(t *testing.T) {
 	}
 	cfg = a.cfg
 	if len(cfg.Profiles) != 2 || cfg.Profiles[0].ID != "manual" || cfg.Profiles[1].ID != cfg.Active ||
-		cfg.Profiles[1].Password != "new" || cfg.Profiles[1].IP != "192.0.2.13" || cfg.Rules.Proxy != "*.custom.example.com" ||
-		cfg.Rules.Direct != "example.test" || len(cfg.Feeds) != 1 {
+		cfg.Profiles[1].Password != "new" || cfg.Profiles[1].IP != "192.0.2.13" || len(cfg.CustomRules) != 2 ||
+		cfg.CustomRules[0].Value != "custom.example.com" || cfg.CustomRules[1].Value != "example.test" || len(cfg.Feeds) != 1 {
 		t.Fatalf("unexpected refresh: %+v", cfg)
 	}
 	for range 2 {
@@ -117,6 +120,9 @@ func TestControlProtectionAndDiagnostics(t *testing.T) {
 			continue
 		}
 		body := w.Body.String()
+		if appName != "FlyxMesh" || !strings.HasPrefix(body, `"FlyxMesh\n`) {
+			t.Fatalf("unexpected app name or diagnostic header: %s", body)
+		}
 		for _, secret := range []string{"private-target.test", "other-target.test", "example-user", "secret-password", "private-token", "private-upstream.test"} {
 			if strings.Contains(body, secret) {
 				t.Errorf("diagnostics leaked %s", secret)

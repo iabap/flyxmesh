@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>FLYXMESH</title>
+  <title>FlyxMesh</title>
   <link rel="icon" href="/brand.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <aside class="sidebar" aria-label="FLYXMESH">
+  <aside class="sidebar" aria-label="FlyxMesh">
     <div class="sidebar-identity">
-      <a class="brand" href="/" data-tab="overview" aria-label="FLYXMESH 概览">
-        <img class="brand-icon" src="/brand.svg" alt="">FLYXMESH
+      <a class="brand" href="/" data-tab="overview" aria-label="FlyxMesh 概览">
+        <img class="brand-icon" src="/brand.svg" alt="">FlyxMesh
       </a>
       <span class="status" id="status" role="status"><i aria-hidden="true"></i><span>正在连接</span></span>
     </div>
@@ -24,6 +24,9 @@
       <button type="button" id="tab-profiles" role="tab" aria-selected="false" aria-controls="profiles" data-tab="profiles" tabindex="-1">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1"/><path d="M12 8v4m-7 4v-4h14v4"/><rect x="2" y="16" width="6" height="5" rx="1"/><rect x="16" y="16" width="6" height="5" rx="1"/></svg>代理节点
         <span class="nav-count" id="nav-nodes" aria-hidden="true">0</span>
+      </button>
+      <button type="button" id="tab-site-probes" role="tab" aria-selected="false" aria-controls="site-probes" data-tab="site-probes" tabindex="-1">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h5l2-4 3 8 3-4h5"/></svg>连通检测
       </button>
       <button type="button" id="tab-subscriptions" role="tab" aria-selected="false" aria-controls="subscriptions" data-tab="subscriptions" tabindex="-1">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h4"/></svg>订阅与导入
@@ -156,6 +159,46 @@
       </div>
       <div id="profile-list" class="node-grid"></div>
     </section>
+    <section id="site-probes" role="tabpanel" aria-labelledby="tab-site-probes" tabindex="0" hidden>
+      <header class="section-head">
+        <div><h1>连通检测</h1><p>通过当前运行中的代理检测关键网站连通性，并查看每个网站的实际出口节点与分流路径。</p></div>
+        <button type="button" id="probe-all" class="primary" disabled>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h5l2-5 4 10 2-5h5"/></svg><span>一键检测全部</span>
+        </button>
+      </header>
+      <div class="surface probe-controls">
+        <div class="probe-environment">
+          <div id="probe-context" class="label-line" aria-label="当前检测环境"></div>
+          <p id="probe-hint" class="small" role="status">请先启动代理后再进行连通检测。</p>
+        </div>
+        <form id="probe-custom">
+          <input id="probe-url" name="custom_url" placeholder="输入域名或网址，如 x.com、cursor.com" aria-label="自定义检测网址" maxlength="2048" autocomplete="off" spellcheck="false" required>
+          <button type="submit" id="probe-submit" disabled>检测站点</button>
+        </form>
+        <p id="probe-error" class="small" role="alert" hidden></p>
+      </div>
+      <div id="probe-grid" aria-label="站点检测结果"></div>
+      <section id="live-connections" class="surface" aria-labelledby="live-title">
+        <header class="live-header">
+          <div><h2 id="live-title">实时连接与出口节点追踪</h2><p id="live-summary" class="small"></p></div>
+          <div class="actions">
+            <div class="search">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+              <input id="live-search" type="search" aria-label="搜索域名、规则或出口节点" placeholder="搜索域名、规则或出口节点">
+            </div>
+            <button type="button" id="live-pause" aria-pressed="false">暂停刷新</button>
+            <button type="button" id="live-refresh">刷新</button>
+          </div>
+        </header>
+        <p id="live-note" class="small" role="status" hidden></p>
+        <div id="live-table" class="rule-table" tabindex="0" aria-label="连接追踪表格" hidden>
+          <table>
+            <thead><tr><th scope="col">目标网站</th><th scope="col">命中规则</th><th scope="col">实际出口节点</th><th scope="col">策略链</th></tr></thead>
+            <tbody id="live-rows"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
     <section id="subscriptions" role="tabpanel" aria-labelledby="tab-subscriptions" tabindex="0" hidden>
       <header class="section-head">
         <div><h1>订阅与导入</h1><p>拉取在线订阅，或导入本地配置和分享链接。</p></div>
@@ -169,51 +212,64 @@
       <div id="feeds" class="feed-list"></div>
     </section>
     <section id="rules" role="tabpanel" aria-labelledby="tab-rules" tabindex="0" hidden>
-      <div id="https-rules">
-        <header class="section-head">
-          <div><h1>分流规则</h1><p>内置 HTTPS 与 Xray 共用此处规则。每行一条域名、IP 或 CIDR，也支持 SwitchyOmega 规则。</p></div>
-          <div class="actions">
-            <span id="rule-dirty" class="badge warning-chip" role="status" hidden>有未保存修改</span>
-            <button type="button" id="save-rules" class="primary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm2 0v6h10V3M7 21v-7h10v7"/></svg><span>保存并热生效</span></button>
-          </div>
-        </header>
-        <div class="surface rule-options">
-          <fieldset class="rule-fallback" id="rule-fallback">
-            <legend>未命中规则时</legend>
-            <div class="rule-segments">
-              <label><input type="radio" name="rule-fallback" value="direct" checked><span>默认直连（白名单）</span></label>
-              <label><input type="radio" name="rule-fallback" value="proxy"><span>默认代理（仅直连名单和局域网直连）</span></label>
-            </div>
-          </fieldset>
-          <div id="feed-rule-import" class="actions" hidden>
-            <select id="rule-feed" aria-label="规则来源订阅"></select>
-            <button type="button" id="import-feed-rules" aria-haspopup="dialog">从当前订阅导入规则</button>
-          </div>
+      <header class="section-head">
+        <div>
+          <h1>分流规则</h1>
+          <p id="rules-subtitle">自定义规则优先于订阅规则并跨内核生效；拉取或同步订阅后，订阅规则自动生效并在此展示。</p>
         </div>
-        <div class="toolbar">
-          <div class="search">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
-            <input type="search" id="rule-search" aria-label="搜索规则" placeholder="搜索两张名单">
-          </div>
-          <div class="actions">
-            <button type="button" id="load-rules">导入 rules.json</button><input type="file" id="rule-file" accept=".json,application/json" hidden>
-            <button type="button" id="export-rules">导出 rules.json</button>
-            <button type="button" id="recommend">恢复推荐名单</button>
-            <button type="button" id="clear-rules" class="quiet"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16m-11 0V4h6v3m-9 0 1 13h10l1-13m-8 4v5m4-5v5"/></svg><span>清空名单</span></button>
-          </div>
+        <div class="actions">
+          <button type="button" id="open-rule-import" aria-haspopup="dialog">批量添加 / 导入</button>
+          <button type="button" id="export-rules">导出规则</button>
         </div>
-        <output id="rule-matches" hidden></output>
-        <div class="rule-columns">
-          <label class="surface editor"><span class="label-line">走代理名单 <span id="proxy-count" class="badge">0</span></span><textarea id="proxy-rules" spellcheck="false" rows="16"></textarea></label>
-          <label class="surface editor"><span class="label-line">强制直连名单 <span id="direct-count" class="badge">0</span></span><textarea id="direct-rules" spellcheck="false" rows="16" aria-describedby="direct-priority"></textarea><span id="direct-priority" class="small">优先于走代理名单</span></label>
+      </header>
+      <div class="surface custom-rules-card">
+        <div class="card-head">
+          <div>
+            <h2 class="label-line">自定义规则 <span id="custom-rule-count" class="badge">0</span></h2>
+            <p class="small">自上而下匹配，优先级高于订阅规则，订阅同步时保留。</p>
+          </div>
+          <button type="button" id="clear-custom-rules" class="quiet destructive" hidden>清空自定义</button>
         </div>
+        <form id="custom-rule-form" class="rule-quick-add">
+          <select name="type" id="custom-rule-type" aria-label="匹配类型">
+            <option value="domain_suffix" selected>域名后缀</option>
+            <option value="domain">完整域名</option>
+            <option value="domain_keyword">域名关键词</option>
+            <option value="ip_cidr">IP / CIDR</option>
+          </select>
+          <input name="value" id="custom-rule-value" required placeholder="输入域名或粘贴网址，如 openai.com" autocomplete="off" spellcheck="false" aria-label="匹配内容">
+          <select name="action" id="custom-rule-action" aria-label="规则动作">
+            <option value="proxy" selected>走代理</option>
+            <option value="direct">直连</option>
+            <option value="reject">拒绝</option>
+          </select>
+          <button type="submit" class="primary">添加规则</button>
+        </form>
+        <div id="custom-rule-list" class="custom-rule-list" aria-label="自定义规则列表"></div>
       </div>
-      <div id="mihomo-rules" hidden>
-        <header class="section-head"><div><h1>分流规则</h1><p id="mihomo-rule-source"></p></div></header>
+      <div id="rule-fallback-bar" class="surface rule-options" hidden>
+        <fieldset class="rule-fallback" id="rule-fallback">
+          <legend>未命中规则时（内置 HTTPS / Xray）</legend>
+          <div class="rule-segments">
+            <label><input type="radio" name="rule-fallback" value="" checked><span id="fallback-auto-label">跟随订阅</span></label>
+            <label><input type="radio" name="rule-fallback" value="direct"><span>默认直连</span></label>
+            <label><input type="radio" name="rule-fallback" value="proxy"><span>默认代理</span></label>
+          </div>
+        </fieldset>
+      </div>
+      <div class="surface feed-rules-card">
+        <div class="card-head">
+          <div class="label-line">
+            <h2>订阅分流规则</h2>
+            <span id="feed-rule-source" class="badge"></span>
+            <span id="feed-rule-unsupported" class="badge warning-chip" hidden></span>
+          </div>
+          <output id="feed-rule-count" class="badge"></output>
+        </div>
         <div class="toolbar">
           <div class="search">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
-            <input type="search" id="mihomo-rule-search" aria-label="搜索生效规则" placeholder="规则类型、匹配项或策略组">
+            <input type="search" id="feed-rule-search" aria-label="搜索订阅规则" placeholder="搜索规则类型、匹配项或目标">
           </div>
           <div id="rule-filter" class="filter-chips" role="group" aria-label="规则目标">
             <button type="button" data-filter="all" aria-pressed="true">全部</button>
@@ -221,12 +277,11 @@
             <button type="button" data-filter="direct" aria-pressed="false">直连</button>
             <button type="button" data-filter="reject" aria-pressed="false">拒绝</button>
           </div>
-          <output id="mihomo-rule-count" class="badge"></output>
         </div>
-        <div class="surface rule-table" tabindex="0" role="region" aria-label="规则列表">
-          <table aria-label="生效分流规则">
-            <thead><tr><th scope="col">类型</th><th scope="col">匹配规则</th><th scope="col">目标策略组</th></tr></thead>
-            <tbody id="mihomo-rule-list"></tbody>
+        <div class="rule-table" tabindex="0" role="region" aria-label="订阅规则列表">
+          <table aria-label="订阅分流规则">
+            <thead><tr><th scope="col">类型</th><th scope="col">匹配规则</th><th scope="col">目标策略</th></tr></thead>
+            <tbody id="feed-rule-list"></tbody>
           </table>
         </div>
       </div>
@@ -268,7 +323,7 @@
       </div>
       <div id="feed-json" role="tabpanel" aria-labelledby="import-tab-flyx">
         <form class="import">
-          <label>离线订阅 JSON<textarea name="text" rows="5" spellcheck="false" placeholder="粘贴 FLYXMESH 导出 JSON"></textarea></label>
+          <label>离线订阅 JSON<textarea name="text" rows="5" spellcheck="false" placeholder="粘贴 FlyxMesh 导出 JSON"></textarea></label>
           <label class="dropzone">
             <input type="file" name="files" accept=".json,application/json">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg>
@@ -320,7 +375,7 @@
               <output class="file-list" aria-live="polite" hidden></output>
             </label>
           </div>
-          <p class="small">支持 VLESS、VMess、Trojan、SS、HTTP(S)、SOCKS5。</p>
+          <p class="small">支持 VLESS、VMess、Trojan、SS、SOCKS5。</p>
           <button type="submit" class="primary">导入 Xray</button>
         </form>
       </div>
@@ -345,6 +400,37 @@
         <p class="warning" id="tls-warning" hidden>跳过验证后，网络中的第三方可能冒充上游并获取代理凭据。建议使用受信任的证书。</p>
         <p class="small" id="sync-warning" hidden>订阅同步会更新节点信息，固定 IP 会保留。可复制为手动节点以保留其他修改。</p>
         <div class="actions"><button class="primary" type="submit">保存节点</button><div id="profile-edit-actions" class="actions"></div></div>
+      </form>
+      <div class="dialog-notice" role="status" hidden></div>
+    </div>
+  </dialog>
+  <dialog id="rule-import-dialog" aria-labelledby="rule-import-title">
+    <div class="dialog-body">
+      <header class="section-head dialog-head">
+        <h2 id="rule-import-title">批量添加或导入自定义规则</h2>
+        <button type="button" id="close-rule-import" class="quiet close-dialog" aria-label="关闭">×</button>
+      </header>
+      <form id="rule-import-form" class="import">
+        <label>规则内容
+          <textarea name="text" rows="7" spellcheck="false" placeholder="支持每行一条，例如：&#10;DOMAIN-SUFFIX,openai.com,PROXY&#10;DOMAIN,company.internal,DIRECT&#10;*.github.com&#10;203.0.113.0/24&#10;也支持直接粘贴 rules.json"></textarea>
+        </label>
+        <div class="fields">
+          <label>未指定动作时默认
+            <select name="action">
+              <option value="proxy" selected>走代理</option>
+              <option value="direct">直连</option>
+              <option value="reject">拒绝</option>
+            </select>
+          </label>
+          <label class="dropzone">
+            <input type="file" name="files" accept=".json,.txt,application/json,text/plain">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg>
+            <span>拖入文件，或点击选择<small>JSON / 文本规则文件</small></span>
+            <output class="file-list" aria-live="polite" hidden></output>
+          </label>
+        </div>
+        <p class="small">重复规则会自动跳过，不会覆盖现有自定义规则。</p>
+        <button type="submit" class="primary">导入并生效</button>
       </form>
       <div class="dialog-notice" role="status" hidden></div>
     </div>

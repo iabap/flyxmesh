@@ -28,9 +28,9 @@ download=""
 trap 'rm -rf "$stage"; if [[ -n "$download" ]]; then rm -f "$download"; fi' EXIT
 
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
-  -ldflags '-s -w -H=windowsgui' -o "$stage/FLYXMESH.exe" .
+  -ldflags '-s -w -H=windowsgui' -o "$stage/FlyxMesh.exe" .
 
-name="FLYXMESH-windows-amd64.zip"
+name="FlyxMesh-windows-amd64.zip"
 
 check_sha256() {
   python3 - "$1" "$2" <<'PYHASH'
@@ -85,7 +85,7 @@ PYUNZIP
 }
 
 if (( https_only )); then
-  name="FLYXMESH-windows-amd64-https-only.zip"
+  name="FlyxMesh-windows-amd64-https-only.zip"
 else
   mkdir -p "$stage/cores"
   install_core mihomo MetaCubeX/mihomo v1.19.34 \
@@ -104,14 +104,14 @@ else
     1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185 "${XRAY_BIN:-}" "${XRAY_SHA256:-}"
 fi
 
-python3 - "$stage" "$name" "$https_only" <<'PYZIP'
+python3 - "$stage" "$name" "$https_only" "$output_dir" <<'PYZIP'
 from pathlib import Path
 import sys
 from zipfile import ZIP_DEFLATED, ZipFile
 
 stage = Path(sys.argv[1])
 package = stage / sys.argv[2]
-files = {"FLYXMESH.exe": stage / "FLYXMESH.exe", "使用说明.txt": Path("使用说明.txt")}
+files = {"FlyxMesh.exe": stage / "FlyxMesh.exe", "使用说明.txt": Path("使用说明.txt")}
 if sys.argv[3] == "0":
     for core in ("mihomo", "sing-box", "xray"):
         name = f"cores/{core}.exe"
@@ -122,6 +122,26 @@ with ZipFile(package, "w", ZIP_DEFLATED, compresslevel=6) as archive:
 with ZipFile(package) as archive:
     if archive.namelist() != list(files) or archive.testzip() is not None:
         sys.exit("Unexpected ZIP entries or corrupt files")
+
+destination = Path(sys.argv[4]) / package.name
+existing_names = {path.name for path in destination.parent.iterdir()}
+previous = stage / "previous.zip"
+# On a case-insensitive filesystem, rename the uppercase entry out of the
+# way first so the published entry receives the desired capitalization.
+if package.name not in existing_names and destination.is_file():
+    destination.rename(previous)
+try:
+    package.replace(destination)
+except OSError:
+    if previous.exists():
+        previous.rename(destination)
+    raise
+legacy_names = {
+    "FLYXMESH-windows-amd64.zip", "FLYXMESH-windows-amd64-https-only.zip",
+    "PxLocal-windows-amd64.zip", "PxLocal-windows-amd64-https-only.zip",
+}
+for path in sorted(destination.parent.iterdir()):
+    if path.name in legacy_names:
+        print(f"旧版压缩包仍在目录中，请使用新包：{path.name}", file=sys.stderr)
+print(destination)
 PYZIP
-mv -f "$stage/$name" "$output_dir/$name"
-printf '%s\n' "$output_dir/$name"

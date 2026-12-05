@@ -17,11 +17,14 @@ import (
 var webFiles embed.FS
 
 type status struct {
-	State    string                 `json:"state"`
-	Running  bool                   `json:"running"`
-	Fault    string                 `json:"fault,omitempty"`
-	Revision uint64                 `json:"revision"`
-	Probes   map[string]probeResult `json:"probes"`
+	State        string                 `json:"state"`
+	Running      bool                   `json:"running"`
+	Fault        string                 `json:"fault,omitempty"`
+	Revision     uint64                 `json:"revision"`
+	SiteChanging bool                   `json:"site_changing,omitempty"`
+	SiteRevision uint64                 `json:"site_revision"`
+	Probes       map[string]probeResult `json:"probes"`
+	Traffic      *trafficRate           `json:"traffic,omitempty"`
 }
 
 func (a *app) statusLockedSnapshot() status {
@@ -29,7 +32,17 @@ func (a *app) statusLockedSnapshot() status {
 	for id, p := range a.probes {
 		probes[id] = p
 	}
-	return status{a.statusLocked(), a.run != nil, a.fault, a.revision, probes}
+	value := status{
+		State: a.statusLocked(), Running: a.run != nil, Fault: a.fault, Revision: a.revision,
+		SiteChanging: a.siteChanging, SiteRevision: a.siteRevision, Probes: probes,
+	}
+	switch run := a.run.(type) {
+	case *xrayRuntime:
+		value.Traffic = run.traffic.Load()
+	case *proxyRuntime:
+		value.Traffic = run.traffic.rate.Load()
+	}
+	return value
 }
 
 func (a *app) controlHandler(host, token string, quit func()) http.Handler {
@@ -37,22 +50,27 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(files))
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, _ *http.Request) {
-		a.mu.Lock()
 		value := struct {
 			Config     Config     `json:"config"`
 			Status     status     `json:"status"`
 			Windows    bool       `json:"windows"`
 			XrayNodes  []xrayNode `json:"xray_nodes"`
 			XrayActive string     `json:"xray_active"`
-			RuleFeeds  []string   `json:"rule_feeds"`
-		}{Config: a.cfg, Status: a.statusLockedSnapshot(), Windows: windowsIntegration}
-		value.XrayNodes = a.xrayNodes(value.Config)
-		if value.Config.Engine == "https" || value.Config.Engine == "xray" {
-			value.RuleFeeds = a.clashRuleFeeds(value.Config)
-		}
+		}{Windows: windowsIntegration}
+		a.mu.Lock()
+		value.Config, value.Status = a.cfg, a.statusLockedSnapshot()
 		a.mu.Unlock()
+		value.XrayNodes = a.xrayNodes(value.Config)
 		value.XrayActive = selectedXrayNode(value.Config.XrayActive, value.XrayNodes).ID
 		sendJSON(w, value)
+	})
+	mux.HandleFunc("GET /api/rules/feed", func(w http.ResponseWriter, r *http.Request) {
+		result, err := a.feedRulesView(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, result)
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, _ *http.Request) {
 		a.mu.Lock()
@@ -62,6 +80,27 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 	})
 	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, _ *http.Request) {
 		sendJSON(w, a.logs.list())
+	})
+	mux.HandleFunc("POST /api/site-probe", func(w http.ResponseWriter, r *http.Request) {
+		var input siteProbeInput
+		if err := readJSONLimit(r.Body, &input, 16<<10); err != nil {
+			http.Error(w, "请求 JSON 无效或文件过大", http.StatusBadRequest)
+			return
+		}
+		result, err := a.probeSites(r.Context(), input)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, result)
+	})
+	mux.HandleFunc("GET /api/connections", func(w http.ResponseWriter, r *http.Request) {
+		result, err := a.siteConnections(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, result)
 	})
 	mux.HandleFunc("GET /api/diagnostics", func(w http.ResponseWriter, _ *http.Request) {
 		a.mu.Lock()
@@ -112,8 +151,8 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 			}
 			sendJSON(w, result)
 			return
-		case "import-feed-rules":
-			result, err := a.importFeedRules(input.ID)
+		case "custom-rules-import":
+			result, err := a.importCustomRules(input.Text, input.Action)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
@@ -155,23 +194,26 @@ func sendJSON(w http.ResponseWriter, value any) {
 }
 
 type actionInput struct {
-	ID        string   `json:"id"`
-	Engine    string   `json:"engine"`
-	Kind      string   `json:"kind"`
-	Name      string   `json:"name"`
-	Group     string   `json:"group"`
-	GroupTest bool     `json:"group_test"`
-	Enabled   bool     `json:"enabled"`
-	Mode      string   `json:"mode"`
-	Theme     string   `json:"theme"`
-	Running   bool     `json:"running"`
-	HTTPPort  int      `json:"http_port"`
-	SOCKSPort int      `json:"socks_port"`
-	Settings  Settings `json:"settings"`
-	Rules     RuleText `json:"rules"`
-	Profile   Profile  `json:"profile"`
-	Link      string   `json:"link"`
-	Texts     []string `json:"texts"`
+	ID           string       `json:"id"`
+	Engine       string       `json:"engine"`
+	Kind         string       `json:"kind"`
+	Name         string       `json:"name"`
+	Group        string       `json:"group"`
+	GroupTest    bool         `json:"group_test"`
+	Enabled      bool         `json:"enabled"`
+	Mode         string       `json:"mode"`
+	Theme        string       `json:"theme"`
+	Running      bool         `json:"running"`
+	HTTPPort     int          `json:"http_port"`
+	SOCKSPort    int          `json:"socks_port"`
+	Settings     Settings     `json:"settings"`
+	CustomRules  []CustomRule `json:"custom_rules"`
+	RuleFallback string       `json:"rule_fallback"`
+	Action       string       `json:"action"`
+	Text         string       `json:"text"`
+	Profile      Profile      `json:"profile"`
+	Link         string       `json:"link"`
+	Texts        []string     `json:"texts"`
 }
 
 func (a *app) action(action string, input actionInput) error {
@@ -188,15 +230,18 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 	case "subscribe", "sync", "import-flyx", "import-mihomo", "import-singbox", "import-xray":
 		return a.importFeed(ctx, action, input)
 	case "fallback":
-		if err := a.action("engine", actionInput{Engine: "https"}); err != nil {
+		a.opMu.Lock()
+		defer a.opMu.Unlock()
+		if err := a.updateConfig(func(c *Config) error { c.Engine = "https"; return nil }); err != nil {
 			return err
 		}
-		return a.setRunning(true)
+		return a.changeRunning(true)
 	case "delete-feed":
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		feed, _ := a.cfg.feed(input.ID)
-		err := a.updateLocked(func(c *Config) error {
+		a.opMu.Lock()
+		defer a.opMu.Unlock()
+		cfg, _ := a.routing()
+		feed, _ := cfg.feed(input.ID)
+		err := a.updateConfig(func(c *Config) error {
 			c.Feeds = slices.DeleteFunc(c.Feeds, func(f Feed) bool { return f.ID == input.ID })
 			c.Profiles = slices.DeleteFunc(c.Profiles, func(p Profile) bool { return p.Feed == input.ID })
 			return nil
@@ -250,10 +295,10 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 				return errors.New("系统集成仅支持 Windows")
 			}
 			c.Settings = input.Settings
-		case "rules":
-			c.Rules = input.Rules
-		case "recommend":
-			c.Rules = RuleText{Proxy: recommendedRules}
+		case "custom-rules":
+			c.CustomRules = input.CustomRules
+		case "rule-fallback":
+			c.RuleFallback = input.RuleFallback
 		case "select":
 			if _, ok := c.profile(input.ID); !ok {
 				return errors.New("未找到节点")
@@ -291,16 +336,23 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 }
 
 func (a *app) mihomoAction(ctx context.Context, action string, input actionInput) (any, error) {
+	if action == "mihomo-select" {
+		a.opMu.Lock()
+		defer a.opMu.Unlock()
+	}
 	a.mu.Lock()
 	run, ok := a.run.(*mihomoRuntime)
-	if !ok {
-		defer a.mu.Unlock()
-		if action == "mihomo/proxies" && (a.cfg.Engine == "mihomo" || a.cfg.Engine == "singbox") {
-			return a.offlineClashProxies(a.cfg)
-		}
-		return nil, errors.New("请先启动 " + engineName(a.cfg.Engine) + " 内核")
-	}
+	cfg, switching := a.cfg, a.switching
 	a.mu.Unlock()
+	if switching {
+		return nil, errors.New("代理内核切换中")
+	}
+	if !ok {
+		if action == "mihomo/proxies" && (cfg.Engine == "mihomo" || cfg.Engine == "singbox") {
+			return a.offlineClashProxies(cfg)
+		}
+		return nil, errors.New("请先启动 " + engineName(cfg.Engine) + " 内核")
+	}
 	if run.ctx != nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
@@ -316,6 +368,8 @@ func (a *app) mihomoAction(ctx context.Context, action string, input actionInput
 	case "mihomo/rules":
 		return run.controller.rules(ctx)
 	case "mihomo-select":
+		a.beginSiteRouteChange()
+		defer a.endSiteRouteChange()
 		return true, run.controller.selectProxy(ctx, input.Group, input.Name)
 	case "mihomo-delay":
 		return run.controller.delay(ctx, input.Name, input.GroupTest)
