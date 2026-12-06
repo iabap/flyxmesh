@@ -1,0 +1,138 @@
+package io.flyxmesh.android.core
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
+import java.net.InetAddress
+import java.net.URI
+
+@Serializable
+enum class RuleType(val label: String) {
+    @SerialName("domain_suffix") DOMAIN_SUFFIX("DOMAIN-SUFFIX"),
+    @SerialName("domain") DOMAIN("DOMAIN"),
+    @SerialName("domain_keyword") DOMAIN_KEYWORD("DOMAIN-KEYWORD"),
+    @SerialName("ip_cidr") IP_CIDR("IP-CIDR"),
+    @SerialName("process_name") PROCESS_NAME("PROCESS-NAME");
+
+    companion object {
+        fun parse(value: String): RuleType? = when (value.trim().lowercase().replace('-', '_')) {
+            "domain_suffix", "suffix" -> DOMAIN_SUFFIX
+            "domain", "full" -> DOMAIN
+            "domain_keyword", "keyword" -> DOMAIN_KEYWORD
+            "ip_cidr", "ip_cidr6", "cidr", "ip" -> IP_CIDR
+            "process_name", "process" -> PROCESS_NAME
+            else -> null
+        }
+    }
+}
+
+@Serializable
+enum class RuleAction(val title: String) {
+    @SerialName("proxy") PROXY("代理"), @SerialName("direct") DIRECT("直连"), @SerialName("reject") REJECT("拒绝");
+
+    companion object {
+        fun target(value: String): RuleAction = when (value.trim().lowercase()) {
+            "direct", "直连" -> DIRECT
+            "reject", "reject-drop", "block", "拒绝" -> REJECT
+            else -> PROXY
+        }
+    }
+}
+
+@Serializable
+data class CustomRule(val id: String = "", val type: RuleType, val value: String, val action: RuleAction, val enabled: Boolean = false) {
+    fun normalized() = copy(value = normalizeRule(type, value))
+}
+
+@Serializable
+data class FeedRule(val type: RuleType, val value: String, val action: RuleAction, val target: String? = null)
+
+internal fun normalizeRule(type: RuleType, raw: String): String {
+    val value = raw.trim()
+    return when (type) {
+        RuleType.DOMAIN, RuleType.DOMAIN_SUFFIX -> {
+            val candidate = if ("://" in value) URI(value).host.orEmpty() else value.substringBefore('/').substringBefore(':')
+            val host = canonicalHost(if (type == RuleType.DOMAIN_SUFFIX) candidate.removePrefix("*.").removePrefix(".") else candidate)
+            require(validHost(host) && literalAddress(host) == null) { "无效的域名规则" }
+            host
+        }
+        RuleType.DOMAIN_KEYWORD -> value.lowercase().also {
+            require(it.length in 1..128 && it.none { c -> c.isWhitespace() || c.isISOControl() || c in ",/" }) { "无效的关键词" }
+        }
+        RuleType.IP_CIDR -> requireNotNull(IPPrefix.parse(value)) { "无效的 IP 网段" }.toString()
+        RuleType.PROCESS_NAME -> value.also {
+            require(it.length in 1..128 && it !in setOf(".", "..") && it.none { c -> c.isISOControl() || c in "/\\,:" }) { "无效的进程名称" }
+        }
+    }
+}
+
+class IPPrefix private constructor(private val network: ByteArray, val length: Int) {
+    fun contains(address: InetAddress): Boolean {
+        val bytes = address.address
+        return bytes.size == network.size && masked(bytes, length).contentEquals(network)
+    }
+
+    override fun toString() = "${InetAddress.getByAddress(network).hostAddress}/$length"
+
+    companion object {
+        fun parse(value: String): IPPrefix? {
+            val parts = value.split('/')
+            if (parts.size > 2) return null
+            val bytes = literalAddress(parts[0].removeSurrounding("[", "]"))?.address ?: return null
+            val bits = if (parts.size == 1) bytes.size * 8 else parts[1].toIntOrNull() ?: return null
+            if (bits !in 0..bytes.size * 8) return null
+            return IPPrefix(masked(bytes, bits), bits)
+        }
+
+        private fun masked(bytes: ByteArray, bits: Int) = ByteArray(bytes.size) { index ->
+            val significant = (bits - index * 8).coerceIn(0, 8)
+            (bytes[index].toInt() and (255 shl (8 - significant))).toByte()
+        }
+    }
+}
+
+class RuleEngine(private val config: AppConfig) {
+    private data class Match(val type: RuleType, val value: String, val action: RuleAction, val prefix: IPPrefix? = IPPrefix.parse(value))
+    private val rules = config.customRules.filter { it.enabled }.mapNotNull { rule ->
+        runCatching { Match(rule.type, normalizeRule(rule.type, rule.value), rule.action) }.getOrNull()
+    } + config.activeFeed?.rules.orEmpty().map { Match(it.type, it.value, it.action) }
+    private val bypass = bypassEntries(config.settings.proxyBypass).map { item ->
+        item to Regex(Regex.escape(item).replace("*", "\\E.*\\Q").replace("?", "\\E.\\Q"), RegexOption.IGNORE_CASE)
+    }
+
+    fun evaluate(host: String, resolvedAddresses: List<InetAddress> = emptyList()): RuleAction {
+        val name = canonicalHost(host)
+        if (config.mode == RoutingMode.DIRECT || isLocal(name) || resolvedAddresses.any(::isPrivate) ||
+            bypass.any { (entry, pattern) -> if (entry == "<local>") '.' !in name else pattern.matches(name) }) return RuleAction.DIRECT
+        if (config.mode == RoutingMode.GLOBAL) return RuleAction.PROXY
+        val address = literalAddress(name)
+        val addresses = listOfNotNull(address) + resolvedAddresses
+        return rules.firstOrNull {
+            when (it.type) {
+                RuleType.DOMAIN -> name == it.value
+                RuleType.DOMAIN_SUFFIX -> name == it.value || name.endsWith(".${it.value}")
+                RuleType.DOMAIN_KEYWORD -> name.contains(it.value)
+                RuleType.IP_CIDR -> addresses.any { address -> it.prefix?.contains(address) == true }
+                RuleType.PROCESS_NAME -> false
+            }
+        }?.action ?: when (config.ruleFallback) {
+            RuleFallback.PROXY -> RuleAction.PROXY
+            RuleFallback.DIRECT -> RuleAction.DIRECT
+            RuleFallback.FEED -> config.activeFeed?.defaultAction ?: RuleAction.DIRECT
+        }
+    }
+
+    companion object {
+        val lanRanges = listOf("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+            "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8")
+        private val lanPrefixes = lanRanges.mapNotNull(IPPrefix::parse)
+        fun isPrivate(address: InetAddress) = lanPrefixes.any { it.contains(address) }
+
+        fun isLocal(host: String): Boolean {
+            val name = canonicalHost(host)
+            literalAddress(name)?.let { address -> return isPrivate(address) }
+            return '.' !in name || name.endsWith(".local") || name.endsWith(".lan") || name.endsWith(".localhost") ||
+                name.endsWith(".home.arpa")
+        }
+        fun bypassEntries(value: String) = value.split(',', ';', '\n').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+    }
+}

@@ -1,0 +1,10 @@
+app/libs/*.aar
+dist/
+local.properties
+.gradle/
+.kotlin/
+**/build/
+.keystore/
+*.jks
+!.gitignore
+!gradle/wrapper/gradle-wrapper.jar

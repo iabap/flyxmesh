@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">FlyxMesh</string>
+    <string name="widget_description">FlyxMesh 连接状态与路由控制</string>
+</resources>

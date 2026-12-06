@@ -1,0 +1,388 @@
+package io.flyxmesh.android
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.ProxyInfo
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.system.OsConstants
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import io.flyxmesh.android.core.*
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+class FlyxVpnService : VpnService() {
+    private val transition = Any()
+    private var alive = true
+    private var requested = false
+    private var generation = 0L
+    private var appliedGeneration = 0L
+    private var runtime: EngineSession? = null
+    private var applied: AppConfig? = null
+    private var totals = TrafficTotals()
+    private var measuredAt = 0L
+    private var failedTelemetry = 0
+    private var fallbackPending = false
+    private val autoFailover = Executors.newSingleThreadExecutor()
+    private val failoverPool = Executors.newFixedThreadPool(4)
+    private val notifications get() = getSystemService(NotificationManager::class.java)
+
+    override fun onCreate() {
+        super.onCreate()
+        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "FlyxMesh VPN", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> {
+                synchronized(transition) {
+                    if (requested) return START_NOT_STICKY
+                    requested = true
+                    val ticket = ++generation
+                    val config = FlyxState.config.value
+                    val starting = snapshot(config, TunnelState.STARTING)
+                    FlyxState.publish(starting)
+                    try {
+                        ServiceCompat.startForeground(this, NOTIFICATION, notification(starting),
+                            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+                    } catch (error: Exception) {
+                        fail(ticket, config, error)
+                        return START_NOT_STICKY
+                    }
+                    executor.execute { startRuntime(ticket, config) }
+                }
+            }
+            ACTION_STOP -> stopImmediately()
+            ACTION_RELOAD -> submitCurrent { ticket ->
+                val config = FlyxState.config.value
+                if (runtimeKey(applied) != runtimeKey(config)) replaceRuntime(ticket, config)
+                else applied = config
+            }
+            ACTION_GROUP -> {
+                val group = intent.getStringExtra(EXTRA_GROUP)
+                val member = intent.getStringExtra(EXTRA_MEMBER)
+                if (group != null) submitCurrent { ticket ->
+                    val config = FlyxState.config.value
+                    val session = runtime ?: return@submitCurrent
+                    if (config.groupSelections[group] != member) return@submitCurrent
+                    if (group !in config.activeGroups.map { it.name }) return@submitCurrent
+                    val previous = applied ?: return@submitCurrent
+                    val known = if (member == null) previous.groupSelections - group else previous.groupSelections + (group to member)
+                    val switched = runtimeKey(previous.copy(groupSelections = known)) == runtimeKey(config) &&
+                        runCatching { session.switch(group, member) }.getOrDefault(false)
+                    if (switched) {
+                        applied = config
+                        FlyxState.log("info", "$group → ${member ?: "自动"}")
+                        tick(ticket)
+                    } else replaceRuntime(ticket, config)
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun submitCurrent(block: (Long) -> Unit) {
+        executor.execute {
+            val ticket = synchronized(transition) { if (requested && alive) generation else null }
+            if (ticket != null && current(ticket)) block(ticket)
+        }
+    }
+
+    private fun current(ticket: Long) = synchronized(transition) { alive && requested && generation == ticket }
+
+    private fun replaceRuntime(ticket: Long, config: AppConfig) {
+        if (!current(ticket)) return
+        val next = synchronized(transition) {
+            if (!current(ticket)) return
+            ++generation
+        }
+        publishIfCurrent(next, snapshot(config, TunnelState.STARTING))
+        closeRuntime()
+        startRuntime(next, config)
+    }
+
+    private fun startRuntime(ticket: Long, config: AppConfig) {
+        if (!current(ticket)) return
+        closeRuntime()
+        if (!current(ticket)) return
+        try {
+            require(prepare(this) == null) { "请先授权 FlyxMesh 建立 VPN" }
+            require(config.mode == RoutingMode.DIRECT || config.activeProfiles.isNotEmpty() ||
+                config.activeGroups.any { it.type == GroupKind.DIRECT || "DIRECT" in it.members }) { "请先添加此内核支持的节点" }
+            val session = FlavorCoreBridge.start(this, config)
+            if (!current(ticket)) {
+                session.close()
+                return
+            }
+            runtime = session
+            applied = config
+            liveSession = session
+            appliedGeneration = ticket
+            totals = TrafficTotals()
+            measuredAt = android.os.SystemClock.elapsedRealtime()
+            failedTelemetry = 0
+            val running = snapshot(config, TunnelState.RUNNING).copy(
+                localProxyPort = session.port, startedAt = System.currentTimeMillis(), transport = session.transport)
+            publishIfCurrent(ticket, running)
+            FlyxState.log("info", "${config.engine.title} · ${session.transport} · 已连接")
+            scheduleTick(ticket)
+        } catch (error: Exception) {
+            fail(ticket, config, error)
+            closeRuntime()
+        } catch (error: LinkageError) {
+            fail(ticket, config, IllegalStateException("当前设备无法加载 FlyxCore", error))
+            closeRuntime()
+        }
+    }
+
+    private fun fail(ticket: Long, config: AppConfig, error: Exception) {
+        synchronized(transition) {
+            if (!current(ticket)) return
+            requested = false
+            ++generation
+            val message = redactError(error.localizedMessage ?: "启动失败")
+            FlyxState.publish(snapshot(config, TunnelState.STOPPED).copy(lastError = message))
+            FlyxState.setConnections(emptyList())
+            FlyxState.log("error", message)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun scheduleTick(ticket: Long) {
+        executor.schedule({
+            if (current(ticket)) {
+                tick(ticket)
+                scheduleTick(ticket)
+            }
+        }, 1, TimeUnit.SECONDS)
+    }
+
+    private fun tick(ticket: Long) {
+        val session = runtime ?: return
+        if (!current(ticket) || appliedGeneration != ticket) return
+        val config = applied ?: return
+        val previous = FlyxState.status.value
+        val telemetry = runCatching { session.telemetry() }.getOrNull()
+        if (telemetry == null) {
+            if (++failedTelemetry >= 5) {
+                fail(ticket, config, IllegalStateException("${config.engine.title} 运行状态不可用"))
+                closeRuntime()
+                return
+            }
+        } else failedTelemetry = 0
+        val timestamp = android.os.SystemClock.elapsedRealtime()
+        val currentTotals = telemetry?.totals ?: totals
+        val elapsed = (timestamp - measuredAt).coerceAtLeast(1)
+        val sample = TrafficSample((currentTotals.uploadedBytes - totals.uploadedBytes).coerceAtLeast(0) * 1000 / elapsed,
+            (currentTotals.downloadedBytes - totals.downloadedBytes).coerceAtLeast(0) * 1000 / elapsed)
+        totals = currentTotals
+        measuredAt = timestamp
+        val members = telemetry?.members ?: previous.policyMembers
+        publishIfCurrent(ticket, previous.copy(
+            state = TunnelState.RUNNING, updatedAt = System.currentTimeMillis(), mode = config.mode, engine = config.engine,
+            activeNodeName = config.displayedNode(members), activeNodeID = config.activeProfile?.id,
+            policyMembers = members, totals = currentTotals, samples = (previous.samples + sample).takeLast(60)
+        ), telemetry?.connections)
+        val latest = FlyxState.config.value
+        if (latest.autoFailover && timestamp - lastFailoverCheck >= 60_000 && runtimeKey(latest) == runtimeKey(config)) {
+            lastFailoverCheck = timestamp
+            checkFailover(ticket, latest, session.port)
+        }
+    }
+
+    private var lastFailoverCheck = android.os.SystemClock.elapsedRealtime()
+
+    private fun checkFailover(ticket: Long, config: AppConfig, localPort: Int) {
+        if (fallbackPending || config.mode == RoutingMode.DIRECT || config.activeGroups.isNotEmpty()) return
+        val active = config.activeProfile ?: return
+        val candidates = config.activeProfiles.filterNot { it.id == active.id }.take(8)
+        if (candidates.isEmpty()) return
+        fallbackPending = true
+        autoFailover.execute {
+            val next = runCatching {
+                if (runCatching { Diagnostics.probe(config.testURL, localPort).reachable }.getOrDefault(false)) return@runCatching null
+                if (runCatching { Diagnostics.probe(config.testURL, localPort).reachable }.getOrDefault(false)) return@runCatching null
+                val tests = candidates.map { node -> failoverPool.submit<Int?> {
+                    runCatching { FlavorCoreBridge.delay(config, node, config.testURL) }.getOrNull()?.takeIf { it > 0 }
+                } }
+                candidates.zip(tests).mapNotNull { (node, result) -> result.get()?.let { node to it } }.minByOrNull { it.second }?.first
+            }.getOrNull()
+            executor.execute {
+                fallbackPending = false
+                if (next != null && current(ticket) && FlyxState.config.value.activeProfile?.id == active.id &&
+                    FlyxState.config.value.autoFailover && runtimeKey(FlyxState.config.value) == runtimeKey(config)) {
+                    val updated = FlyxState.update { it.copy(active = next.id) }
+                    FlyxState.log("info", "自动故障转移 → ${next.name}")
+                    replaceRuntime(ticket, updated)
+                }
+            }
+        }
+    }
+
+    private fun publishIfCurrent(ticket: Long, value: TunnelSnapshot, connections: List<ConnectionRecord>? = null) {
+        synchronized(transition) {
+            if (!current(ticket)) return
+            FlyxState.publish(value)
+            if (connections != null) FlyxState.setConnections(connections)
+            runCatching { notifications.notify(NOTIFICATION, notification(value)) }
+        }
+    }
+
+    private fun closeRuntime() {
+        val previous = runtime
+        if (liveSession === previous) liveSession = null
+        runtime = null
+        applied = null
+        runCatching { previous?.close() }.onFailure { FlyxState.log("warn", "关闭代理内核时发生错误") }
+    }
+
+    private fun stopImmediately(destroying: Boolean = false) {
+        synchronized(transition) {
+            if (destroying) alive = false
+            if (requested || FlyxState.status.value.state != TunnelState.STOPPED) {
+                requested = false
+                ++generation
+                FlyxState.publish(snapshot(FlyxState.config.value, TunnelState.STOPPED))
+                FlyxState.setConnections(emptyList())
+                FlyxState.log("info", "VPN 已断开")
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            if (!destroying) stopSelf()
+            executor.execute { closeRuntime() }
+        }
+    }
+
+    override fun onRevoke() = stopImmediately()
+
+    override fun onDestroy() {
+        stopImmediately(destroying = true)
+        autoFailover.shutdownNow()
+        failoverPool.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun snapshot(config: AppConfig, state: TunnelState) = TunnelSnapshot(state, config.engine, config.mode,
+        config.displayedNode(), config.activeProfile?.id, config.activeFeedID)
+
+    private fun notification(snapshot: TunnelSnapshot): Notification {
+        val title = "FlyxMesh · ${snapshot.state.label}"
+        val text = listOfNotNull(snapshot.activeNodeName?.let(CountryFlag::labeledName),
+            "↑ ${byteCount(snapshot.speed.upload)}/s   ↓ ${byteCount(snapshot.speed.download)}/s").joinToString("  ·  ")
+        val open = PendingIntent.getActivity(this, 11, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 12, Intent(this, FlyxVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.flyx_mark)
+            .setContentTitle(title).setContentText(text).setOnlyAlertOnce(true).setOngoing(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(open).addAction(R.drawable.flyx_mark, "断开", stop).build()
+    }
+
+    internal fun builderFor(config: AppConfig): Builder {
+        val builder = Builder().setSession("FlyxMesh")
+            .setConfigureIntent(PendingIntent.getActivity(this, 13, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+        if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
+        val packages = config.perAppPackages.distinct().filterNot { it == packageName }
+        when (config.perAppMode) {
+            PerAppMode.INCLUDE -> {
+                // Android enforces mutually exclusive allowlists and denylists.
+                // Leaving this package off the allowlist keeps its sockets on the underlying network.
+                val included = packages.count { name ->
+                    try { builder.addAllowedApplication(name); true }
+                    catch (_: PackageManager.NameNotFoundException) { false }
+                }
+                require(included > 0) { "请至少选择一个已安装应用" }
+            }
+            PerAppMode.OFF, PerAppMode.EXCLUDE -> {
+                builder.addDisallowedApplication(packageName)
+                if (config.perAppMode == PerAppMode.EXCLUDE) packages.forEach { name ->
+                    try { builder.addDisallowedApplication(name) } catch (_: PackageManager.NameNotFoundException) { Unit }
+                }
+            }
+        }
+        return builder
+    }
+
+    internal fun establish(builder: Builder): ParcelFileDescriptor =
+        checkNotNull(builder.establish()) { "无法建立 VPN 接口，请重新授权" }
+
+    internal fun requireHttpProxySupport() {
+        check(Build.VERSION.SDK_INT >= 29) { "系统 HTTP 代理需要 Android 10 或更高版本" }
+    }
+
+    internal fun openHttpProxy(config: AppConfig, port: Int): ParcelFileDescriptor {
+        requireHttpProxySupport()
+        val builder = builderFor(config).addAddress("172.19.0.1", 30)
+            .allowFamily(OsConstants.AF_INET6)
+        if (Build.VERSION.SDK_INT >= 29) {
+            val exclusions = RuleEngine.bypassEntries(config.settings.proxyBypass).filter { it != "<local>" && '/' !in it }
+            builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", port, exclusions))
+        }
+        return establish(builder)
+    }
+
+    internal fun openMihomoTun(config: AppConfig): ParcelFileDescriptor = establish(builderFor(config)
+        .setMtu(1500).addAddress("172.19.0.1", 30).addAddress("fdfe:dcba:9876::1", 126)
+        .addRoute("0.0.0.0", 0).addRoute("::", 0).addDnsServer("172.19.0.2"))
+
+    companion object {
+        private const val CHANNEL = "flyxmesh-vpn"
+        private const val NOTIFICATION = 130
+        private const val ACTION_START = "io.flyxmesh.android.START"
+        private const val ACTION_STOP = "io.flyxmesh.android.STOP"
+        private const val ACTION_RELOAD = "io.flyxmesh.android.RELOAD"
+        private const val ACTION_GROUP = "io.flyxmesh.android.GROUP"
+        private const val EXTRA_GROUP = "group"
+        private const val EXTRA_MEMBER = "member"
+        private val executor = Executors.newSingleThreadScheduledExecutor()
+        @Volatile private var liveSession: EngineSession? = null
+
+        fun liveDelay(profile: ProxyProfile, url: String): Int? =
+            if (FlyxState.status.value.state == TunnelState.RUNNING) runCatching { liveSession?.delay(profile, url) }.getOrNull()
+            else null
+
+        fun connect(context: Context) {
+            try {
+                context.startForegroundService(Intent(context, FlyxVpnService::class.java).setAction(ACTION_START))
+            } catch (error: RuntimeException) {
+                val message = redactError(error.localizedMessage ?: "无法启动 VPN")
+                FlyxState.publish(TunnelSnapshot(lastError = message))
+                FlyxState.log("error", message)
+            }
+        }
+
+        fun stop(context: Context) {
+            context.startService(Intent(context, FlyxVpnService::class.java).setAction(ACTION_STOP))
+        }
+
+        fun reload(context: Context) {
+            if (FlyxState.status.value.state != TunnelState.STOPPED) {
+                context.startService(Intent(context, FlyxVpnService::class.java).setAction(ACTION_RELOAD))
+            }
+        }
+
+        fun switch(context: Context, group: String, member: String?) {
+            if (FlyxState.status.value.state != TunnelState.STOPPED) {
+                context.startService(Intent(context, FlyxVpnService::class.java).setAction(ACTION_GROUP)
+                    .putExtra(EXTRA_GROUP, group).putExtra(EXTRA_MEMBER, member))
+            }
+        }
+
+        private fun runtimeKey(config: AppConfig?): List<Any?>? = config?.let {
+            val feed = it.activeFeed?.let { value -> listOf(value.id, value.kind, value.rules, value.groups, value.clashGroups,
+                value.defaultAction, value.defaultTarget) }
+            listOf(it.engine, it.mode, it.activeProfile, it.activeProfiles, feed, it.groupSelections, it.xrayGroups,
+                it.settings.httpPort, it.settings.socksPort, it.settings.proxyBypass, it.customRules,
+                it.ruleFallback, it.perAppMode, it.perAppPackages, it.delayTestURL)
+        }
+
+        private fun redactError(message: String) = message.replace(Regex("(?i)(https?://[^\\s?]+)\\?[^\\s]+"), "$1?…").take(300)
+    }
+}
