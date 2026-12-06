@@ -16,13 +16,14 @@ struct NodesView: View {
     }
 
     private enum Sheet: Identifiable {
-        case editor(ProxyProfile?), share, qr
+        case editor(ProxyProfile?), share, qr, group(PolicyGroup, SubscriptionFeed)
 
         var id: String {
             switch self {
             case let .editor(node): "editor.\(node?.id ?? "new")"
             case .share: "share"
             case .qr: "qr"
+            case let .group(group, feed): "group.\(feed.id).\(group.name)"
             }
         }
     }
@@ -179,6 +180,9 @@ struct NodesView: View {
                     do { try store.importShare(text); return nil }
                     catch { return "二维码中没有可导入的节点分享链接。" }
                 }
+            case let .group(group, feed):
+                PolicyGroupSheet(group: group, feed: feed)
+                    .presentationDetents([.medium, .large])
             }
         }
         .confirmationDialog("删除节点", isPresented: Binding(get: { nodeToDelete != nil }, set: {
@@ -260,13 +264,8 @@ struct NodesView: View {
                     ForEach(groupedFeeds) { feed in
                         if groupedFeeds.count > 1 { Text(feed.name).font(.caption).foregroundStyle(FlyxTheme.textMuted) }
                         ForEach(store.config.groups(for: store.config.engine, feed: feed)) { group in
-                            Menu {
-                                Button("使用策略组") { store.selectGroup(group, feed: feed) }
-                                if group.type == .selector || group.type == .fallback {
-                                    ForEach(Array(group.members.enumerated()), id: \.offset) { _, member in
-                                        Button(member) { store.selectGroup(group, feed: feed, member: member) }
-                                    }
-                                }
+                            Button {
+                                sheet = .group(group, feed)
                             } label: {
                                 HStack {
                                     Text(group.name).font(.subheadline.weight(.medium))
@@ -277,11 +276,13 @@ struct NodesView: View {
                                     if store.config.selectedGroup == group.name && store.config.activeFeedID == feed.id {
                                         Image(systemName: "checkmark.circle.fill").foregroundStyle(FlyxTheme.accent)
                                     } else {
-                                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(FlyxTheme.textMuted)
                                     }
                                 }
                                 .frame(minHeight: 33)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }.padding(.top, 8)
@@ -357,5 +358,131 @@ struct NodesView: View {
             .disabled(store.bandwidthNodeID != nil)
         if node.isManualHTTPS { Button("编辑", systemImage: "pencil") { sheet = .editor(node) } }
         Button("删除", systemImage: "trash", role: .destructive) { nodeToDelete = node }
+    }
+}
+
+private struct PolicyGroupSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    let group: PolicyGroup
+    let feed: SubscriptionFeed
+
+    private var currentMember: String? {
+        if store.config.engine == .xray, let selected = store.config.xrayGroups[group.name] { return selected }
+        return store.config.groupSelections[group.name] ?? group.current
+    }
+
+    private var isSelectedGroup: Bool {
+        store.config.selectedGroup == group.name && store.config.activeFeedID == feed.id
+    }
+
+    private var canPickMember: Bool {
+        group.type == .selector || group.type == .fallback
+    }
+
+    private var filteredMembers: [String] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return group.members }
+        return group.members.filter { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    private var profilesByName: [String: ProxyProfile] {
+        var map: [String: ProxyProfile] = [:]
+        for profile in store.config.profiles(for: store.config.engine) where profile.feed == feed.id || profile.feed.isEmpty {
+            if map[profile.name] == nil { map[profile.name] = profile }
+        }
+        return map
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        store.selectGroup(group, feed: feed)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Label("使用「\(group.name)」作为当前主出口", systemImage: "point.3.connected.trianglepath.dotted")
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            if isSelectedGroup {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(FlyxTheme.accent)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                } footer: {
+                    Text(groupTypeDescription)
+                }
+
+                Section("成员（\(filteredMembers.count) / \(group.members.count)）") {
+                    if group.members.count > 8 {
+                        FlyxSearch(prompt: "搜索策略组成员", text: $search)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                    }
+                    if filteredMembers.isEmpty {
+                        Text(group.members.isEmpty ? "此策略组暂无本地成员（若使用远程 proxy-providers，连接后由内核自动加载）。" : "没有匹配的成员。")
+                            .font(.footnote)
+                            .foregroundStyle(FlyxTheme.textMuted)
+                    }
+                    ForEach(Array(filteredMembers.enumerated()), id: \.offset) { _, member in
+                        let profile = profilesByName[member]
+                        let latency = profile.flatMap { store.latencies[$0.id] }
+                        let selected = currentMember == member
+                        Button {
+                            guard canPickMember else { return }
+                            store.selectGroup(group, feed: feed, member: member)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(member)
+                                        .font(.subheadline.weight(selected ? .semibold : .regular))
+                                        .foregroundStyle(FlyxTheme.textPrimary)
+                                        .lineLimit(2)
+                                    if let profile {
+                                        Text(profile.protocolName.uppercased())
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(FlyxTheme.textMuted)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                if let latency {
+                                    LatencyBadge(result: latency)
+                                }
+                                if selected {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(FlyxTheme.accent)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canPickMember)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(FlyxTheme.canvas)
+            .navigationTitle(group.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var groupTypeDescription: String {
+        switch group.type {
+        case .selector: "手动选择 · 点击下方成员可切换此策略组的出口。"
+        case .urltest: "自动测速 · 由内核根据延迟自动选择最快成员。"
+        case .fallback: "故障转移 · 按顺序优先使用首个可用成员。"
+        case .direct: "直连策略组。"
+        }
     }
 }

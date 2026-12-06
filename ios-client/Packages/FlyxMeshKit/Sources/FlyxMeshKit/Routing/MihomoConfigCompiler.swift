@@ -56,14 +56,22 @@ public enum MihomoConfigCompiler {
 
         let active = config.activeProfile(for: .mihomo)
         let selected = active.flatMap { profileTags[$0.id] }
+        let proxyDescriptors: [(name: String, rawType: String, protocolName: String)] = proxies.compactMap { node in
+            guard let name = node["name"]?.string else { return nil }
+            let rawType = (node["type"]?.string ?? "").lowercased()
+            let proto = rawType == "shadowsocks" ? "ss" : rawType == "hy2" ? "hysteria2" : rawType
+            return (name, rawType, proto)
+        }
         for index in groups.indices where groups[index]["type"]?.string == "select" {
             guard let name = groups[index]["name"]?.string,
-                  var members = groups[index]["proxies"]?.array().compactMap(\.string),
-                  let preferred = config.groupSelections[name].map({ aliases[$0] ?? $0 }) ?? selected,
-                  let selectedIndex = members.firstIndex(of: preferred) else { continue }
-            let selectedMember = members.remove(at: selectedIndex)
-            members.insert(selectedMember, at: 0)
-            groups[index]["proxies"] = sequence(members)
+                  let preferred = config.groupSelections[name].map({ aliases[$0] ?? $0 }) ?? selected else { continue }
+            var staticMembers = groups[index]["proxies"]?.array().compactMap(\.string) ?? []
+            let groupMap = ClashYAMLParser.groupFields(groups[index])
+            let resolvedMembers = ClashYAMLParser.resolveGroupMembers(groupMap, proxies: proxyDescriptors)
+            guard resolvedMembers.contains(preferred) else { continue }
+            staticMembers.removeAll { $0 == preferred }
+            staticMembers.insert(preferred, at: 0)
+            groups[index]["proxies"] = sequence(staticMembers)
         }
         let names = groups.compactMap { $0["name"]?.string }
         let originalRules = root["rules"]?.array().compactMap(\.string) ?? []

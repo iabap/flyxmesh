@@ -105,6 +105,7 @@ final class AppStore {
         configObserver = TunnelIPC.ConfigObserver { [weak self] in
             Task { @MainActor [weak self] in self?.refreshSharedConfig() }
         }
+        if let shared { repairEmptyClashGroups(using: shared) }
     }
 
     func run() async {
@@ -128,6 +129,31 @@ final class AppStore {
             catch { break }
         }
         _ = await (updates, scheduledWork)
+    }
+
+    private func repairEmptyClashGroups(using store: SharedStore) {
+        var updated = config
+        var changed = false
+        for index in updated.feeds.indices {
+            let feed = updated.feeds[index]
+            let existing = feed.clashGroups ?? feed.groups
+            guard existing.contains(where: { $0.members.isEmpty }),
+                  let data = try? store.loadFeedBody(feedID: feed.id, format: .clash),
+                  let parsed = try? ClashYAMLParser.parse(data),
+                  !parsed.groups.isEmpty else { continue }
+            if feed.kind == "flyx" {
+                updated.feeds[index].clashGroups = parsed.groups
+                if updated.feeds[index].groups.isEmpty { updated.feeds[index].groups = parsed.groups }
+            } else {
+                updated.feeds[index].groups = parsed.groups
+                updated.feeds[index].clashGroups = parsed.groups
+            }
+            changed = true
+        }
+        if changed {
+            config = updated
+            try? store.saveConfig(updated)
+        }
     }
 
     func setForeground(_ active: Bool) {

@@ -13,16 +13,26 @@ public enum ClashYAMLParser {
         guard text.utf8.count <= 8 << 20 else { throw FlyxMeshError.invalid("Clash subscription exceeds 8 MiB") }
         let root = try configuration(text)
         let proxies = root["proxies"]?.array() ?? []
-        let groups = try (root["proxy-groups"]?.array() ?? []).map { try parseGroup(project($0) as? [String: Any] ?? [:]) }
-        let profiles = try proxies.map { proxy in
+        var proxyDescriptors: [(name: String, rawType: String, protocolName: String)] = []
+        let profiles = try proxies.map { proxy -> ProxyProfile in
             let fields = project(proxy) as? [String: Any] ?? [:]
-            if let converted = try? parseProxy(fields) { return converted }
-            guard let kind = fields["type"] as? String, let name = fields["name"] as? String,
-                  let host = fields["server"] as? String, let port = ShareURIParser.number(fields["port"]) else {
-                throw FlyxMeshError.invalid("Clash proxy requires a name, protocol, server and port")
+            let rawType = (fields["type"] as? String ?? "").lowercased()
+            let profile: ProxyProfile
+            if let converted = try? parseProxy(fields) {
+                profile = converted
+            } else {
+                guard let kind = fields["type"] as? String, let name = fields["name"] as? String,
+                      let host = fields["server"] as? String, let port = ShareURIParser.number(fields["port"]) else {
+                    throw FlyxMeshError.invalid("Clash proxy requires a name, protocol, server and port")
+                }
+                profile = try ProxyProfile(id: stableID(try serialize(node: proxy)), name: name, host: host, port: port,
+                                           source: "clash", protocolName: kind).normalized()
             }
-            return try ProxyProfile(id: stableID(try serialize(node: proxy)), name: name, host: host, port: port,
-                                    source: "clash", protocolName: kind).normalized()
+            proxyDescriptors.append((profile.name, rawType, profile.protocolName.lowercased()))
+            return profile
+        }
+        let groups = try (root["proxy-groups"]?.array() ?? []).map {
+            try parseGroup(project($0) as? [String: Any] ?? [:], proxies: proxyDescriptors)
         }
         let names = profiles.map(\.name) + groups.map(\.name)
         guard Set(names).count == names.count else { throw FlyxMeshError.invalid("Duplicate Clash proxy or policy group name") }
@@ -80,6 +90,10 @@ public enum ClashYAMLParser {
         }
     }
 
+    static func groupFields(_ node: Node) -> [String: Any] {
+        project(node) as? [String: Any] ?? [:]
+    }
+
     private static func project(_ node: Node) -> Any {
         switch node {
         case .mapping(let mapping):
@@ -94,7 +108,8 @@ public enum ClashYAMLParser {
         }
     }
 
-    private static func parseGroup(_ group: [String: Any]) throws -> PolicyGroup {
+    private static func parseGroup(_ group: [String: Any],
+                                   proxies: [(name: String, rawType: String, protocolName: String)]) throws -> PolicyGroup {
         guard let name = group["name"] as? String, !name.isEmpty else {
             throw FlyxMeshError.invalid("Clash policy group requires a name")
         }
@@ -105,9 +120,62 @@ public enum ClashYAMLParser {
         case "direct": kind = .direct
         default: kind = .selector
         }
+        let members = resolveGroupMembers(group, proxies: proxies)
         return PolicyGroup(name: name, type: kind, current: group["current"] as? String ?? group["default"] as? String,
-                           members: group["proxies"] as? [String] ?? [], testURL: group["url"] as? String,
+                           members: members, testURL: group["url"] as? String,
                            interval: ShareURIParser.number(group["interval"]), tolerance: ShareURIParser.number(group["tolerance"]))
+    }
+
+    /// Expands static `proxies` plus Mihomo's `include-all` / `include-all-proxies` with `filter`,
+    /// `exclude-filter`, and `exclude-type` so policy groups match what Mihomo resolves at runtime.
+    static func resolveGroupMembers(_ group: [String: Any],
+                                    proxies: [(name: String, rawType: String, protocolName: String)]) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for name in group["proxies"] as? [String] ?? [] {
+            if seen.insert(name).inserted { result.append(name) }
+        }
+        let includeAll = ShareURIParser.isTrue(group["include-all"]) || ShareURIParser.isTrue(group["include-all-proxies"])
+        guard includeAll, !proxies.isEmpty else { return result }
+
+        let includePatterns = filterRegexes(group["filter"] as? String)
+        let excludePatterns = filterRegexes(group["exclude-filter"] as? String)
+        let excludedTypes = Set((group["exclude-type"] as? String ?? "")
+            .split(separator: "|")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty })
+
+        for proxy in proxies {
+            if !excludedTypes.isEmpty, excludedTypes.contains(proxy.rawType) || excludedTypes.contains(proxy.protocolName) {
+                continue
+            }
+            if !includePatterns.isEmpty, !matchesAny(proxy.name, regexes: includePatterns) {
+                continue
+            }
+            if !excludePatterns.isEmpty, matchesAny(proxy.name, regexes: excludePatterns) {
+                continue
+            }
+            if seen.insert(proxy.name).inserted {
+                result.append(proxy.name)
+            }
+        }
+        return result
+    }
+
+    private static func filterRegexes(_ raw: String?) -> [NSRegularExpression] {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return [] }
+        // Mihomo supports `(?i)` inline flags and backtick-separated filter expressions.
+        let parts = raw.contains("`")
+            ? raw.split(separator: "`").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            : [raw]
+        return parts.compactMap { pattern in
+            try? NSRegularExpression(pattern: pattern, options: [])
+        }
+    }
+
+    private static func matchesAny(_ text: String, regexes: [NSRegularExpression]) -> Bool {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regexes.contains { $0.firstMatch(in: text, options: [], range: range) != nil }
     }
 
     private static func parseProxy(_ proxy: [String: Any]) throws -> ProxyProfile? {

@@ -200,4 +200,48 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(SiteTarget.presets.count, 9)
         try SingboxParser.validate(SingboxConfigCompiler.compile(config: AppConfig(profiles: parsed.profiles)))
     }
+
+    func testClashDynamicPolicyGroupsIncludeAllFilterAndExclude() throws {
+        let yaml = """
+        proxies:
+          - {name: "日常-香港 0.5倍率", type: anytls, server: hk.example.com, port: 12001, password: pw}
+          - {name: "日常-狮城 0.5倍率", type: anytls, server: sg.example.com, port: 12002, password: pw}
+          - {name: "AI-美国 1.0倍率", type: vless, server: us.example.com, port: 443, uuid: 11111111-1111-1111-1111-111111111111, tls: true}
+          - {name: "测试-HTTP", type: http, server: http.example.com, port: 8080}
+        proxy-groups:
+          - name: 代理
+            type: select
+            include-all: true
+            exclude-type: http
+          - name: AI 机场
+            type: select
+            include-all-proxies: true
+            filter: "(?i)ai|美国"
+          - name: 日常分流
+            type: select
+            proxies:
+              - DIRECT
+            include-all: true
+            filter: "日常"
+            exclude-filter: "狮城"
+        rules:
+          - MATCH,代理
+        """
+        let parsed = try ClashYAMLParser.parse(yaml)
+        let byName = Dictionary(uniqueKeysWithValues: parsed.groups.map { ($0.name, $0.members) })
+        XCTAssertEqual(byName["代理"], ["日常-香港 0.5倍率", "日常-狮城 0.5倍率", "AI-美国 1.0倍率"])
+        XCTAssertEqual(byName["AI 机场"], ["AI-美国 1.0倍率"])
+        XCTAssertEqual(byName["日常分流"], ["DIRECT", "日常-香港 0.5倍率"])
+
+        let feed = SubscriptionFeed(id: "clashfeed", name: "日常 + AI 分流", kind: "clash",
+                                    groups: parsed.groups, clashGroups: parsed.groups)
+        var config = AppConfig(engine: .mihomo, mode: .rule, activeFeedID: feed.id,
+                               selectedGroup: "代理", groupSelections: ["代理": "日常-狮城 0.5倍率"],
+                               profiles: parsed.profiles, feeds: [feed])
+        config.profiles = config.profiles.map { var p = $0; p.feed = feed.id; return p }
+        let compiled = try MihomoConfigCompiler.compile(config: config, clashYAML: Data(yaml.utf8),
+                                                        feed: feed, controllerPort: 9091, secret: "test")
+        let reparsed = try ClashYAMLParser.parse(compiled)
+        XCTAssertEqual(reparsed.groups.first(where: { $0.name == "代理" })?.members.first, "日常-狮城 0.5倍率")
+    }
 }
