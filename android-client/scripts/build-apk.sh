@@ -64,7 +64,8 @@ if [[ -z "${FLYX_KEYSTORE_PATH:-}" ]]; then
     export FLYX_KEYSTORE_PASS
     export FLYX_KEY_PASS="${FLYX_KEY_PASS:-$FLYX_KEYSTORE_PASS}"
     if [[ ! -f "$FLYX_KEYSTORE_PATH" ]]; then
-        "$keytool" -genkeypair -storetype JKS -alias "$FLYX_KEY_ALIAS" -keyalg RSA -keysize 3072 -validity 10000 \
+        "$keytool" -genkeypair -storetype JKS -alias "$FLYX_KEY_ALIAS" -keyalg RSA -keysize 2048 -sigalg SHA256withRSA \
+            -startdate -1d -validity 10000 \
             -dname "CN=FlyxMesh Android, O=FlyxMesh" -keystore "$FLYX_KEYSTORE_PATH" \
             -storepass:env FLYX_KEYSTORE_PASS -keypass:env FLYX_KEY_PASS
     fi
@@ -93,7 +94,26 @@ cp app/build/outputs/apk/httpsOnly/release/app-httpsOnly-release.apk "$stage/$pr
 cp app/build/outputs/apk/full/release/app-full-release.apk "$stage/$prefix-arm64.apk"
 
 for name in "$prefix-arm64.apk" "$prefix-universal.apk" "$prefix-https-only.apk"; do
-    "$build_tools/apksigner" verify --verbose "$stage/$name"
+    # AGP 8+ omits v1 (JAR) signing when minSdk >= 24 even if enableV1Signing = true.
+    # Re-sign with apksigner so v1 + v2 + v3 are all present (needed by OEM installers/scanners)
+    # while preserving 16 KB page alignment for native libraries.
+    "$build_tools/zipalign" -f -P 16 4 "$stage/$name" "$stage/$name.aligned"
+    mv "$stage/$name.aligned" "$stage/$name"
+    "$build_tools/apksigner" sign \
+        --ks "$FLYX_KEYSTORE_PATH" \
+        --ks-key-alias "$FLYX_KEY_ALIAS" \
+        --ks-pass env:FLYX_KEYSTORE_PASS \
+        --key-pass env:FLYX_KEY_PASS \
+        --min-sdk-version 21 \
+        --v1-signing-enabled true \
+        --v2-signing-enabled true \
+        --v3-signing-enabled true \
+        "$stage/$name"
+    verify_out="$("$build_tools/apksigner" verify --min-sdk-version 21 --verbose "$stage/$name")"
+    printf '%s\n' "$verify_out"
+    grep -q "Verified using v1 scheme (JAR signing): true" <<< "$verify_out" || fail "$name missing v1 JAR signature"
+    grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$verify_out" || fail "$name missing v2 signature"
+    grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" <<< "$verify_out" || fail "$name missing v3 signature"
     "$build_tools/zipalign" -c -P 16 4 "$stage/$name"
 done
 

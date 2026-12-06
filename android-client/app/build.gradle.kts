@@ -39,7 +39,7 @@ android {
             storePassword = providers.environmentVariable("FLYX_KEYSTORE_PASS").get()
             keyAlias = providers.environmentVariable("FLYX_KEY_ALIAS").get()
             keyPassword = providers.environmentVariable("FLYX_KEY_PASS").get()
-            enableV1Signing = false
+            enableV1Signing = true
             enableV2Signing = true
             enableV3Signing = true
         }
