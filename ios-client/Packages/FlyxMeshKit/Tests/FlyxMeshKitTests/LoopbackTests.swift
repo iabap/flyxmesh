@@ -144,29 +144,62 @@ final class LoopbackTests: XCTestCase {
         XCTAssertEqual(proxy.trafficMeter.recentConnections.first?.host, "203.0.113.8")
     }
 
-    func testSubscriptionPullUsesAllThreeFLYXVariants() async throws {
+    func testSubscriptionPullUsesAllFourFLYXVariants() async throws {
         let fixture = try LoopbackFixture { request in
             let lower = request.lowercased()
             guard lower.contains("x-flyxmesh-subscription: 1"), request.contains("token=tes%2Bt+value") else { return httpResponse(400) }
             if request.contains("format=pxlocal"), request.contains("PxLocal/1") {
-                return httpResponse(200, body: #"{"name":"Flyx","nodes":[{"host":"edge.example.com","port":443}]}"#,
+                return httpResponse(200, body: #"{"name":"Flyx","nodes":[{"name":"美西 HTTPS","host":"edge.example.com","port":443}]}"#,
                                     headers: "Subscription-Userinfo: total=99\r\n")
             }
+            if request.contains("format=clash"), request.contains("FlyxMesh/1 Mihomo") {
+                return httpResponse(200, body: """
+                proxies: [{name: 美西 HTTPS, type: http, server: edge.example.com, port: 443, tls: true}]
+                proxy-groups: [{name: Clash Group, type: select, proxies: [美西 HTTPS]}]
+                rules: ["MATCH,Clash Group"]
+                """)
+            }
             if request.contains("format=singbox"), request.contains("FlyxMesh/1 sing-box/1.14.7") {
-                return httpResponse(200, body: #"{"outbounds":[{"type":"http","tag":"edge","server":"edge.example.com","server_port":443}],"route":{"final":"edge"}}"#)
+                return httpResponse(200, body: """
+                {"outbounds":[{"type":"http","tag":"美西 HTTPS","server":"edge.example.com","server_port":443,"tls":{"enabled":true}},
+                {"type":"selector","tag":"Sing Group","outbounds":["美西 HTTPS"]}],"route":{"final":"Sing Group"}}
+                """)
             }
             if request.contains("format=base64"), request.contains("FlyxMesh/1 Mihomo") {
-                return httpResponse(200, body: Data("https://edge.example.com:443".utf8).base64EncodedString())
+                let uri = "https://edge.example.com:443#%E7%BE%8E%E8%A5%BF%20HTTPS"
+                return httpResponse(200, body: Data(uri.utf8).base64EncodedString())
             }
             return httpResponse(400)
         }
         let imported = try await SubscriptionService().pull("http://127.0.0.1:\(fixture.port)/open_api/sub/id?token=tes%2Bt%20value")
         XCTAssertEqual(imported.feed.kind, "flyx")
         XCTAssertEqual(imported.feed.meta?.totalBytes, 99)
-        XCTAssertEqual(imported.bodies.count, 3)
+        XCTAssertEqual(Set(imported.bodies.keys), Set(SubscriptionFormat.allCases))
         XCTAssertTrue(imported.formatErrors.isEmpty)
-        XCTAssertEqual(imported.profiles.count, 2)
+        XCTAssertEqual(imported.profiles.count, 4)
         XCTAssertEqual(imported.feed.defaultAction, .proxy)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        try imported.saveBodies(to: store)
+        for (format, body) in imported.bodies {
+            XCTAssertEqual(try store.loadFeedBody(feedID: imported.feed.id, format: format), body)
+        }
+
+        var config = AppConfig(profiles: [ProxyProfile(name: "Manual HTTPS", host: "manual.example.com", port: 443)])
+        imported.apply(to: &config)
+        let expected: [(ProxyEngine, String)] = [(.https, "flyx"), (.mihomo, "clash"), (.singbox, "singbox"), (.xray, "xray")]
+        for (engine, source) in expected {
+            let nodes = config.profiles(for: engine)
+            XCTAssertEqual(nodes.map(\.name), ["Manual HTTPS", "美西 HTTPS"])
+            XCTAssertEqual(nodes.map(\.source), ["manual", source])
+            config.active = try XCTUnwrap(imported.profiles.first { $0.name == "美西 HTTPS" }).id
+            XCTAssertEqual(config.activeProfile(for: engine)?.source, source)
+        }
+        XCTAssertEqual(config.groups(for: .mihomo, feed: imported.feed).map(\.name), ["Clash Group"])
+        XCTAssertEqual(config.groups(for: .singbox, feed: imported.feed).map(\.name), ["Sing Group"])
+        XCTAssertTrue(config.groups(for: .https, feed: imported.feed).isEmpty)
     }
 
     func testDiagnosticsClassificationAndTraceFallbackOnLoopback() async throws {

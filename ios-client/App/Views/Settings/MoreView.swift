@@ -123,7 +123,7 @@ private struct AboutView: View {
         FlyxPage {
             FlyxCard {
                 HStack(spacing: 13) {
-                    FlyxBrandMark()
+                    FlyxBrandMark(color: FlyxTheme.accent)
                         .frame(width: 44, height: 44)
                         .background(FlyxTheme.inset, in: RoundedRectangle(cornerRadius: 11))
                     VStack(alignment: .leading, spacing: 4) {
@@ -133,7 +133,7 @@ private struct AboutView: View {
                     Spacer()
                 }
                 LabeledContent("当前内核", value: store.config.engine.title)
-                LabeledContent("Libbox", value: store.isLibboxAvailable ? "sing-box 1.14.7" : "未集成")
+                CoreStatusBadges()
                 Text("在桌面 FlyxMesh 中导出配置备份，然后从 iOS 的「订阅」导入。")
                     .font(.footnote).foregroundStyle(FlyxTheme.textMuted)
             }

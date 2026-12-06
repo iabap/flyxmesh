@@ -4,10 +4,10 @@ set -euo pipefail
 usage() {
     cat <<'EOF'
 Usage: build-ipa.sh [--version vX.Y.Z] [--build-number N] [--https-only]
-                    [--skip-libbox-build] [--output-dir DIR]
+                    [--skip-core-build | --skip-libbox-build] [--output-dir DIR]
 
-Build an unsigned Release IPA for iOS devices. The default build includes Libbox.
-Defaults: version v1.0.0, build number 1, output directory ios-client/dist.
+Build an unsigned Release IPA for iOS devices. The default build includes FlyxCore (Mihomo, sing-box and Xray).
+Defaults: version v1.1.0, build number 1, output directory ios-client/dist.
 EOF
 }
 
@@ -17,10 +17,10 @@ fail() {
 }
 
 ios_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-version=v1.0.0
+version=v1.1.0
 build_number=1
 https_only=false
-skip_libbox_build=false
+skip_core_build=false
 output_dir="$ios_dir/dist"
 
 while [[ $# -gt 0 ]]; do
@@ -35,7 +35,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --https-only) https_only=true; shift ;;
-        --skip-libbox-build) skip_libbox_build=true; shift ;;
+        --skip-core-build|--skip-libbox-build) skip_core_build=true; shift ;;
         -h|--help) usage; exit 0 ;;
         *) fail "Unknown option: $1" ;;
     esac
@@ -45,22 +45,22 @@ done
 [[ "$build_number" =~ ^[0-9]+$ ]] || fail 'Expected an integer for --build-number'
 
 package_dir="$ios_dir/Packages/FlyxMeshKit"
-libbox=""
+core_framework=""
 suffix=""
 if [[ "$https_only" == true ]]; then
     suffix="-https-only"
 else
-    for candidate in "$package_dir/Libbox.xcframework" "$package_dir/build/Libbox.xcframework"; do
+    for candidate in "$package_dir/FlyxCore.xcframework" "$package_dir/build/FlyxCore.xcframework"; do
         if [[ -f "$candidate/Info.plist" ]]; then
-            libbox="$candidate"
+            core_framework="$candidate"
             break
         fi
     done
-    if [[ -z "$libbox" ]]; then
-        [[ "$skip_libbox_build" == false ]] || fail 'Libbox.xcframework is missing. Run scripts/build-libbox.sh or use --https-only.'
-        libbox="$package_dir/Libbox.xcframework"
-        bash "$ios_dir/scripts/build-libbox.sh" "$libbox"
-        [[ -f "$libbox/Info.plist" ]] || fail 'Libbox build did not produce an XCFramework'
+    if [[ -z "$core_framework" ]]; then
+        [[ "$skip_core_build" == false ]] || fail 'FlyxCore.xcframework is missing. Run scripts/build-flyxcore.sh or use --https-only.'
+        core_framework="$package_dir/FlyxCore.xcframework"
+        bash "$ios_dir/scripts/build-flyxcore.sh" "$core_framework"
+        [[ -f "$core_framework/Info.plist" ]] || fail 'FlyxCore build did not produce an XCFramework'
     fi
 fi
 
@@ -73,70 +73,89 @@ cleanup() {
 trap cleanup EXIT
 
 # Stage the sources and the generator's icon input so the build has its own
-# project and SwiftPM graph, even when the checkout has a Libbox framework.
+# project and SwiftPM graph, even when the checkout has a FlyxCore or Libbox framework.
 build_dir="$stage/ios-client"
 build_package="$build_dir/Packages/FlyxMeshKit"
 mkdir -p "$build_package" "$build_dir/scripts" "$stage/pxlocal-client/web" "$stage/linkmaps"
 ditto "$ios_dir/App" "$build_dir/App"
 ditto "$ios_dir/TunnelExtension" "$build_dir/TunnelExtension"
+ditto "$ios_dir/WidgetExtension" "$build_dir/WidgetExtension"
 ditto "$package_dir/Sources" "$build_package/Sources"
 ditto "$package_dir/Tests" "$build_package/Tests"
 cp "$package_dir/Package.swift" "$build_package/"
 cp "$ios_dir/scripts/generate-xcodeproj.py" "$build_dir/scripts/"
 cp "$ios_dir/../pxlocal-client/web/brand.svg" "$stage/pxlocal-client/web/"
-if [[ -n "$libbox" ]]; then
-    ditto "$libbox" "$build_package/Libbox.xcframework"
+if [[ -n "$core_framework" ]]; then
+    ditto "$core_framework" "$build_package/FlyxCore.xcframework"
 fi
 
 APP_VERSION="${version#v}" APP_BUILD_NUMBER="$build_number" python3 "$build_dir/scripts/generate-xcodeproj.py"
+resolution_options=()
+if [[ -f "$package_dir/Package.resolved" ]]; then
+    cp "$package_dir/Package.resolved" "$build_package/"
+    xcode_swiftpm="$build_dir/FlyxMesh.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
+    mkdir -p "$xcode_swiftpm"
+    cp "$package_dir/Package.resolved" "$xcode_swiftpm/"
+    resolution_options=(-onlyUsePackageVersionsFromResolvedFile)
+fi
 xcodebuild -project "$build_dir/FlyxMesh.xcodeproj" -scheme FlyxMesh -configuration Release \
     -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$stage/derivedData" \
+    ${resolution_options[@]+"${resolution_options[@]}"} \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
     LD_GENERATE_MAP_FILE=YES "LD_MAP_FILE_PATH=$stage/linkmaps/\$(TARGET_NAME)-\$(CURRENT_ARCH).txt" build
 
 app="$stage/Payload/FlyxMesh.app"
 tunnel="$app/PlugIns/FlyxMeshTunnel.appex"
+widget="$app/PlugIns/FlyxMeshWidget.appex"
 product="$stage/derivedData/Build/Products/Release-iphoneos/FlyxMesh.app"
 [[ -d "$product" ]] || fail 'Release build did not produce FlyxMesh.app'
 ditto "$product" "$app"
 find "$app" -depth \( -name _CodeSignature -o -name embedded.mobileprovision -o -name .DS_Store \) -exec rm -rf {} +
 
-# Xcode may emit an unused stub Libbox.framework when statically linking the XCFramework.
-# Drop it if neither executable dynamically links it so sideload signers have fewer bundles to re-sign.
-if [[ -d "$app/Frameworks/Libbox.framework" ]] &&
-   ! xcrun otool -L "$app/FlyxMesh" "$tunnel/FlyxMeshTunnel" | grep -q "Libbox.framework"; then
-    rm -rf "$app/Frameworks/Libbox.framework"
-    rmdir "$app/Frameworks" 2>/dev/null || true
-fi
-
 verify_bundle() {
-    local bundle="$1" name="$2" executable info archs platform link_map
+    local bundle="$1" name="$2" executable info archs platform
     executable="$bundle/$name"
     info="$bundle/Info.plist"
     [[ -x "$executable" ]] || fail "Missing executable: $executable"
     archs="$(xcrun lipo -archs "$executable")"
-    [[ " $archs " == *" arm64 "* && "$archs" != *x86_64* ]] || fail "Unexpected architectures for $name: $archs"
+    [[ "$archs" == arm64 ]] || fail "Unexpected architectures for $name: $archs"
     platform="$(xcrun vtool -arch arm64 -show-build "$executable")"
     grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' <<< "$platform" || fail "$name is not an iOS device binary"
     [[ -f "$info" ]] || fail "Missing Info.plist: $info"
     [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$info")" == "${version#v}" &&
        "$(plutil -extract CFBundleVersion raw -o - "$info")" == "$build_number" ]] || fail "Version mismatch in $info"
 
-    if [[ "$https_only" == false ]]; then
-        link_map="$stage/linkmaps/$name-arm64.txt"
-        if ! { [[ -f "$link_map" ]] && sed '/^# Dead Stripped Symbols:/,$d' "$link_map" |
-            grep -E '[[:space:]]_LibboxSetup$' >/dev/null; }; then
-            fail "Libbox was not statically linked into $name"
-        fi
-    fi
-
     # Some toolchains add a linker signature even with Xcode signing disabled.
     if codesign -d "$executable" >/dev/null 2>&1; then
         codesign --remove-signature "$executable"
     fi
+    if codesign -d "$executable" >/dev/null 2>&1; then fail "$name still has a code signature"; fi
 }
 verify_bundle "$app" FlyxMesh
 verify_bundle "$tunnel" FlyxMeshTunnel
+verify_bundle "$widget" FlyxMeshWidget
+
+if [[ "$https_only" == false ]]; then
+    link_map="$stage/linkmaps/FlyxMeshTunnel-arm64.txt"
+    [[ -f "$link_map" ]] || fail 'Missing FlyxMeshTunnel link map'
+    live_symbols="$(sed '/^# Dead Stripped Symbols:/,$d' "$link_map")"
+    for symbol in _LibboxSetup _FlyxmihomoStart _FlyxxrayStart; do
+        grep -Eq "[[:space:]]$symbol$" <<< "$live_symbols" || fail "$symbol was not statically linked into FlyxMeshTunnel"
+    done
+fi
+
+# Xcode may copy stubs for static XCFramework products. All three executables
+# should use the static core, so strip unused framework bundles before packaging.
+dylibs="$(xcrun otool -L "$app/FlyxMesh" "$tunnel/FlyxMeshTunnel" "$widget/FlyxMeshWidget")"
+for framework in FlyxCore Libbox; do
+    if grep -Fq "$framework.framework/" <<< "$dylibs"; then
+        fail "Unexpected dynamic dependence on $framework.framework"
+    fi
+    for bundle in "$app" "$tunnel" "$widget"; do
+        rm -rf -- "$bundle/Frameworks/$framework.framework"
+        rmdir "$bundle/Frameworks" 2>/dev/null || true
+    done
+done
 
 mkdir -p -- "$output_dir"
 output_dir="$(cd -- "$output_dir" && pwd)"

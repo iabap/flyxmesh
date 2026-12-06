@@ -17,7 +17,8 @@ struct DiagnosticsView: View {
     }
 
     private var targets: [SiteTarget] { SiteTarget.presets + [store.customSite].compactMap { $0 } }
-    private var matrixNodes: [ProxyProfile] { store.config.profiles.filter { selectedNodes.contains($0.id) } }
+    private var engineNodes: [ProxyProfile] { store.config.profiles(for: store.config.engine) }
+    private var matrixNodes: [ProxyProfile] { engineNodes.filter { selectedNodes.contains($0.id) } }
     private var matrixTargets: [SiteTarget] {
         SiteTarget.presets.filter { ["google", "chatgpt", "gemini", "claude", "netflix"].contains($0.id) }
     }
@@ -43,8 +44,8 @@ struct DiagnosticsView: View {
         .navigationTitle("检测")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $detail) { QuickRuleSheet(detail: $0) }
-        .onChange(of: store.config.profiles.map(\.id)) {
-            selectedNodes.formIntersection(store.config.profiles.map(\.id))
+        .onChange(of: engineNodes.map(\.id)) {
+            selectedNodes.formIntersection(engineNodes.map(\.id))
         }
         .accessibilityIdentifier("diagnostics")
     }
@@ -167,7 +168,8 @@ struct DiagnosticsView: View {
     private func siteCard(_ target: SiteTarget, result: SiteProbeResult?) -> some View {
         let running = store.checkingSites.contains(target.id)
         return VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+            HStack(spacing: 5) {
+                SiteBrandIcon(siteID: target.id)
                 Text(target.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                     .minimumScaleFactor(0.75)
                 Spacer(minLength: 0)
@@ -265,14 +267,14 @@ struct DiagnosticsView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(FlyxTheme.textMuted)
             }
-            if store.config.profiles.isEmpty {
+            if engineNodes.isEmpty {
                 FlyxEmpty(title: "暂无节点可对比", message: "先添加节点或导入订阅。", icon: "tablecells")
                 Button("前往节点") { store.showNodes() }
                     .font(.subheadline.weight(.semibold))
             } else {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
-                        ForEach(store.config.profiles) { node in
+                        ForEach(engineNodes) { node in
                             FlyxChip(title: node.name, selected: selectedNodes.contains(node.id)) {
                                 if selectedNodes.contains(node.id) { selectedNodes.remove(node.id) }
                                 else if selectedNodes.count < 8 { selectedNodes.insert(node.id) }
@@ -284,7 +286,7 @@ struct DiagnosticsView: View {
                     }
                 }.scrollIndicators(.hidden)
                 HStack {
-                    Button("全选前 8") { selectedNodes = Set(store.config.profiles.prefix(8).map(\.id)) }
+                    Button("全选前 8") { selectedNodes = Set(engineNodes.prefix(8).map(\.id)) }
                     Button("清空") { selectedNodes.removeAll() }
                 }
                 .buttonStyle(.borderless)
@@ -316,7 +318,15 @@ struct DiagnosticsView: View {
                     GridRow {
                         matrixHeading("节点", width: 126)
                         matrixHeading("地区", width: 88)
-                        ForEach(matrixTargets) { matrixHeading($0.name, width: 83) }
+                        ForEach(matrixTargets) { target in
+                            HStack(spacing: 4) {
+                                SiteBrandIcon(siteID: target.id, size: 20)
+                                Text(target.name).font(.caption2.weight(.semibold)).lineLimit(1)
+                            }
+                            .foregroundStyle(FlyxTheme.textMuted)
+                            .frame(width: 83, alignment: .leading)
+                            .accessibilityAddTraits(.isHeader)
+                        }
                         matrixHeading("当前节点", width: 78)
                     }
                     ForEach(store.matrixRows) { row in
@@ -334,7 +344,7 @@ struct DiagnosticsView: View {
                             ForEach(matrixTargets) { target in
                                 matrixCell(row.results.first(where: { $0.id == target.id }))
                             }
-                            if let node = store.config.profiles.first(where: { $0.id == row.profileID }) {
+                            if let node = engineNodes.first(where: { $0.id == row.profileID }) {
                                 Button(store.activeProfile?.id == node.id ? "当前" : "设为当前") { store.selectNode(node) }
                                     .font(.caption.weight(.semibold))
                                     .disabled(store.activeProfile?.id == node.id)
@@ -404,7 +414,10 @@ private struct QuickRuleSheet: View {
         NavigationStack {
             FlyxPage {
                 FlyxCard {
-                    FlyxSectionTitle(detail.title)
+                    HStack(spacing: 8) {
+                        if let target = detail.target { SiteBrandIcon(siteID: target.id) }
+                        FlyxSectionTitle(detail.title)
+                    }
                     Text(detail.host).font(.system(.footnote, design: .monospaced))
                         .foregroundStyle(FlyxTheme.textMuted)
                         .textSelection(.enabled)

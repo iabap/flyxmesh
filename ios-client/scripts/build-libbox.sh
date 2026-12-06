@@ -29,45 +29,7 @@ gomobile bind -target ios,iossimulator -libname=box -iosversion=17.0 \
     -ldflags "-X github.com/sagernet/sing-box/constant.Version=${version#v} -s -w" \
     ./experimental/libbox
 
-# Gomobile emits versioned frameworks. iOS expects a shallow framework bundle.
-# Match NSObject's initializer declaration for Xcode 27's Clang importer.
-python3 - Libbox.xcframework "$version" <<'PYBUILD'
-import pathlib
-import plistlib
-import shutil
-import sys
-
-root = pathlib.Path(sys.argv[1])
-manifest = root / "Info.plist"
-metadata = plistlib.loads(manifest.read_bytes())
-for library in metadata["AvailableLibraries"]:
-    framework = root / library["LibraryIdentifier"] / library["LibraryPath"]
-    versioned = framework / "Versions/A"
-    for name in ("Headers", "Modules", "Libbox"):
-        (framework / name).unlink()
-        (versioned / name).rename(framework / name)
-    (framework / "Resources").unlink()
-    shutil.rmtree(framework / "Versions")
-    library["BinaryPath"] = "Libbox.framework/Libbox"
-    info = {
-        "CFBundleExecutable": "Libbox",
-        "CFBundleIdentifier": "io.flyxmesh.libbox",
-        "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": "Libbox",
-        "CFBundlePackageType": "FMWK",
-        "CFBundleShortVersionString": sys.argv[2].removeprefix("v"),
-        "CFBundleVersion": "1",
-        "MinimumOSVersion": "17.0",
-    }
-    (framework / "Info.plist").write_bytes(plistlib.dumps(info))
-    header = framework / "Headers/Libbox.objc.h"
-    text = header.read_text()
-    patched = text.replace("- (nullable instancetype)init;", "- (nonnull instancetype)init;")
-    if patched != text:
-        header.write_text(patched)
-
-manifest.write_bytes(plistlib.dumps(metadata))
-PYBUILD
+python3 "$ios_dir/scripts/normalize-mobile-framework.py" Libbox.xcframework Libbox "$version"
 
 test -f Libbox.xcframework/Info.plist
 stage="$(mktemp -d "$(dirname "$destination")/.libbox.XXXXXXXX")"

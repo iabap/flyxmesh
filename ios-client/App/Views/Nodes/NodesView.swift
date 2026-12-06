@@ -27,9 +27,11 @@ struct NodesView: View {
         }
     }
 
+    private var engineNodes: [ProxyProfile] { store.config.profiles(for: store.config.engine) }
+
     private var filtered: [ProxyProfile] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nodes = store.config.profiles.filter { node in
+        let nodes = engineNodes.filter { node in
             switch store.nodeFilter {
             case .all: break
             case .manual where !node.feed.isEmpty: return false
@@ -56,7 +58,7 @@ struct NodesView: View {
 
     private var groupedFeeds: [SubscriptionFeed] {
         store.config.feeds.filter { feed in
-            guard !feed.groups.isEmpty else { return false }
+            guard !store.config.groups(for: store.config.engine, feed: feed).isEmpty else { return false }
             switch store.nodeFilter {
             case .all: return true
             case .manual: return false
@@ -91,8 +93,8 @@ struct NodesView: View {
             }
             if filtered.isEmpty {
                 FlyxCard {
-                    if store.config.profiles.isEmpty {
-                        FlyxEmpty(title: "暂无节点", message: "从订阅导入，或手动添加 HTTPS 节点。", icon: "point.3.connected.trianglepath.dotted")
+                    if engineNodes.isEmpty {
+                        FlyxEmpty(title: "当前内核暂无节点", message: "导入兼容订阅，或手动添加 HTTPS 节点。", icon: "point.3.connected.trianglepath.dotted")
                         Button("新增 HTTPS 节点") { sheet = .editor(nil) }
                             .buttonStyle(FlyxPrimaryButtonStyle())
                     } else {
@@ -257,7 +259,7 @@ struct NodesView: View {
                 VStack(alignment: .leading, spacing: 9) {
                     ForEach(groupedFeeds) { feed in
                         if groupedFeeds.count > 1 { Text(feed.name).font(.caption).foregroundStyle(FlyxTheme.textMuted) }
-                        ForEach(feed.groups) { group in
+                        ForEach(store.config.groups(for: store.config.engine, feed: feed)) { group in
                             Menu {
                                 Button("使用策略组") { store.selectGroup(group, feed: feed) }
                                 if group.type == .selector || group.type == .fallback {
@@ -269,7 +271,7 @@ struct NodesView: View {
                                 HStack {
                                     Text(group.name).font(.subheadline.weight(.medium))
                                     Spacer()
-                                    Text(store.config.groupSelections[group.name] ?? group.current ?? "\(group.members.count) 个成员")
+                                    Text(groupSelection(group) ?? group.current ?? "\(group.members.count) 个成员")
                                         .font(.caption.monospacedDigit()).foregroundStyle(FlyxTheme.textMuted)
                                         .lineLimit(1)
                                     if store.config.selectedGroup == group.name && store.config.activeFeedID == feed.id {
@@ -280,11 +282,7 @@ struct NodesView: View {
                                 }
                                 .frame(minHeight: 33)
                             }
-                            .disabled(store.config.engine != .singbox)
                         }
-                    }
-                    if store.config.engine != .singbox {
-                        Text("切换到 sing-box 可使用策略组。").font(.caption).foregroundStyle(FlyxTheme.textMuted)
                     }
                 }.padding(.top, 8)
             } label: {
@@ -292,6 +290,11 @@ struct NodesView: View {
             }
             .accessibilityIdentifier("nodes.policyGroups")
         }
+    }
+
+    private func groupSelection(_ group: PolicyGroup) -> String? {
+        if store.config.engine == .xray, let selected = store.config.xrayGroups[group.name] { return selected }
+        return store.config.groupSelections[group.name]
     }
 
     private func nodeRow(_ node: ProxyProfile) -> some View {
@@ -310,9 +313,12 @@ struct NodesView: View {
                     HStack(spacing: 4) {
                         FlyxBadge(title: node.protocolName.uppercased(), tone: FlyxTheme.accent)
                         if !node.lineType.isEmpty { FlyxBadge(title: node.lineType) }
-                        if !["http", "https"].contains(node.protocolName), store.config.engine == .https {
-                            FlyxBadge(title: "需 sing-box", tone: FlyxTheme.amber)
-                        }
+                    }
+                    if let error = store.latencies[node.id]?.error {
+                        Text(error)
+                            .font(.caption2)
+                            .foregroundStyle(FlyxTheme.bad)
+                            .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 4)
@@ -342,6 +348,11 @@ struct NodesView: View {
         Button("设为当前", systemImage: "checkmark.circle") { store.selectNode(node) }
         Button("测速", systemImage: "timer") { Task { await store.ping(node) } }
             .disabled(store.testingNodes.contains(node.id))
+        if let error = store.latencies[node.id]?.error {
+            Button("查看测速错误", systemImage: "exclamationmark.circle") {
+                store.notice = AppNotice(title: "测速失败 · \(node.name)", message: error)
+            }
+        }
         Button("测带宽", systemImage: "speedometer") { store.testBandwidth(node) }
             .disabled(store.bandwidthNodeID != nil)
         if node.isManualHTTPS { Button("编辑", systemImage: "pencil") { sheet = .editor(node) } }

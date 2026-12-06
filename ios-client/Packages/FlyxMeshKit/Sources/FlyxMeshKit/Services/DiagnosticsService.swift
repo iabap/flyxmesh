@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 public struct DiagnosticsService: Sendable {
-    /// A caller can supply a per-node local HTTP proxy from its sing-box runtime.
+    /// A caller can supply an isolated local HTTP proxy for the requested node.
     public typealias NodeProxy = @Sendable (ProxyProfile) async throws -> UInt16
 
     private let nodeProxy: NodeProxy?
@@ -247,7 +247,9 @@ public struct DiagnosticsService: Sendable {
 
     private func diagnosticError(_ error: Error) -> String {
         if error is CancellationError { return "Cancelled" }
-        if let urlError = error as? URLError { return "Network request failed (\(urlError.code.rawValue))" }
+        if let urlError = error as? URLError {
+            return LogStore.redact("\(urlError.localizedDescription) (\(urlError.code.rawValue))")
+        }
         if let error = error as? FlyxMeshError { return error.localizedDescription }
         return "Network request failed"
     }

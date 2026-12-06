@@ -59,6 +59,12 @@
 			"path" = "Views/Diagnostics/DiagnosticsView.swift";
 			"sourceTree" = "<group>";
 		};
+		48C87DA69A3F8DA50662DA1F = {
+			"isa" = PBXFileReference;
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Views/Diagnostics/SiteBrandIcon.swift";
+			"sourceTree" = "<group>";
+		};
 		8E3532399EA9AD5BB9682074 = {
 			"isa" = PBXFileReference;
 			"lastKnownFileType" = "sourcecode.swift";
@@ -169,6 +175,7 @@
 			"isa" = PBXGroup;
 			"children" = (
 				644D66FD395BB31A56276D8F,
+				48C87DA69A3F8DA50662DA1F,
 			);
 			"name" = "Diagnostics";
 			"sourceTree" = "<group>";
@@ -275,6 +282,56 @@
 			"sourceTree" = "<group>";
 			"path" = "TunnelExtension";
 		};
+		AC76F30704C27DFE18F808A5 = {
+			"isa" = PBXFileReference;
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "FlyxMeshStatusWidget.swift";
+			"sourceTree" = "<group>";
+		};
+		89DFC764325D2CF26ED0F761 = {
+			"isa" = PBXFileReference;
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "FlyxMeshWidgetBundle.swift";
+			"sourceTree" = "<group>";
+		};
+		B71DE40DC1733909D3FAF978 = {
+			"isa" = PBXFileReference;
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "ToggleProxyIntent.swift";
+			"sourceTree" = "<group>";
+		};
+		2126781F99FA994E109CCE8C = {
+			"isa" = PBXFileReference;
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "WidgetStore.swift";
+			"sourceTree" = "<group>";
+		};
+		7E34EE6613DF8ED7A02DA247 = {
+			"isa" = PBXFileReference;
+			"lastKnownFileType" = "text.plist.xml";
+			"path" = "Info.plist";
+			"sourceTree" = "<group>";
+		};
+		33FC7E8141862F96A705B364 = {
+			"isa" = PBXFileReference;
+			"lastKnownFileType" = "text.plist.entitlements";
+			"path" = "FlyxMeshWidget.entitlements";
+			"sourceTree" = "<group>";
+		};
+		CF686CA050D3917912BD2C51 = {
+			"isa" = PBXGroup;
+			"children" = (
+				AC76F30704C27DFE18F808A5,
+				89DFC764325D2CF26ED0F761,
+				B71DE40DC1733909D3FAF978,
+				2126781F99FA994E109CCE8C,
+				7E34EE6613DF8ED7A02DA247,
+				33FC7E8141862F96A705B364,
+			);
+			"name" = "WidgetExtension";
+			"sourceTree" = "<group>";
+			"path" = "WidgetExtension";
+		};
 		2F045D3C06E99CFA2D30B1C0 = {
 			"isa" = XCLocalSwiftPackageReference;
 			"relativePath" = "Packages/FlyxMeshKit";
@@ -293,11 +350,19 @@
 			"path" = "FlyxMeshTunnel.appex";
 			"sourceTree" = "BUILT_PRODUCTS_DIR";
 		};
+		4493BC315DCE2946A453E73E = {
+			"isa" = PBXFileReference;
+			"explicitFileType" = "wrapper.app-extension";
+			"includeInIndex" = 0;
+			"path" = "FlyxMeshWidget.appex";
+			"sourceTree" = "BUILT_PRODUCTS_DIR";
+		};
 		AE7805B56D1DCAFAA071416F = {
 			"isa" = PBXGroup;
 			"children" = (
 				22E79DCAF554A53299299F0A,
 				9AFC6B1A81DF5864431FEC15,
+				4493BC315DCE2946A453E73E,
 			);
 			"name" = "Products";
 			"sourceTree" = "<group>";
@@ -307,6 +372,7 @@
 			"children" = (
 				13C4608B5138EBE9B3A45A55,
 				F4B66EE6FCF8906D05532493,
+				CF686CA050D3917912BD2C51,
 				AE7805B56D1DCAFAA071416F,
 			);
 			"sourceTree" = "<group>";
@@ -419,6 +485,118 @@
 			);
 			"productType" = "com.apple.product-type.app-extension";
 		};
+		095F1E2A4D6BDC0DED0390EB = {
+			"isa" = PBXBuildFile;
+			"fileRef" = AC76F30704C27DFE18F808A5;
+		};
+		25E9F39E0736AB52FD995175 = {
+			"isa" = PBXBuildFile;
+			"fileRef" = 89DFC764325D2CF26ED0F761;
+		};
+		11AAD8B62BFA796B860E87F7 = {
+			"isa" = PBXBuildFile;
+			"fileRef" = B71DE40DC1733909D3FAF978;
+		};
+		5C244C5028FD84A0D2789CE8 = {
+			"isa" = PBXBuildFile;
+			"fileRef" = 2126781F99FA994E109CCE8C;
+		};
+		669DD4DDAC72AB1AF0B03F82 = {
+			"isa" = PBXBuildFile;
+			"fileRef" = 2938F4037D7DD2FF4D8EBAC0;
+		};
+		10261D6CD2FC90060F2BA185 = {
+			"isa" = XCBuildConfiguration;
+			"buildSettings" = {
+				"CODE_SIGN_ENTITLEMENTS" = "WidgetExtension/FlyxMeshWidget.entitlements";
+				"CODE_SIGN_STYLE" = "Automatic";
+				"GENERATE_INFOPLIST_FILE" = "NO";
+				"INFOPLIST_FILE" = "WidgetExtension/Info.plist";
+				"LD_RUNPATH_SEARCH_PATHS" = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				"PRODUCT_BUNDLE_IDENTIFIER" = "io.flyxmesh.ios.widget";
+				"PRODUCT_NAME" = "$(TARGET_NAME)";
+				"SKIP_INSTALL" = "YES";
+				"APPLICATION_EXTENSION_API_ONLY" = "YES";
+			};
+			"name" = "Debug";
+		};
+		1A4622F4F8A775171A8BF4B9 = {
+			"isa" = XCBuildConfiguration;
+			"buildSettings" = {
+				"CODE_SIGN_ENTITLEMENTS" = "WidgetExtension/FlyxMeshWidget.entitlements";
+				"CODE_SIGN_STYLE" = "Automatic";
+				"GENERATE_INFOPLIST_FILE" = "NO";
+				"INFOPLIST_FILE" = "WidgetExtension/Info.plist";
+				"LD_RUNPATH_SEARCH_PATHS" = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				"PRODUCT_BUNDLE_IDENTIFIER" = "io.flyxmesh.ios.widget";
+				"PRODUCT_NAME" = "$(TARGET_NAME)";
+				"SKIP_INSTALL" = "YES";
+				"APPLICATION_EXTENSION_API_ONLY" = "YES";
+			};
+			"name" = "Release";
+		};
+		DA0960DD9474AF0A2E251DE3 = {
+			"isa" = XCConfigurationList;
+			"buildConfigurations" = (
+				10261D6CD2FC90060F2BA185,
+				1A4622F4F8A775171A8BF4B9,
+			);
+			"defaultConfigurationIsVisible" = 0;
+			"defaultConfigurationName" = "Release";
+		};
+		3C8D8A80214DA1292611BFBC = {
+			"isa" = PBXSourcesBuildPhase;
+			"buildActionMask" = 2147483647;
+			"files" = (
+				095F1E2A4D6BDC0DED0390EB,
+				25E9F39E0736AB52FD995175,
+				11AAD8B62BFA796B860E87F7,
+				5C244C5028FD84A0D2789CE8,
+				669DD4DDAC72AB1AF0B03F82,
+			);
+			"runOnlyForDeploymentPostprocessing" = 0;
+		};
+		5A63C39A41224168EEE65B74 = {
+			"isa" = PBXFrameworksBuildPhase;
+			"buildActionMask" = 2147483647;
+			"files" = (
+			);
+			"runOnlyForDeploymentPostprocessing" = 0;
+		};
+		0D2B843715AF5C7FF2CC7F13 = {
+			"isa" = PBXResourcesBuildPhase;
+			"buildActionMask" = 2147483647;
+			"files" = (
+			);
+			"runOnlyForDeploymentPostprocessing" = 0;
+		};
+		2859495B8F6159CC6CB9F4D4 = {
+			"isa" = PBXNativeTarget;
+			"buildConfigurationList" = DA0960DD9474AF0A2E251DE3;
+			"buildPhases" = (
+				3C8D8A80214DA1292611BFBC,
+				5A63C39A41224168EEE65B74,
+				0D2B843715AF5C7FF2CC7F13,
+			);
+			"buildRules" = (
+			);
+			"dependencies" = (
+			);
+			"name" = "FlyxMeshWidget";
+			"productName" = "FlyxMeshWidget";
+			"productReference" = 4493BC315DCE2946A453E73E;
+			"packageProductDependencies" = (
+			);
+			"productType" = "com.apple.product-type.app-extension";
+		};
 		FB44ADDE3CCE969D551CE32D = {
 			"isa" = PBXContainerItemProxy;
 			"containerPortal" = 244210E48437B6556980A702;
@@ -440,11 +618,33 @@
 				);
 			};
 		};
+		156032F040A55C3D32ED072F = {
+			"isa" = PBXContainerItemProxy;
+			"containerPortal" = 244210E48437B6556980A702;
+			"proxyType" = 1;
+			"remoteGlobalIDString" = 2859495B8F6159CC6CB9F4D4;
+			"remoteInfo" = "FlyxMeshWidget";
+		};
+		B892B0D6C3E8811170AEDD03 = {
+			"isa" = PBXTargetDependency;
+			"target" = 2859495B8F6159CC6CB9F4D4;
+			"targetProxy" = 156032F040A55C3D32ED072F;
+		};
+		71F77845F3DD5D6531AD1CBB = {
+			"isa" = PBXBuildFile;
+			"fileRef" = 4493BC315DCE2946A453E73E;
+			"settings" = {
+				"ATTRIBUTES" = (
+					"RemoveHeadersOnCopy",
+				);
+			};
+		};
 		3ED30F083A5EE2A208199B4C = {
 			"isa" = PBXCopyFilesBuildPhase;
 			"buildActionMask" = 2147483647;
 			"files" = (
 				171FD7D5B5FD81E2E61C090D,
+				71F77845F3DD5D6531AD1CBB,
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
 			"dstPath" = "";
@@ -496,6 +696,10 @@
 			"isa" = PBXBuildFile;
 			"fileRef" = 644D66FD395BB31A56276D8F;
 		};
+		A359344BC42DB88C1C42595D = {
+			"isa" = PBXBuildFile;
+			"fileRef" = 48C87DA69A3F8DA50662DA1F;
+		};
 		8D81561365F471C87EFDB41A = {
 			"isa" = PBXBuildFile;
 			"fileRef" = 8E3532399EA9AD5BB9682074;
@@ -536,9 +740,9 @@
 			"isa" = PBXBuildFile;
 			"fileRef" = A840C206322FB8BE03800336;
 		};
-		762AB30C114A299CC7D330CE = {
+		4A392E9515C8A0CF12EB69D2 = {
 			"isa" = PBXBuildFile;
-			"fileRef" = 949900AA073BAB8D018AF4AA;
+			"fileRef" = B71DE40DC1733909D3FAF978;
 		};
 		76E770D4091CAEC8730E7B90 = {
 			"isa" = PBXBuildFile;
@@ -604,6 +808,7 @@
 				AEBF5AAE3A33DCB09EC0936A,
 				9A5787FE64F3BEB031EC3F40,
 				EC8203A4F0CC6E94D0FDBB7F,
+				A359344BC42DB88C1C42595D,
 				8D81561365F471C87EFDB41A,
 				87F34EF028E00D3BFE2F09B8,
 				6870BC08990A72EA42302455,
@@ -614,7 +819,7 @@
 				BDFE3D8C736246B3C047658B,
 				2BC16E84C6EFCDE50379E130,
 				A45EA935B62FA7C411CD1249,
-				762AB30C114A299CC7D330CE,
+				4A392E9515C8A0CF12EB69D2,
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
@@ -647,6 +852,7 @@
 			);
 			"dependencies" = (
 				8CF9CA3D3F43B9FA87637C4E,
+				B892B0D6C3E8811170AEDD03,
 			);
 			"name" = "FlyxMesh";
 			"productName" = "FlyxMesh";
@@ -661,7 +867,7 @@
 			"buildSettings" = {
 				"CLANG_ENABLE_MODULES" = "YES";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "1.0.0";
+				"MARKETING_VERSION" = "1.1.0";
 				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
 				"SDKROOT" = "iphoneos";
 				"SWIFT_VERSION" = "5.0";
@@ -687,7 +893,7 @@
 			"buildSettings" = {
 				"CLANG_ENABLE_MODULES" = "YES";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "1.0.0";
+				"MARKETING_VERSION" = "1.1.0";
 				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
 				"SDKROOT" = "iphoneos";
 				"SWIFT_VERSION" = "5.0";
@@ -741,6 +947,16 @@
 							};
 						};
 					};
+					2859495B8F6159CC6CB9F4D4 = {
+						"SystemCapabilities" = {
+							"com.apple.ApplicationGroups.iOS" = {
+								"enabled" = 1;
+							};
+							"com.apple.NetworkExtensions.iOS" = {
+								"enabled" = 1;
+							};
+						};
+					};
 				};
 			};
 			"buildConfigurationList" = B367623E235F24E9612FAD26;
@@ -762,6 +978,7 @@
 			"targets" = (
 				310E7FDA927CF23BF46D74E2,
 				D27E6C41670C01E1AD26D156,
+				2859495B8F6159CC6CB9F4D4,
 			);
 		};
 	};

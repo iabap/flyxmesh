@@ -1,4 +1,5 @@
 import Foundation
+import Yams
 
 public enum ClashYAMLParser {
     public static func parse(_ data: Data) throws -> ParsedSubscription {
@@ -10,22 +11,87 @@ public enum ClashYAMLParser {
 
     public static func parse(_ text: String) throws -> ParsedSubscription {
         guard text.utf8.count <= 8 << 20 else { throw FlyxMeshError.invalid("Clash subscription exceeds 8 MiB") }
-        var yaml = try ClashYAMLReader(text)
-        let root = try yaml.read()
-        let proxies = root["proxies"] as? [[String: Any]] ?? []
-        let groups = try (root["proxy-groups"] as? [[String: Any]] ?? []).map(parseGroup)
-        guard !proxies.isEmpty || !groups.isEmpty else {
-            throw FlyxMeshError.invalid("Clash subscription has no proxies or policy groups")
-        }
-        let profiles = try proxies.compactMap(parseProxy)
-        if !proxies.isEmpty, profiles.isEmpty {
-            throw FlyxMeshError.invalid("Clash subscription contains no supported proxy protocols")
+        let root = try configuration(text)
+        let proxies = root["proxies"]?.array() ?? []
+        let groups = try (root["proxy-groups"]?.array() ?? []).map { try parseGroup(project($0) as? [String: Any] ?? [:]) }
+        let profiles = try proxies.map { proxy in
+            let fields = project(proxy) as? [String: Any] ?? [:]
+            if let converted = try? parseProxy(fields) { return converted }
+            guard let kind = fields["type"] as? String, let name = fields["name"] as? String,
+                  let host = fields["server"] as? String, let port = ShareURIParser.number(fields["port"]) else {
+                throw FlyxMeshError.invalid("Clash proxy requires a name, protocol, server and port")
+            }
+            return try ProxyProfile(id: stableID(try serialize(node: proxy)), name: name, host: host, port: port,
+                                    source: "clash", protocolName: kind).normalized()
         }
         let names = profiles.map(\.name) + groups.map(\.name)
         guard Set(names).count == names.count else { throw FlyxMeshError.invalid("Duplicate Clash proxy or policy group name") }
-        let (rules, final) = parseFeedRules(root["rules"] as? [Any] ?? [])
-        return ParsedSubscription(name: root["name"] as? String ?? "", profiles: profiles, groups: groups,
+        let (rules, final) = parseFeedRules(root["rules"]?.array().compactMap(\.string) ?? [])
+        return ParsedSubscription(name: root["name"]?.string ?? "", profiles: profiles, groups: groups,
                                   rules: rules, defaultAction: final.map(feedAction), defaultTarget: final)
+    }
+
+    static let runtimeKeys = ["proxies", "proxy-groups", "proxy-providers", "rules", "rule-providers", "sub-rules",
+                              "hosts", "ipv6", "unified-delay", "tcp-concurrent", "geodata-mode", "geodata-loader",
+                              "geosite-matcher", "find-process-mode", "global-client-fingerprint", "sniffer"]
+
+    static func configuration(_ text: String) throws -> Node {
+        guard text.utf8.count <= 8 << 20, let input = try? compose(yaml: text), input.mapping != nil,
+              runtimeKeys.prefix(5).contains(where: { input[$0] != nil }) else {
+            throw FlyxMeshError.invalid("Expected a Clash configuration with proxies, groups, providers or rules")
+        }
+        var budget = 250_000
+        var root: Node = [:]
+        for key in ["name"] + runtimeKeys {
+            if let node = input[key] { root[key] = try expanded(node, depth: 0, budget: &budget) }
+        }
+        return root
+    }
+
+    // Resolve merges before editing provider fields and bound the expansion of YAML aliases.
+    private static func expanded(_ node: Node, depth: Int, budget: inout Int) throws -> Node {
+        budget -= 1
+        guard depth < 64, budget >= 0 else { throw FlyxMeshError.invalid("Clash YAML is too complex") }
+        switch node {
+        case .mapping(let mapping):
+            var fields: [Node: Node] = [:]
+            for (key, value) in mapping where key.tag == Tag(.merge) {
+                let sources = value.sequence.map(Array.init) ?? [value]
+                for source in sources.reversed() {
+                    let merged = try expanded(source, depth: depth + 1, budget: &budget)
+                    guard let members = merged.mapping else { throw FlyxMeshError.invalid("Invalid Clash YAML merge") }
+                    for (key, value) in members { fields[key] = value }
+                }
+            }
+            var keys = Set<Node>()
+            for (key, value) in mapping where key.tag != Tag(.merge) {
+                guard key.scalar != nil, keys.insert(key).inserted else {
+                    throw FlyxMeshError.invalid("Invalid or duplicate Clash YAML key")
+                }
+                fields[key] = try expanded(value, depth: depth + 1, budget: &budget)
+            }
+            return .mapping(.init(fields.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }))
+        case .sequence(let values):
+            return .sequence(.init(try values.map { try expanded($0, depth: depth + 1, budget: &budget) }))
+        case .scalar(let scalar):
+            return .scalar(.init(scalar.string, scalar.tag, scalar.style))
+        case .alias:
+            throw FlyxMeshError.invalid("Unresolved Clash YAML alias")
+        }
+    }
+
+    private static func project(_ node: Node) -> Any {
+        switch node {
+        case .mapping(let mapping):
+            return mapping.reduce(into: [String: Any]()) { result, field in
+                if let key = field.key.scalar?.string { result[key] = project(field.value) }
+            }
+        case .sequence(let sequence): return sequence.map(project)
+        case .scalar(let scalar):
+            if node.tag == Tag(.bool), let value = node.bool { return value }
+            return scalar.string
+        case .alias: return NSNull()
+        }
     }
 
     private static func parseGroup(_ group: [String: Any]) throws -> PolicyGroup {
@@ -46,14 +112,14 @@ public enum ClashYAMLParser {
 
     private static func parseProxy(_ proxy: [String: Any]) throws -> ProxyProfile? {
         guard let type = proxy["type"] as? String else { throw FlyxMeshError.invalid("Clash proxy requires a type") }
-        guard ["http", "https", "socks5", "socks", "vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria2", "hy2"]
+        guard ["http", "https", "socks5", "socks", "vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria2", "hy2", "anytls"]
             .contains(type) else { return nil }
         guard let host = proxy["server"] as? String, let port = ShareURIParser.number(proxy["port"]) else {
             throw FlyxMeshError.invalid("Clash proxy requires a server and port")
         }
         let sni = (proxy["servername"] ?? proxy["sni"]) as? String ?? ""
         let insecure = ShareURIParser.isTrue(proxy["skip-cert-verify"])
-        let usesTLS = ["https", "trojan", "hysteria2", "hy2"].contains(type) || ShareURIParser.isTrue(proxy["tls"])
+        let usesTLS = ["https", "trojan", "hysteria2", "hy2", "anytls"].contains(type) || ShareURIParser.isTrue(proxy["tls"])
         let username = proxy["username"] as? String ?? ""
         let password = proxy["password"] as? String ?? ""
         var out: [String: Any] = [:]
@@ -107,7 +173,7 @@ public enum ClashYAMLParser {
         }
         if !username.isEmpty { out["username"] = username }
         if !password.isEmpty { out["password"] = password }
-        if ["ss", "trojan", "hysteria2"].contains(protocolName), password.isEmpty {
+        if ["ss", "trojan", "hysteria2", "anytls"].contains(protocolName), password.isEmpty {
             throw FlyxMeshError.invalid("Clash proxy requires a password")
         }
         let reality = proxy["reality-opts"] as? [String: Any]
@@ -135,215 +201,5 @@ public enum ClashYAMLParser {
         return try ShareURIParser.makeProfile(name: proxy["name"] as? String, host: host, port: port, protocolName: protocolName,
                                               sni: sni, insecure: insecure, username: username, password: password,
                                               outbound: out, source: "clash")
-    }
-}
-
-/// Reads the block mappings, sequences and flow collections used by Clash exports.
-/// Other top-level sections are ignored, including provider and script definitions.
-private struct ClashYAMLReader {
-    private struct Line {
-        let indent: Int
-        let text: String
-    }
-
-    private static let keys = Set(["name", "proxies", "proxy-groups", "rules"])
-    private var lines: [Line] = []
-    private var index = 0
-
-    init(_ input: String) throws {
-        var flowLines: [String] = []
-        var flowIndent = 0
-        var flowDepth = 0
-        var collectsSection = false
-        let normalized = input.replacingOccurrences(of: "\r\n", with: "\n")
-        for raw in normalized.components(separatedBy: .newlines) {
-            let raw = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}"))
-            let clean = YAMLFlow.withoutComment(raw)
-            let text = clean.trimmed
-            guard !text.isEmpty, text != "---", text != "..." else { continue }
-            let indent = clean.prefix { $0 == " " }.count
-            if flowDepth > 0 {
-                flowDepth += YAMLFlow.collectionDepth(text)
-                flowLines.append(text)
-                if flowDepth <= 0 {
-                    guard flowDepth == 0 else { throw FlyxMeshError.invalid("Invalid Clash flow collection") }
-                    append(indent: flowIndent, text: flowLines.joined(separator: " "))
-                    flowLines.removeAll(keepingCapacity: true)
-                }
-                continue
-            }
-            if indent == 0, !Self.isListItem(text) {
-                collectsSection = YAMLFlow.pair(text).map { Self.keys.contains(YAMLFlow.scalar($0.0) as? String ?? "") } ?? false
-            }
-            guard collectsSection else { continue }
-            if clean.dropFirst(indent).first == "\t" {
-                throw FlyxMeshError.invalid("Tabs cannot indent Clash YAML")
-            }
-            flowDepth = YAMLFlow.collectionDepth(text)
-            if flowDepth > 0 {
-                flowIndent = indent
-                flowLines.append(text)
-            } else {
-                append(indent: indent, text: text)
-            }
-        }
-        guard flowLines.isEmpty else { throw FlyxMeshError.invalid("Unterminated Clash flow collection") }
-    }
-
-    mutating func read() throws -> [String: Any] {
-        guard let first = lines.first, let mapping = try node(indent: first.indent, depth: 0) as? [String: Any],
-              index == lines.count else {
-            throw FlyxMeshError.invalid("Invalid Clash YAML")
-        }
-        return mapping
-    }
-
-    private static func isListItem(_ text: String) -> Bool { text == "-" || text.hasPrefix("- ") }
-
-    private mutating func append(indent: Int, text: String) {
-        if Self.isListItem(text), YAMLFlow.pair(String(text.dropFirst()).trimmed) != nil {
-            let afterDash = text.dropFirst()
-            let spaces = afterDash.prefix(while: { $0 == " " }).count
-            lines.append(Line(indent: indent, text: "-"))
-            lines.append(Line(indent: indent + 1 + spaces, text: String(afterDash).trimmed))
-        } else {
-            lines.append(Line(indent: indent, text: text))
-        }
-    }
-
-    private mutating func node(indent: Int, depth: Int) throws -> Any {
-        guard depth < 32 else { throw FlyxMeshError.invalid("Clash YAML is nested too deeply") }
-        if Self.isListItem(lines[index].text) {
-            var result: [Any] = []
-            while index < lines.count, lines[index].indent == indent, Self.isListItem(lines[index].text) {
-                let text = String(lines[index].text.dropFirst()).trimmed
-                index += 1
-                if text.isEmpty, index < lines.count, lines[index].indent > indent {
-                    let nestedIndent = lines[index].indent
-                    result.append(try node(indent: nestedIndent, depth: depth + 1))
-                } else {
-                    result.append(try YAMLFlow.value(text, depth: depth))
-                }
-            }
-            return result
-        }
-        var mapping: [String: Any] = [:]
-        while index < lines.count, lines[index].indent == indent, !Self.isListItem(lines[index].text) {
-            guard let (rawKey, text) = YAMLFlow.pair(lines[index].text),
-                  let key = YAMLFlow.scalar(rawKey) as? String else {
-                throw FlyxMeshError.invalid("Invalid Clash YAML mapping")
-            }
-            index += 1
-            if text.isEmpty, index < lines.count,
-               lines[index].indent > indent || lines[index].indent == indent && Self.isListItem(lines[index].text) {
-                let nestedIndent = lines[index].indent
-                mapping[key] = try node(indent: nestedIndent, depth: depth + 1)
-            } else {
-                mapping[key] = try YAMLFlow.value(text, depth: depth)
-            }
-        }
-        return mapping
-    }
-}
-
-private enum YAMLFlow {
-    static func withoutComment(_ line: String) -> String {
-        let end = scan(line) { chars, i, _ in
-            chars[i] == "#" && (i == 0 || chars[i - 1].isWhitespace)
-        }.index
-        return end.map { String(Array(line).prefix($0)) } ?? line
-    }
-
-    static func collectionDepth(_ text: String) -> Int {
-        scan(text) { _, _, _ in false }.depth
-    }
-
-    static func pair(_ text: String, flow: Bool = false) -> (String, String)? {
-        guard let index = scan(text, { chars, i, depth in
-            depth == 0 && chars[i] == ":" && (i + 1 == chars.count || chars[i + 1].isWhitespace ||
-                flow && (chars[i + 1] == "{" || chars[i + 1] == "[" || chars[i + 1] == "'" || chars[i + 1] == "\"" ||
-                         i > 0 && (chars[i - 1] == "'" || chars[i - 1] == "\"")))
-        }).index else { return nil }
-        let chars = Array(text)
-        return (String(chars[..<index]).trimmed, String(chars[(index + 1)...]).trimmed)
-    }
-
-    static func value(_ text: String, depth: Int) throws -> Any {
-        guard depth < 32 else { throw FlyxMeshError.invalid("Clash flow collection is nested too deeply") }
-        guard let start = text.first, start == "{" || start == "[" else { return scalar(text) }
-        guard text.last == (start == "{" ? "}" : "]") else { throw FlyxMeshError.invalid("Invalid Clash flow collection") }
-        let contents = String(text.dropFirst().dropLast()).trimmed
-        var fields: [String] = []
-        // Collect all delimiters in one scan, including nested or quoted values.
-        let chars = Array(contents)
-        var startIndex = 0
-        _ = scan(contents) { _, i, level in
-            if level == 0, chars[i] == "," {
-                fields.append(String(chars[startIndex..<i]).trimmed)
-                startIndex = i + 1
-            }
-            return false
-        }
-        let remaining = String(chars[startIndex...]).trimmed
-        if !remaining.isEmpty { fields.append(remaining) }
-        if start == "[" { return try fields.map { try value($0, depth: depth + 1) } }
-        var object: [String: Any] = [:]
-        for field in fields {
-            guard let (key, text) = pair(field, flow: true), let name = scalar(key) as? String else {
-                throw FlyxMeshError.invalid("Invalid Clash flow mapping")
-            }
-            object[name] = try value(text, depth: depth + 1)
-        }
-        return object
-    }
-
-    static func scalar(_ input: String) -> Any {
-        let text = input.trimmed
-        if text.count >= 2, text.first == "'", text.last == "'" {
-            return text.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'")
-        }
-        if text.count >= 2, text.first == "\"", text.last == "\"" {
-            if let value = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed) as? String {
-                return value
-            }
-            return String(text.dropFirst().dropLast())
-        }
-        if text.lowercased() == "true" { return true }
-        if text.lowercased() == "false" { return false }
-        if text == "~" || text.lowercased() == "null" { return NSNull() }
-        // Keep unquoted scalars as strings so numeric proxy names and passwords survive.
-        return text
-    }
-
-    private static func scan(_ text: String, _ visit: ([Character], Int, Int) -> Bool) -> (index: Int?, depth: Int) {
-        let chars = Array(text)
-        var quote: Character?
-        var depth = 0
-        var skip = false
-        for (i, char) in chars.enumerated() {
-            if skip {
-                skip = false
-                continue
-            }
-            if let current = quote {
-                if current == "\"", char == "\\" {
-                    skip = true
-                } else if current == char {
-                    if current == "'", i + 1 < chars.count, chars[i + 1] == "'" { skip = true }
-                    else { quote = nil }
-                }
-                continue
-            }
-            if visit(chars, i, depth) { return (i, depth) }
-            let startsToken = i == 0 || chars[i - 1].isWhitespace || "[{,:".contains(chars[i - 1])
-            if startsToken && (char == "'" || char == "\"") {
-                quote = char
-            } else if char == "[" || char == "{" {
-                depth += 1
-            } else if char == "]" || char == "}" {
-                depth -= 1
-            }
-        }
-        return (nil, depth)
     }
 }

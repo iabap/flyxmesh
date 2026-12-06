@@ -73,15 +73,14 @@ def phase(key, kind, files, **fields):
     return add(key, kind, buildActionMask=2147483647, files=files, runOnlyForDeploymentPostprocessing=0, **fields)
 
 
-def source_group(path):
+def source_group(path, target):
     refs = {}
     for file in sorted(path.rglob("*.swift")):
         relative = file.relative_to(path).as_posix()
         refs[relative] = add(f"file:{path.name}/{relative}", "PBXFileReference",
                              lastKnownFileType="sourcecode.swift", path=relative, sourceTree="<group>")
     for filename, filetype in (("Info.plist", "text.plist.xml"),
-                               (f"{'FlyxMesh' if path.name == 'App' else 'FlyxMeshTunnel'}.entitlements",
-                                "text.plist.entitlements"),
+                               (f"{target}.entitlements", "text.plist.entitlements"),
                                ("Assets.xcassets", "folder.assetcatalog")):
         if (path / filename).exists():
             refs[filename] = add(f"file:{path.name}/{filename}", "PBXFileReference",
@@ -105,7 +104,7 @@ def source_group(path):
 
 
 def release_versions():
-    version = os.environ.get("APP_VERSION", "1.0.0").removeprefix("v")
+    version = os.environ.get("APP_VERSION", "1.1.0").removeprefix("v")
     build_number = os.environ.get("APP_BUILD_NUMBER", "1")
     if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
         raise SystemExit("APP_VERSION must be X.Y.Z (optionally prefixed with v)")
@@ -115,26 +114,34 @@ def release_versions():
 
 
 def project(version, build_number):
-    app_group, app_files = source_group(ROOT / "App")
-    tunnel_group, tunnel_files = source_group(ROOT / "TunnelExtension")
+    app_group, app_files = source_group(ROOT / "App", "FlyxMesh")
+    tunnel_group, tunnel_files = source_group(ROOT / "TunnelExtension", "FlyxMeshTunnel")
+    widget_group, widget_files = source_group(ROOT / "WidgetExtension", "FlyxMeshWidget")
     package = add("package:FlyxMeshKit", "XCLocalSwiftPackageReference", relativePath="Packages/FlyxMeshKit")
 
     app_product = add("product:App", "PBXFileReference", explicitFileType="wrapper.application",
                       includeInIndex=0, path="FlyxMesh.app", sourceTree="BUILT_PRODUCTS_DIR")
     tunnel_product = add("product:Tunnel", "PBXFileReference", explicitFileType="wrapper.app-extension",
                          includeInIndex=0, path="FlyxMeshTunnel.appex", sourceTree="BUILT_PRODUCTS_DIR")
-    products = add("group:Products", "PBXGroup", children=[app_product, tunnel_product],
+    widget_product = add("product:Widget", "PBXFileReference", explicitFileType="wrapper.app-extension",
+                         includeInIndex=0, path="FlyxMeshWidget.appex", sourceTree="BUILT_PRODUCTS_DIR")
+    products = add("group:Products", "PBXGroup", children=[app_product, tunnel_product, widget_product],
                    name="Products", sourceTree="<group>")
-    main = add("group:Main", "PBXGroup", children=[app_group, tunnel_group, products], sourceTree="<group>")
+    main = add("group:Main", "PBXGroup", children=[app_group, tunnel_group, widget_group, products],
+               sourceTree="<group>")
 
     def file_build(target, name, ref, **settings):
         return add(f"build:{target}:{name}", "PBXBuildFile", fileRef=ref,
                    **({"settings": settings} if settings else {}))
 
-    def native_target(name, folder, bundle, files, product, is_extension, depends=(), extra_phases=()):
-        package_product = add(f"product:Kit:{name}", "XCSwiftPackageProductDependency",
-                              package=package, productName="FlyxMeshKit")
-        kit_build = add(f"build:Kit:{name}", "PBXBuildFile", productRef=package_product)
+    def native_target(name, folder, bundle, files, product, is_extension, depends=(), extra_phases=(), link_kit=True):
+        frameworks = []
+        pkg_deps = []
+        if link_kit:
+            package_product = add(f"product:Kit:{name}", "XCSwiftPackageProductDependency",
+                                  package=package, productName="FlyxMeshKit")
+            frameworks.append(add(f"build:Kit:{name}", "PBXBuildFile", productRef=package_product))
+            pkg_deps.append(package_product)
         sources = [file_build(name, path, ref) for path, ref in files.items() if path.endswith(".swift")]
         resources = [file_build(name, path, ref) for path, ref in files.items() if path.endswith(".xcassets")]
         settings = {
@@ -155,23 +162,29 @@ def project(version, build_number):
             settings["ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME"] = "AccentColor"
         return add(f"target:{name}", "PBXNativeTarget", buildConfigurationList=list_configs(name, settings),
                    buildPhases=[phase(f"{name}:Sources", "PBXSourcesBuildPhase", sources),
-                                phase(f"{name}:Frameworks", "PBXFrameworksBuildPhase", [kit_build]),
+                                phase(f"{name}:Frameworks", "PBXFrameworksBuildPhase", frameworks),
                                 phase(f"{name}:Resources", "PBXResourcesBuildPhase", resources), *extra_phases],
                    buildRules=[], dependencies=list(depends), name=name, productName=name,
-                   productReference=product, packageProductDependencies=[package_product],
+                   productReference=product, packageProductDependencies=pkg_deps,
                    productType=f"com.apple.product-type.{'app-extension' if is_extension else 'application'}")
 
     project_id = Ref(hashlib.sha256(b"project").hexdigest()[:24].upper())
     tunnel = native_target("FlyxMeshTunnel", "TunnelExtension", "io.flyxmesh.ios.tunnel",
                            tunnel_files, tunnel_product, True)
-    proxy = add("proxy:Tunnel", "PBXContainerItemProxy", containerPortal=project_id,
-                proxyType=1, remoteGlobalIDString=tunnel, remoteInfo="FlyxMeshTunnel")
-    dependency = add("dependency:Tunnel", "PBXTargetDependency", target=tunnel, targetProxy=proxy)
-    embed_file = file_build("App", "EmbedTunnel", tunnel_product, ATTRIBUTES=["RemoveHeadersOnCopy"])
-    embed = phase("EmbedTunnel", "PBXCopyFilesBuildPhase", [embed_file], dstPath="", dstSubfolderSpec=13,
+    widget_sources = dict(widget_files, **{"FlyxBrandMark.swift": app_files["Theme/FlyxBrandMark.swift"]})
+    widget = native_target("FlyxMeshWidget", "WidgetExtension", "io.flyxmesh.ios.widget",
+                           widget_sources, widget_product, True, link_kit=False)
+    dependencies = []
+    embed_files = []
+    for key, target, product in (("Tunnel", tunnel, tunnel_product), ("Widget", widget, widget_product)):
+        proxy = add(f"proxy:{key}", "PBXContainerItemProxy", containerPortal=project_id,
+                    proxyType=1, remoteGlobalIDString=target, remoteInfo=f"FlyxMesh{key}")
+        dependencies.append(add(f"dependency:{key}", "PBXTargetDependency", target=target, targetProxy=proxy))
+        embed_files.append(file_build("App", f"Embed{key}", product, ATTRIBUTES=["RemoveHeadersOnCopy"]))
+    embed = phase("EmbedTunnel", "PBXCopyFilesBuildPhase", embed_files, dstPath="", dstSubfolderSpec=13,
                   name="Embed App Extensions")
-    app_sources = dict(app_files, **{"LibboxPlatform.swift": tunnel_files["LibboxPlatform.swift"]})
-    app = native_target("FlyxMesh", "App", "io.flyxmesh.ios", app_sources, app_product, False, [dependency], [embed])
+    app_sources = dict(app_files, **{"ToggleProxyIntent.swift": widget_files["ToggleProxyIntent.swift"]})
+    app = native_target("FlyxMesh", "App", "io.flyxmesh.ios", app_sources, app_product, False, dependencies, [embed])
 
     settings = {
         "CLANG_ENABLE_MODULES": "YES", "CURRENT_PROJECT_VERSION": build_number, "MARKETING_VERSION": version,
@@ -183,11 +196,11 @@ def project(version, build_number):
     capabilities = {"SystemCapabilities": {"com.apple.ApplicationGroups.iOS": {"enabled": 1},
                                             "com.apple.NetworkExtensions.iOS": {"enabled": 1}}}
     add("project", "PBXProject", attributes={"BuildIndependentTargetsInParallel": 1,
-        "LastUpgradeCheck": "1620", "TargetAttributes": {app: capabilities, tunnel: capabilities}},
+        "LastUpgradeCheck": "1620", "TargetAttributes": {app: capabilities, tunnel: capabilities, widget: capabilities}},
         buildConfigurationList=list_configs("Project", settings), compatibilityVersion="Xcode 15.0",
         developmentRegion="zh-Hans", hasScannedForEncodings=0, knownRegions=["zh-Hans", "en", "Base"],
         mainGroup=main, packageReferences=[package], productRefGroup=products,
-        projectDirPath="", projectRoot="", targets=[app, tunnel])
+        projectDirPath="", projectRoot="", targets=[app, tunnel, widget])
     pbx = dict(archiveVersion=1, classes={}, objectVersion=60, objects=objects, rootObject=project_id)
     write(PROJECT / "project.pbxproj", "// !$*UTF8*$!\n" + render(pbx) + "\n")
 

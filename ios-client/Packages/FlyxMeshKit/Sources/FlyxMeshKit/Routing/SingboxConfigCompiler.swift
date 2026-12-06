@@ -3,10 +3,19 @@ import Foundation
 public enum SingboxConfigCompiler {
     public static func compile(config: AppConfig, singboxJSON: Data? = nil, feed: SubscriptionFeed? = nil,
                                controllerPort: Int = 9090, secret: String = UUID().uuidString) throws -> Data {
+        try compileWithProxyTags(config: config, singboxJSON: singboxJSON, feed: feed,
+                                 controllerPort: controllerPort, secret: secret).configuration
+    }
+
+    public static func compileWithProxyTags(config: AppConfig, singboxJSON: Data? = nil, feed: SubscriptionFeed? = nil,
+                               controllerPort: Int = 9090, secret: String = UUID().uuidString)
+        throws -> (configuration: Data, proxyTags: [String: String]) {
         guard validPort(controllerPort), !secret.trimmed.isEmpty else {
             throw FlyxMeshError.invalid("The loopback Clash API requires a valid port and secret")
         }
         let feed = feed ?? config.activeFeed
+        let groups = feed.map { config.groups(for: .singbox, feed: $0) } ?? []
+        let compatible = config.profiles(for: .singbox)
         var root = try singboxJSON.map(SingboxParser.configuration) ?? [:]
         var route = root["route"] as? [String: Any] ?? [:]
         var outbounds = root["outbounds"] as? [[String: Any]] ?? []
@@ -17,9 +26,9 @@ public enum SingboxConfigCompiler {
         var proxyTags: [String] = []
 
         if singboxJSON == nil {
-            let profiles = feed.map { selected in config.profiles.filter { $0.feed == selected.id || $0.feed.isEmpty } } ?? config.profiles
+            let profiles = feed.map { selected in compatible.filter { $0.feed == selected.id || $0.feed.isEmpty } } ?? compatible
             // Reserve group tags first so references resolve even when two share links have the same name.
-            for group in feed?.groups ?? [] {
+            for group in groups {
                 guard !group.name.isEmpty, tags.insert(group.name).inserted else {
                     throw FlyxMeshError.invalid("Duplicate or empty sing-box policy group name")
                 }
@@ -32,8 +41,14 @@ public enum SingboxConfigCompiler {
                 proxyTags.append(tag)
             }
         } else {
-            for profile in config.profiles {
-                if tags.contains(profile.name), feed == nil || profile.feed == feed?.id { profileTags[profile.id] = profile.name }
+            for profile in compatible {
+                if tags.contains(profile.name), profile.source == "singbox" || !profile.feed.isEmpty, feed == nil || profile.feed == feed?.id {
+                    profileTags[profile.id] = profile.name
+                } else if profile.feed.isEmpty {
+                    let tag = uniqueTag(profile.name, used: &tags)
+                    outbounds.append(try outbound(for: profile, tag: tag))
+                    profileTags[profile.id] = tag
+                }
             }
             proxyTags = outbounds.filter { !["direct", "block", "dns"].contains($0["type"] as? String ?? "") }
                 .compactMap { $0["tag"] as? String }
@@ -41,7 +56,7 @@ public enum SingboxConfigCompiler {
 
         let direct = uniqueTag("flyxmesh-direct", used: &tags)
         outbounds.append(["type": "direct", "tag": direct])
-        let selectedProfile = profileTags[config.active]
+        let selectedProfile = config.activeProfile(for: .singbox).flatMap { profileTags[$0.id] }
         let reject = uniqueTag("flyxmesh-reject", used: &tags)
         var needsRejectGroupMember = false
         func resolveTag(_ target: String) -> String? {
@@ -55,7 +70,7 @@ public enum SingboxConfigCompiler {
         }
 
         if singboxJSON == nil {
-            for group in feed?.groups ?? [] {
+            for group in groups {
                 if group.type == .direct {
                     outbounds.append(["type": "direct", "tag": group.name])
                     continue
@@ -168,7 +183,7 @@ public enum SingboxConfigCompiler {
         try SingboxParser.validateFileReferences(root)
         let result = try jsonData(root)
         try SingboxParser.validate(result)
-        return result
+        return (result, profileTags)
     }
 
     public static func outboundJSON(for profile: ProxyProfile) throws -> Data {

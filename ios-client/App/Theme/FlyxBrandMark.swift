@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The three Bézier contours use the desktop brand's 256-point coordinate system.
 struct FlyxBrandMark: View {
-    var color: Color = FlyxTheme.accent
+    let color: Color
 
     var body: some View {
         Canvas { context, size in

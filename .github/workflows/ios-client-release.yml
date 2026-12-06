@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'iOS version, e.g. v1.0.0'
+        description: 'iOS version, e.g. v1.1.0'
         required: true
         type: string
       publish_release:
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache: false
       - uses: actions/setup-python@v6
         with:
@@ -119,13 +119,14 @@ jobs:
           cat > "$RUNNER_TEMP/ios-release-notes.md" <<'NOTES'
           ## 下载
 
-          - 完整版 IPA 集成 Libbox（sing-box v1.14.7）。带 `-https-only` 后缀的 IPA 使用内置 HTTPS 内核。
+          - 完整版 IPA 支持内置 HTTPS，并通过 `ios-client/scripts/build-flyxcore.sh` 集成 Mihomo v1.19.34、sing-box v1.14.7 和 Xray v26.11.9。带 `-https-only` 后缀的 IPA 提供内置 HTTPS 内核。
+          - 主屏幕和锁定屏幕小组件可查看代理状态和当前节点。主屏幕小组件支持快速连接或断开。
           - 两个 IPA 均为 iOS 17 及以上 arm64 真机的未签名构建。可用 `SHA256SUMS.txt` 校验下载文件。
 
           ## 签名与安装
 
-          - **全能签 / ESign / GBox / Sideloadly**：导入 IPA，使用支持 App Groups 和 Packet Tunnel Provider 的签名配置，保留隧道扩展，并为主应用和扩展配置同一个 App Group。重新签名后安装，首次连接时批准 VPN 提示。
-          - **TrollStore**：在支持 FlyxMesh 和 TrollStore 的设备上，先按下方指南用 `ldid` 为主应用及隧道扩展写入 entitlements，再将重新打包的 IPA 分享到 TrollStore 安装。
+          - **全能签 / ESign / GBox / Sideloadly**：导入 IPA，使用支持 App Groups 和 Packet Tunnel Provider 的签名配置，保留 `FlyxMeshTunnel.appex` 和 `FlyxMeshWidget.appex`，并为主应用及两个扩展配置同一个 App Group。重新签名后安装，首次连接时批准 VPN 提示。
+          - **TrollStore**：在支持 FlyxMesh 和 TrollStore 的设备上，先按下方指南用 `ldid` 为主应用及两个扩展写入 entitlements，再将重新打包的 IPA 分享到 TrollStore 安装。
           NOTES
           printf '\n[签名权限模板与完整安装步骤](%s/%s/blob/%s/ios-client/README.md#打包-ipa-与全能签安装)\n' \
             "$GITHUB_SERVER_URL" "$GH_REPO" "$tag" >> "$RUNNER_TEMP/ios-release-notes.md"

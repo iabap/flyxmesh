@@ -1,6 +1,9 @@
 import FlyxMeshKit
 import Foundation
 import NetworkExtension
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private let runtime = PacketTunnelRuntime()
@@ -30,13 +33,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         Task {
-            await runtime.enqueue { [runtime] in
-                completionHandler?(await runtime.handle(messageData))
+            if let request = try? TunnelIPC.Request.decode(messageData), request.command == .testDelay {
+                completionHandler?(await runtime.testDelay(request))
+            } else {
+                await runtime.enqueue { [runtime] in
+                    completionHandler?(await runtime.handle(messageData))
+                }
             }
         }
     }
 
-    #if canImport(Libbox)
+    #if canImport(FlyxCore) || canImport(Libbox)
     func requestCoreReload() {
         Task {
             await runtime.enqueue { [runtime] in await runtime.reloadFromCore() }
@@ -46,14 +53,39 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 }
 
 private actor PacketTunnelRuntime {
+    private struct CoreConfiguration: Equatable {
+        let data: Data
+        var proxyTags: [String: String] = [:]
+    }
+
+    private enum EngineSession {
+        case https(LocalHTTPSProxyServer)
+        case mihomo(ClashTelemetry, CoreConfiguration)
+        case singbox(any TunnelCoreRuntime, ClashTelemetry, CoreConfiguration)
+        case xray(CoreConfiguration)
+
+        var telemetry: ClashTelemetry? {
+            switch self {
+            case let .mihomo(telemetry, _), let .singbox(_, telemetry, _): telemetry
+            default: nil
+            }
+        }
+
+        var compiled: CoreConfiguration? {
+            switch self {
+            case let .mihomo(_, compiled), let .singbox(_, _, compiled), let .xray(compiled): compiled
+            case .https: nil
+            }
+        }
+    }
+
     private weak var provider: PacketTunnelProvider?
     private var shared: SharedStore?
     private var config = AppConfig()
     private var snapshot = TunnelSnapshot()
     private let logs = LogStore()
-    private var proxy: LocalHTTPSProxyServer?
-    private var core: (any TunnelCoreRuntime)?
-    private var clash: ClashTelemetry?
+    private var session: EngineSession?
+    private var widgetState: (TunnelSnapshot.State, ProxyEngine, RoutingMode, String?, String?, String?)?
     private var connections: [ConnectionRecord] = []
     private var userNodeBeforeFailover: String?
     private var healthTask: Task<Void, Never>?
@@ -114,7 +146,7 @@ private actor PacketTunnelRuntime {
         var response = TunnelIPC.Response(id: request.id)
         do {
             switch request.command {
-            case .status: break
+            case .status, .testDelay: break
             case .recentConnections:
                 response.connections = Array(connections.prefix(min(request.limit ?? 80, 100)))
             case .logs:
@@ -133,7 +165,7 @@ private actor PacketTunnelRuntime {
                 }
                 switch request.command {
                 case .switchNode:
-                    guard let node = next.profiles.first(where: { $0.id == request.nodeID }) else {
+                    guard let node = next.profiles(for: next.engine).first(where: { $0.id == request.nodeID }) else {
                         throw FlyxMeshError.invalid("节点已不存在。")
                     }
                     next.active = node.id
@@ -153,7 +185,7 @@ private actor PacketTunnelRuntime {
         return try? response.encoded()
     }
 
-    #if canImport(Libbox)
+    #if canImport(FlyxCore) || canImport(Libbox)
     func reloadFromCore() async {
         guard let shared, snapshot.state == .running else { return }
         do { try await apply(shared.loadConfig()) }
@@ -161,52 +193,90 @@ private actor PacketTunnelRuntime {
     }
     #endif
 
+    func testDelay(_ request: TunnelIPC.Request) async -> Data? {
+        var response = TunnelIPC.Response(id: request.id)
+        guard snapshot.state == .running, let session, let telemetry = session.telemetry,
+              let tags = session.compiled?.proxyTags,
+              let url = request.testURL.flatMap(URL.init(string:)), let timeout = request.timeoutMS else {
+            return try? response.encoded()
+        }
+        let tag: String?
+        let nodeID: String?
+        if let id = request.nodeID {
+            nodeID = id
+            tag = tags[id]
+        } else {
+            let matches = config.profiles(for: config.engine).filter { $0.name == request.nodeName && tags[$0.id] != nil }
+            nodeID = matches.count == 1 ? matches.first?.id : nil
+            tag = nodeID.flatMap { tags[$0] }
+        }
+        guard let nodeID, let tag else { return try? response.encoded() }
+
+        do {
+            response.delayMS = try await telemetry.delay(outbound: tag, url: url, timeoutMS: timeout)
+        } catch let error as URLError where error.code != .timedOut {
+            return try? response.encoded()
+        } catch {
+            response.error = LogStore.redact(error.localizedDescription)
+        }
+        guard snapshot.state == .running, self.session?.telemetry === telemetry,
+              self.session?.compiled?.proxyTags[nodeID] == tag else {
+            return try? TunnelIPC.Response(id: request.id).encoded()
+        }
+        return try? response.encoded()
+    }
+
     private func apply(_ next: AppConfig) async throws {
         let previous = config
-        if next.engine != previous.engine {
-            snapshot.state = .starting
-            persist()
-            await deactivate()
-            do {
-                try await activate(next)
-                snapshot.totals = .init()
-                snapshot.samples = []
-                connections = []
-                snapshot.startedAt = Date()
-            } catch {
-                await deactivate()
-                do {
-                    try await activate(previous)
-                    snapshot.state = .running
-                } catch let recoveryError {
-                    snapshot.state = .failed
-                    snapshot.lastError = LogStore.redact(recoveryError.localizedDescription)
-                    provider?.cancelTunnelWithError(recoveryError)
+        guard let session else { throw FlyxMeshError.unavailable("隧道尚未连接。") }
+        if next.engine != previous.engine || next.settings.httpPort != previous.settings.httpPort {
+            try await replaceSession(with: next, previous: session, resetTraffic: true)
+        } else {
+            switch session {
+            case let .https(proxy):
+                if next.settings.proxyBypass != previous.settings.proxyBypass, let port = proxy.boundPort {
+                    try await updateProxySettings(port: port, config: next)
                 }
-                persist()
-                throw error
-            }
-        } else if let proxy {
-            if let provider, let port = proxy.boundPort, next.settings.proxyBypass != previous.settings.proxyBypass {
-                try await provider.setTunnelNetworkSettings(Self.proxySettings(port: port, bypass: next.settings.proxyBypass))
-            }
-            proxy.reload(config: next)
-        } else if let core {
-            guard let clash else { throw FlyxMeshError.unavailable("sing-box 控制器不可用。") }
-            let compiled = try compileSingbox(next, telemetry: clash)
-            do {
-                try await core.reload(configuration: compiled)
-            } catch {
-                if let previousCompiled = try? compileSingbox(previous, telemetry: clash) {
-                    do { try await core.reload(configuration: previousCompiled) }
-                    catch let recoveryError {
-                        snapshot.state = .failed
-                        snapshot.lastError = LogStore.redact(recoveryError.localizedDescription)
-                        persist()
-                        provider?.cancelTunnelWithError(recoveryError)
+                proxy.reload(config: next)
+            case let .mihomo(telemetry, current):
+                let compiled = try compileMihomo(next, telemetry: telemetry)
+                do {
+                    if current.data != compiled.data {
+                        try MihomoRuntime.reload(yaml: String(decoding: compiled.data, as: UTF8.self))
+                    }
+                    if next.settings.proxyBypass != previous.settings.proxyBypass, let port = snapshot.localProxyPort {
+                        try await updateProxySettings(port: port, config: next)
+                    }
+                } catch {
+                    do {
+                        if current.data != compiled.data {
+                            try MihomoRuntime.reload(yaml: String(decoding: current.data, as: UTF8.self))
+                        }
+                        if next.settings.proxyBypass != previous.settings.proxyBypass, let port = snapshot.localProxyPort {
+                            try await updateProxySettings(port: port, config: previous)
+                        }
+                    } catch let recoveryError { fail(recoveryError) }
+                    throw error
+                }
+                self.session = .mihomo(telemetry, compiled)
+            case let .singbox(runtime, telemetry, current):
+                let compiled = try compileSingbox(next, telemetry: telemetry)
+                if current.data != compiled.data {
+                    do { try await runtime.reload(configuration: compiled.data) }
+                    catch {
+                        do { try await runtime.reload(configuration: current.data) }
+                        catch let recoveryError { fail(recoveryError) }
+                        throw error
                     }
                 }
-                throw error
+                self.session = .singbox(runtime, telemetry, compiled)
+            case let .xray(current):
+                let compiled = try compileXray(next)
+                if current != compiled {
+                    try await replaceSession(with: next, previous: session, compiled: compiled, resetTraffic: false)
+                } else if next.settings.proxyBypass != previous.settings.proxyBypass, let port = snapshot.localProxyPort {
+                    try await updateProxySettings(port: port, config: next)
+                }
             }
         }
         config = next
@@ -216,31 +286,73 @@ private actor PacketTunnelRuntime {
         persist()
     }
 
-    private func activate(_ config: AppConfig) async throws {
-        guard let provider, let shared else {
+    private func replaceSession(with next: AppConfig, previous: EngineSession,
+                                compiled: CoreConfiguration? = nil, resetTraffic: Bool) async throws {
+        snapshot.state = .starting
+        persist()
+        await deactivate()
+        do {
+            try await activate(next, compiled: compiled)
+            if resetTraffic {
+                snapshot.totals = .init()
+                snapshot.samples = []
+                connections = []
+                snapshot.startedAt = Date()
+            }
+        } catch {
+            await deactivate()
+            do {
+                try await activate(config, compiled: previous.compiled, telemetry: previous.telemetry)
+                snapshot.state = .running
+                persist()
+            } catch let recoveryError { fail(recoveryError) }
+            throw error
+        }
+    }
+
+    private func fail(_ error: Error) {
+        snapshot.state = .failed
+        snapshot.lastError = LogStore.redact(error.localizedDescription)
+        persist()
+        provider?.cancelTunnelWithError(error)
+    }
+
+    private func activate(_ config: AppConfig, compiled: CoreConfiguration? = nil,
+                          telemetry: ClashTelemetry? = nil) async throws {
+        guard provider != nil, let shared else {
             throw FlyxMeshError.unavailable("隧道运行环境不可用。")
         }
-        let port = UInt16(exactly: config.settings.httpPort).flatMap { $0 == 0 ? nil : $0 } ?? 7890
+        guard config.engine.isLinked else {
+            throw FlyxMeshError.unavailable("未集成 \(config.engine.shortTitle)，请切换内核。")
+        }
+        guard let port = UInt16(exactly: config.settings.httpPort), port > 0 else {
+            throw FlyxMeshError.invalid("本地 HTTP 代理端口无效。")
+        }
+        let controllerPort = port == 9090 ? 9190 : 9090
         switch config.engine {
         case .https:
             let proxy = LocalHTTPSProxyServer(ruleEngine: RuleEngine(config: config), activeProfile: config.activeProfile)
             do {
                 let port = try await proxy.start(port: port)
-                try await provider.setTunnelNetworkSettings(Self.proxySettings(port: port, bypass: config.settings.proxyBypass))
-                self.proxy = proxy
-                snapshot.localProxyPort = port
+                session = .https(proxy)
+                try await updateProxySettings(port: port, config: config)
             } catch {
                 proxy.stop()
                 throw error
             }
+        case .mihomo:
+            let telemetry = telemetry ?? ClashTelemetry(port: controllerPort)
+            let compiled = try compiled ?? compileMihomo(config, telemetry: telemetry)
+            let home = shared.directory.appendingPathComponent("mihomo", isDirectory: true)
+            try MihomoRuntime.start(homeDirectory: home, yaml: String(decoding: compiled.data, as: UTF8.self))
+            session = .mihomo(telemetry, compiled)
+            try await updateProxySettings(port: port, config: config)
         case .singbox:
-            guard LibboxBridge.isLibboxLinked else {
-                throw FlyxMeshError.unavailable("未集成 Libbox，请切换到内置 HTTPS。")
-            }
-            let telemetry = ClashTelemetry(port: port == 9090 ? 9190 : 9090)
-            let compiled = try compileSingbox(config, telemetry: telemetry)
+            let telemetry = telemetry ?? ClashTelemetry(port: controllerPort)
+            let compiled = try compiled ?? compileSingbox(config, telemetry: telemetry)
             let directory = shared.directory.appendingPathComponent("sing-box", isDirectory: true)
-            #if canImport(Libbox)
+            #if canImport(FlyxCore) || canImport(Libbox)
+            guard let provider else { throw CancellationError() }
             let platform = LibboxPlatform(logs: logs, settings: { [weak provider] settings, completion in
                 guard let provider else { completion(CancellationError()); return }
                 provider.setTunnelNetworkSettings(settings, completionHandler: completion)
@@ -250,22 +362,28 @@ private actor PacketTunnelRuntime {
             #else
             let runtime = LibboxBridge.makeRuntime(directory: directory)
             #endif
-            try await runtime.start(configuration: compiled)
-            core = runtime
-            clash = telemetry
-            snapshot.localProxyPort = port
+            try await runtime.start(configuration: compiled.data)
+            session = .singbox(runtime, telemetry, compiled)
+        case .xray:
+            let compiled = try compiled ?? compileXray(config)
+            try XrayRuntime.start(json: compiled.data)
+            session = .xray(compiled)
+            try await updateProxySettings(port: port, config: config)
         }
+        snapshot.localProxyPort = port
         describe(config)
     }
 
     private func deactivate() async {
-        proxy?.stop()
-        proxy = nil
-        if let core {
-            self.core = nil
-            await core.stop()
+        let previous = session
+        session = nil
+        switch previous {
+        case let .https(proxy): proxy.stop()
+        case .mihomo: MihomoRuntime.stop()
+        case let .singbox(runtime, _, _): await runtime.stop()
+        case .xray: XrayRuntime.stop()
+        case nil: break
         }
-        clash = nil
         snapshot.localProxyPort = nil
     }
 
@@ -273,25 +391,47 @@ private actor PacketTunnelRuntime {
         snapshot.engine = config.engine
         snapshot.mode = config.mode
         snapshot.activeNodeID = config.activeProfile?.id
-        snapshot.activeNodeName = config.activeProfile?.name
+        let group = config.activeFeed.flatMap { feed in
+            config.groups(for: config.engine, feed: feed).first { $0.name == config.selectedGroup }
+        }
+        snapshot.activeNodeName = group?.name ?? config.activeProfile?.name
+        snapshot.activeFeedID = config.activeFeed?.id
     }
 
-    private func compileSingbox(_ config: AppConfig, telemetry: ClashTelemetry) throws -> Data {
-        let feed = config.activeFeed
-        let body = try feed.flatMap { feed in
-            guard config.selectedGroup != nil || config.activeProfile?.feed == feed.id else { return nil as Data? }
-            return try shared?.loadFeedBody(feedID: feed.id, format: .singbox)
+    private func updateProxySettings(port: UInt16, config: AppConfig) async throws {
+        guard let provider else { throw CancellationError() }
+        try await provider.setTunnelNetworkSettings(Self.proxySettings(port: port, bypass: config.settings.proxyBypass))
+    }
+
+    private func feedBody(_ format: SubscriptionFormat, config: AppConfig) throws -> Data? {
+        guard let feed = config.activeFeed, config.selectedGroup != nil || config.activeProfile?.feed == feed.id else {
+            return nil
         }
-        let compiled = try SingboxConfigCompiler.compile(config: config, singboxJSON: body, feed: feed,
-                                                         controllerPort: telemetry.port, secret: telemetry.secret)
-        guard var root = try JSONSerialization.jsonObject(with: compiled) as? [String: Any],
+        return try shared?.loadFeedBody(feedID: feed.id, format: format)
+    }
+
+    private func compileMihomo(_ config: AppConfig, telemetry: ClashTelemetry) throws -> CoreConfiguration {
+        let compiled = try MihomoConfigCompiler.compileWithProxyTags(config: config, clashYAML: feedBody(.clash, config: config),
+                                                                     controllerPort: telemetry.port, secret: telemetry.secret)
+        return CoreConfiguration(data: compiled.configuration, proxyTags: compiled.proxyTags)
+    }
+
+    private func compileSingbox(_ config: AppConfig, telemetry: ClashTelemetry) throws -> CoreConfiguration {
+        let compiled = try SingboxConfigCompiler.compileWithProxyTags(config: config, singboxJSON: feedBody(.singbox, config: config),
+                                                                      controllerPort: telemetry.port, secret: telemetry.secret)
+        guard var root = try JSONSerialization.jsonObject(with: compiled.configuration) as? [String: Any],
               var inbounds = root["inbounds"] as? [[String: Any]] else {
             throw FlyxMeshError.invalid("sing-box 配置缺少 TUN 入站。")
         }
         inbounds.append(["type": "mixed", "tag": "flyxmesh-loopback", "listen": "127.0.0.1",
                          "listen_port": config.settings.httpPort])
         root["inbounds"] = inbounds
-        return try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
+        return CoreConfiguration(data: data, proxyTags: compiled.proxyTags)
+    }
+
+    private func compileXray(_ config: AppConfig) throws -> CoreConfiguration {
+        CoreConfiguration(data: try XrayConfigCompiler.compile(config: config, base64: feedBody(.base64, config: config)))
     }
 
     private func startMonitoring() {
@@ -316,7 +456,7 @@ private actor PacketTunnelRuntime {
 
     private func sample() async {
         guard snapshot.state == .running else { return }
-        if let proxy {
+        if case let .https(proxy) = session {
             guard proxy.boundPort != nil else {
                 let error = FlyxMeshError.unavailable("本地代理端口已关闭。")
                 snapshot.state = .failed
@@ -333,7 +473,7 @@ private actor PacketTunnelRuntime {
                 if let error = record.error { logs.log(.warning, "\(record.host) · \(error)") }
             }
             connections = latest
-        } else if let clash, let status = await clash.read(), self.clash === clash, snapshot.state == .running {
+        } else if let clash = session?.telemetry, let status = await clash.read(), session?.telemetry === clash, snapshot.state == .running {
             let last = snapshot.totals
             let next = TrafficMeter.Totals(uploadedBytes: status.uploadTotal, downloadedBytes: status.downloadTotal)
             snapshot.samples.append(.init(date: Date(), uploadedBytes: max(0, next.uploadedBytes - last.uploadedBytes),
@@ -355,17 +495,18 @@ private actor PacketTunnelRuntime {
         }
         let saved = config
         let url = URL(string: config.delayTestURL).flatMap { $0.host != nil ? $0 : nil } ?? DelayTestPreset.gstatic.url!
-        let telemetry = clash
+        let telemetry = session?.telemetry
+        let tags = session?.compiled?.proxyTags ?? [:]
         let service = DiagnosticsService()
-        let health = await Self.reachable(active, url: url, service: service, telemetry: telemetry)
+        let health = await Self.reachable(active, url: url, service: service, telemetry: telemetry, tag: tags[active.id])
         guard !Task.isCancelled, config == saved else { return nil }
         guard health == false else { return nil }
         guard previousFailure == active.id else { return active.id }
-        let candidates = saved.profiles.filter {
-            $0.id != active.id && (Self.directlyTestable($0) || telemetry != nil && $0.feed == active.feed)
+        let candidates = saved.profiles(for: saved.engine).filter {
+            $0.id != active.id && (Self.directlyTestable($0) || tags[$0.id] != nil)
         }.sorted { ($0.feed == active.feed ? 0 : 1, $0.name) < ($1.feed == active.feed ? 0 : 1, $1.name) }
         for node in candidates.prefix(4) {
-            let health = await Self.reachable(node, url: url, service: service, telemetry: telemetry)
+            let health = await Self.reachable(node, url: url, service: service, telemetry: telemetry, tag: tags[node.id])
             guard !Task.isCancelled, config == saved else { return nil }
             if health == true {
                 var next = saved
@@ -381,17 +522,24 @@ private actor PacketTunnelRuntime {
     }
 
     private static func reachable(_ node: ProxyProfile, url: URL, service: DiagnosticsService,
-                                  telemetry: ClashTelemetry?) async -> Bool? {
+                                  telemetry: ClashTelemetry?, tag: String?) async -> Bool? {
+        if let telemetry, let tag {
+            do {
+                if try await telemetry.delay(outbound: tag, url: url, timeoutMS: 5000) != nil { return true }
+            } catch let error as FlyxMeshError {
+                if case .unavailable = error { return false }
+            } catch { return nil }
+        }
         if directlyTestable(node) {
             let result = await service.testNodeLatency(profile: node, delayTestURL: url, timeout: 5)
             if result.error == nil { return true }
             return result.latencyMS == nil ? false : nil
         }
-        return await telemetry?.reachable(outbound: node.name, url: url)
+        return nil
     }
 
     private static func directlyTestable(_ node: ProxyProfile) -> Bool {
-        ["https", "http"].contains(node.protocolName)
+        ["https", "http", "socks", "socks5"].contains(node.protocolName)
     }
 
     private func applyFailover(_ next: AppConfig, ifCurrent current: AppConfig) async {
@@ -405,8 +553,16 @@ private actor PacketTunnelRuntime {
 
     private func persist() {
         snapshot.updatedAt = Date()
-        do { try shared?.saveSnapshot(snapshot) }
-        catch { logs.log(.warning, "无法保存隧道状态 · \(error.localizedDescription)") }
+        do {
+            try shared?.saveSnapshot(snapshot)
+            #if canImport(WidgetKit)
+            let next = (snapshot.state, snapshot.engine, snapshot.mode, snapshot.activeNodeID, snapshot.activeNodeName, snapshot.activeFeedID)
+            if widgetState.map({ $0 == next }) != true {
+                widgetState = next
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+            #endif
+        } catch { logs.log(.warning, "无法保存隧道状态 · \(error.localizedDescription)") }
     }
 
     private static func proxySettings(port: UInt16, bypass: String) -> NEPacketTunnelNetworkSettings {
@@ -441,7 +597,7 @@ private final class ClashTelemetry: @unchecked Sendable {
         config.proxyConfigurations = []
         config.connectionProxyDictionary = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0]
         config.timeoutIntervalForRequest = 6
-        config.timeoutIntervalForResource = 6
+        config.timeoutIntervalForResource = 61
         session = URLSession(configuration: config)
     }
 
@@ -453,19 +609,31 @@ private final class ClashTelemetry: @unchecked Sendable {
         return try? JSONDecoder().decode(Status.self, from: data)
     }
 
-    func reachable(outbound: String, url: URL) async -> Bool? {
-        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/%"))
+    func delay(outbound: String, url: URL, timeoutMS: Int) async throws -> Int? {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         guard let name = outbound.addingPercentEncoding(withAllowedCharacters: allowed),
               var address = URLComponents(string: "http://127.0.0.1:\(port)") else { return nil }
         address.percentEncodedPath = "/proxies/\(name)/delay"
         address.queryItems = [URLQueryItem(name: "url", value: url.absoluteString),
-                              URLQueryItem(name: "timeout", value: "5000")]
-        guard let endpoint = address.url, let (data, response) = try? await session.data(for: makeRequest(endpoint)),
-              let status = (response as? HTTPURLResponse)?.statusCode else { return nil }
-        if status == 404 || status == 400 { return nil }
-        guard status == 200 else { return false }
-        let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        return result?["delay"] is NSNumber
+                              URLQueryItem(name: "timeout", value: String(timeoutMS))]
+        address.percentEncodedQuery = address.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let endpoint = address.url else { return nil }
+        var request = makeRequest(endpoint)
+        request.timeoutInterval = Double(timeoutMS) / 1000 + 1
+        let (data, response) = try await session.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { return nil }
+        if status == 400 || status == 404 { return nil }
+
+        struct DelayResponse: Decodable {
+            let delay: Int?
+            let message: String?
+        }
+        let result = try? JSONDecoder().decode(DelayResponse.self, from: data)
+        guard status == 200, let delay = result?.delay else {
+            let message = result?.message ?? "HTTP \(status)"
+            throw FlyxMeshError.unavailable("节点延迟测试失败 · \(message)")
+        }
+        return delay
     }
 
     private func makeRequest(_ url: URL) -> URLRequest {

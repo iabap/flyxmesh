@@ -123,7 +123,7 @@ final class StorageTests: XCTestCase {
             try await runtime.start(configuration: Data())
             XCTFail("An unlinked runtime started")
         } catch let error as FlyxMeshError {
-            XCTAssertEqual(error, .unavailable("Libbox is unavailable. Link Libbox.xcframework or use the built-in HTTPS engine."))
+            XCTAssertEqual(error, .unavailable("Libbox is unavailable. Link FlyxCore.xcframework or Libbox.xcframework."))
         }
         await runtime.stop()
         #endif

@@ -70,9 +70,6 @@ public struct BackupData: Codable, Equatable, Sendable {
 
     public init(config: AppConfig, includeSecrets: Bool) {
         engine = config.engine.rawValue
-        if config.engine == .singbox, let saved = config.desktopEngine, ["mihomo", "xray"].contains(saved) {
-            engine = saved
-        }
         mode = config.mode
         delayTestURL = config.delayTestURL.isEmpty ? nil : config.delayTestURL
         autoFailover = config.autoFailover ? true : nil
@@ -207,7 +204,7 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
         guard format == Self.currentFormat, version == Self.currentVersion else {
             throw FlyxMeshError.invalid("Unsupported backup format or version")
         }
-        guard ["https", "singbox", "mihomo", "xray"].contains(data.engine), ["", "light", "dark"].contains(data.theme),
+        guard ProxyEngine(rawValue: data.engine) != nil, ["", "light", "dark"].contains(data.theme),
               validPort(data.httpPort), validPort(data.socksPort), data.httpPort != data.socksPort,
               data.ruleFallback == "auto" || RuleFallback(rawValue: data.ruleFallback) != nil else {
             throw FlyxMeshError.invalid("Invalid backup engine, theme, ports, or fallback")
@@ -251,8 +248,8 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
         let data = try validated()
         var next = config
         var summary = BackupRestoreSummary()
-        next.engine = data.engine == "https" ? .https : .singbox
-        next.desktopEngine = ["mihomo", "xray"].contains(data.engine) ? data.engine : nil
+        next.engine = ProxyEngine(rawValue: data.engine) ?? .https
+        next.desktopEngine = nil
         next.mode = data.mode
         next.theme = ThemePreference(rawValue: data.theme) ?? .system
         next.delayTestURL = data.delayTestURL ?? ""

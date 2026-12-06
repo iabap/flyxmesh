@@ -14,7 +14,18 @@ public enum FlyxMeshError: LocalizedError, Equatable {
     }
 }
 
-public enum ProxyEngine: String, Codable, CaseIterable, Sendable { case https, singbox }
+public enum ProxyEngine: String, Codable, CaseIterable, Sendable {
+    case https, mihomo, singbox, xray
+
+    public var shortTitle: String {
+        switch self {
+        case .https: "HTTPS"
+        case .mihomo: "Mihomo"
+        case .singbox: "sing-box"
+        case .xray: "Xray"
+        }
+    }
+}
 public enum RoutingMode: String, Codable, CaseIterable, Sendable { case rule, global, direct }
 public enum RuleFallback: String, Codable, CaseIterable, Sendable { case followFeed = "", proxy, direct }
 public enum ThemePreference: String, Codable, CaseIterable, Sendable { case system, light, dark }
@@ -86,6 +97,25 @@ public struct ProxyProfile: Codable, Identifiable, Equatable, Sendable {
                   outboundJSON: try c.decodeIfPresent(Data.self, forKey: .outboundJSON))
     }
 
+    public func isCompatible(with engine: ProxyEngine) -> Bool {
+        let kind = protocolName.lowercased()
+        switch engine {
+        case .https:
+            return kind == "https" || kind.isEmpty
+        case .mihomo:
+            if source == "clash" || ["", "http", "https", "socks", "socks5"].contains(kind) { return true }
+            guard ["vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria2", "anytls", "snell", "tuic"].contains(kind) else {
+                return false
+            }
+            return outboundJSON != nil || rawURI.flatMap { try? ShareURIParser.parse($0) } != nil
+        case .singbox:
+            return kind != "snell" && (outboundJSON != nil || ["", "http", "https", "socks", "socks5"].contains(kind))
+        case .xray:
+            return ["", "http", "https", "socks", "socks5", "vless", "vmess", "trojan", "ss", "shadowsocks"].contains(kind)
+                && (try? XrayConfigCompiler.outbound(for: self)) != nil
+        }
+    }
+
     public func normalized() throws -> Self {
         var value = self
         value.host = canonicalHost(host.trimmed)
@@ -141,6 +171,7 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
     public var attemptedAt: Date?
     public var syncError: String?
     public var groups: [PolicyGroup]
+    public var clashGroups: [PolicyGroup]?
     public var rules: [FeedRule]
     public var defaultAction: RuleAction?
     public var defaultTarget: String?
@@ -148,7 +179,8 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
     public init(id: String = UUID().uuidString, name: String, url: String? = nil, kind: String = "",
                 meta: SubscriptionMeta? = nil, autoSync: Bool = false, syncedAt: Date? = nil,
                 attemptedAt: Date? = nil, syncError: String? = nil, groups: [PolicyGroup] = [],
-                rules: [FeedRule] = [], defaultAction: RuleAction? = nil, defaultTarget: String? = nil) {
+                rules: [FeedRule] = [], defaultAction: RuleAction? = nil, defaultTarget: String? = nil,
+                clashGroups: [PolicyGroup]? = nil) {
         self.id = id
         self.name = name
         self.url = url
@@ -159,6 +191,7 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
         self.attemptedAt = attemptedAt
         self.syncError = syncError
         self.groups = groups
+        self.clashGroups = clashGroups
         self.rules = rules
         self.defaultAction = defaultAction
         self.defaultTarget = defaultTarget
@@ -166,6 +199,7 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, url, kind, groups, rules
+        case clashGroups = "clash_groups"
         case meta = "subscription", autoSync = "auto_sync", syncedAt = "synced_at"
         case attemptedAt = "attempted_at", syncError = "sync_error"
         case defaultAction = "default_action", defaultTarget = "default_target"
@@ -235,7 +269,54 @@ public struct AppConfig: Codable, Equatable, Sendable {
     }
 
     public var activeProfile: ProxyProfile? {
-        profiles.first { $0.id == active } ?? profiles.first
+        activeProfile(for: engine)
+    }
+
+    public func activeProfile(for engine: ProxyEngine) -> ProxyProfile? {
+        let candidates = profiles(for: engine)
+        if let selected = profiles.first(where: { $0.id == active }) {
+            if candidates.contains(where: { $0.id == selected.id }) { return selected }
+            if let match = candidates.first(where: { $0.feed == selected.feed && $0.name == selected.name }) {
+                return match
+            }
+        }
+        if let activeFeedID, let first = candidates.first(where: { $0.feed == activeFeedID }) { return first }
+        return candidates.first
+    }
+
+    public func profiles(for engine: ProxyEngine) -> [ProxyProfile] {
+        let order: [String]
+        switch engine {
+        case .https: order = ["flyx", "clash", "singbox", "xray", "share"]
+        case .mihomo: order = ["clash", "flyx", "xray", "share", "singbox"]
+        case .singbox: order = ["singbox", "clash", "xray", "share", "flyx"]
+        case .xray: order = ["xray", "share", "singbox", "clash", "flyx"]
+        }
+        let compatible = profiles.filter { $0.isCompatible(with: engine) }
+        let rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) })
+        var preferred: [String: Int] = [:]
+        for profile in compatible where !profile.feed.isEmpty {
+            let priority = rank[profile.source] ?? order.count
+            preferred[profile.feed] = min(preferred[profile.feed] ?? priority, priority)
+        }
+        return compatible.filter {
+            $0.feed.isEmpty || (rank[$0.source] ?? order.count) == preferred[$0.feed]
+        }
+    }
+
+    public func groups(for engine: ProxyEngine, feed: SubscriptionFeed) -> [PolicyGroup] {
+        switch engine {
+        case .https: return []
+        case .mihomo:
+            return feed.clashGroups ?? (feed.kind == "clash" || feed.kind == "singbox" ? feed.groups : [])
+        case .singbox:
+            if feed.kind == "flyx", !profiles.contains(where: { $0.feed == feed.id && $0.source == "singbox" }) {
+                return feed.clashGroups ?? feed.groups
+            }
+            return feed.groups
+        case .xray:
+            return feed.clashGroups ?? feed.groups
+        }
     }
 
     public var activeFeed: SubscriptionFeed? {

@@ -70,7 +70,7 @@ extension RoutingMode {
 }
 
 extension ProxyEngine {
-    var title: String { self == .https ? "内置 HTTPS" : "sing-box" }
+    var title: String { self == .https ? "内置 HTTPS" : shortTitle }
 }
 
 extension SubscriptionFormat {

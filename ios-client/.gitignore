@@ -1,0 +1,7 @@
+.derivedData/
+.derivedData-*/
+dist/
+xcuserdata/
+Packages/FlyxMeshKit/FlyxCore.xcframework/
+Packages/FlyxMeshKit/Libbox.xcframework/
+Packages/FlyxMeshKit/build/

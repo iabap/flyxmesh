@@ -20,6 +20,12 @@ public struct SubscriptionImport: Equatable, Sendable {
     public var bodies: [SubscriptionFormat: Data]
     public var formatErrors: [SubscriptionFormat: String]
 
+    public func saveBodies(to store: SharedStore) throws {
+        for (format, body) in bodies {
+            try store.saveFeedBody(body, feedID: feed.id, format: format)
+        }
+    }
+
     /// Applies a successful sync while retaining the feed's ID, custom rules, and user-set IP pins.
     public func apply(to config: inout AppConfig, now: Date = Date()) {
         let index = config.feeds.firstIndex { $0.id == feed.id }
@@ -35,10 +41,12 @@ public struct SubscriptionImport: Equatable, Sendable {
             var profile = input
             let matches = previous.filter { $0.name == input.name && $0.host == input.host &&
                 $0.port == input.port && $0.sni == input.sni && $0.protocolName == input.protocolName }
-            let match = previous.first { $0.id == input.id } ?? (matches.count == 1 ? matches.first : nil)
+            let sameSource = matches.filter { $0.source == input.source }
+            let match = previous.first { $0.id == input.id } ?? (sameSource.count == 1 ? sameSource.first : nil)
+                ?? (matches.count == 1 && matches.first?.source == "share" ? matches.first : nil)
             if let match {
                 if !match.upstreamIP.isEmpty { profile.upstreamIP = match.upstreamIP }
-                if match.id == previousActive?.id { config.active = profile.id }
+                if match.id == previousActive?.id, profile.isCompatible(with: config.engine) { config.active = profile.id }
             }
             return profile
         }
@@ -56,9 +64,9 @@ public struct SubscriptionService: Sendable {
     public func pull(_ link: String, format: SubscriptionFormat? = nil, existingFeed: SubscriptionFeed? = nil) async throws -> SubscriptionImport {
         let source = try subscriptionURL(link)
         guard let url = source.url else { throw FlyxMeshError.invalid("Invalid subscription URL") }
-        if format == .pxlocal || format == nil && isFLYXURL(source) {
+        if format == .pxlocal || isFLYXURL(source) {
             let canonical = flyxURL(source, format: "pxlocal")
-            let formats: [SubscriptionFormat] = [.pxlocal, .singbox, .base64]
+            let formats = SubscriptionFormat.allCases
             let variants = try await withThrowingTaskGroup(of: Variant.self, returning: [Variant].self) { group in
                 for format in formats {
                     group.addTask {
@@ -88,18 +96,21 @@ public struct SubscriptionService: Sendable {
             let share = variants.first(where: { $0.format == .base64 })?.parsed
             var parsed = primary
             // Keep each core's node identity, even when two formats describe the same upstream.
-            parsed.profiles += singbox?.profiles ?? share?.profiles ?? []
+            let clash = variants.first(where: { $0.format == .clash })?.parsed
+            parsed.profiles += (clash?.profiles ?? []) + (singbox?.profiles ?? []) + (share?.profiles ?? [])
             parsed.groups = singbox?.groups ?? []
-            if parsed.rules.isEmpty { parsed.rules = singbox?.rules ?? [] }
-            if parsed.defaultAction == nil {
-                parsed.defaultAction = singbox?.defaultAction
-                parsed.defaultTarget = singbox?.defaultTarget
+            if parsed.rules.isEmpty {
+                parsed.rules = [singbox?.rules, clash?.rules].compactMap { $0 }.first { !$0.isEmpty } ?? []
             }
-            if parsed.meta == nil { parsed.meta = singbox?.meta ?? share?.meta }
+            if parsed.defaultAction == nil, let routing = [singbox, clash].compactMap({ $0 }).first(where: { $0.defaultAction != nil }) {
+                parsed.defaultAction = routing.defaultAction
+                parsed.defaultTarget = routing.defaultTarget
+            }
+            if parsed.meta == nil { parsed.meta = singbox?.meta ?? clash?.meta ?? share?.meta }
             let bodies = Dictionary(uniqueKeysWithValues: variants.compactMap { item in item.body.map { (item.format, $0) } })
             let errors = Dictionary(uniqueKeysWithValues: variants.compactMap { item in item.error.map { (item.format, $0) } })
             return assemble(parsed, bodies: bodies, kind: "flyx", url: canonical.string, name: canonical.host ?? "",
-                            id: existingFeed?.id, autoSync: existingFeed?.autoSync ?? true, errors: errors)
+                            id: existingFeed?.id, autoSync: existingFeed?.autoSync ?? true, errors: errors, clashGroups: clash?.groups)
         }
 
         let (body, headers) = try await download(url, format: format ?? .clash, flyx: false)
@@ -134,7 +145,7 @@ public struct SubscriptionService: Sendable {
             if object["nodes"] != nil || object["profiles"] != nil { return .pxlocal }
             throw FlyxMeshError.invalid("Unrecognized JSON subscription")
         }
-        if text.range(of: #"(?m)^\s*(?:proxies|proxy-groups)\s*:"#, options: .regularExpression) != nil { return .clash }
+        if text.range(of: #"(?m)^\s*(?:proxies|proxy-groups|proxy-providers|rule-providers|rules)\s*:"#, options: .regularExpression) != nil { return .clash }
         return .base64
     }
 
@@ -144,7 +155,8 @@ public struct SubscriptionService: Sendable {
         case .pxlocal: return try FLYXSubscriptionParser.parse(data, headers: headers)
         case .singbox: parsed = try SingboxParser.parse(data)
         case .clash: parsed = try ClashYAMLParser.parse(data)
-        case .base64: parsed = try ShareURIParser.parseSubscription(data)
+        case .base64:
+            parsed = try XrayConfigCompiler.parseSubscription(data)
         }
         parsed.meta = FLYXSubscriptionParser.withHeaders(parsed.meta, headers: headers)
         return parsed
@@ -152,11 +164,12 @@ public struct SubscriptionService: Sendable {
 
     private func assemble(_ parsed: ParsedSubscription, bodies: [SubscriptionFormat: Data], kind: String,
                           url: String?, name: String, id: String?, autoSync: Bool,
-                          errors: [SubscriptionFormat: String] = [:]) -> SubscriptionImport {
+                          errors: [SubscriptionFormat: String] = [:], clashGroups: [PolicyGroup]? = nil) -> SubscriptionImport {
         let id = id ?? url.map { stableID("subscription\0" + $0) } ?? UUID().uuidString
         let feed = SubscriptionFeed(id: id, name: parsed.name.trimmed.isEmpty ? name : parsed.name, url: url, kind: kind,
                                     meta: parsed.meta, autoSync: autoSync, groups: parsed.groups, rules: parsed.rules,
-                                    defaultAction: parsed.defaultAction, defaultTarget: parsed.defaultTarget)
+                                    defaultAction: parsed.defaultAction, defaultTarget: parsed.defaultTarget,
+                                    clashGroups: clashGroups ?? (kind == "clash" ? parsed.groups : nil))
         var seen = Set<String>()
         let profiles: [ProxyProfile] = parsed.profiles.compactMap { node in
             var node = node

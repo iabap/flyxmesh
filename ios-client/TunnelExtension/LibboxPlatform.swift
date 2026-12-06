@@ -1,7 +1,11 @@
-#if canImport(Libbox)
+#if canImport(FlyxCore) || canImport(Libbox)
 import FlyxMeshKit
 import Foundation
+#if canImport(FlyxCore)
+import FlyxCore
+#else
 import Libbox
+#endif
 import Network
 import NetworkExtension
 

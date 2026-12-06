@@ -22,7 +22,7 @@ struct OverviewView: View {
 
     private var header: some View {
         HStack(spacing: 9) {
-            FlyxBrandMark()
+            FlyxBrandMark(color: FlyxTheme.accent)
                 .frame(width: 39, height: 39)
                 .background(FlyxTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
             Text("FlyxMesh")
@@ -39,7 +39,7 @@ struct OverviewView: View {
                     }
                 }
             } label: {
-                FlyxBadge(title: store.config.engine == .https ? "HTTPS" : "sing-box", tone: FlyxTheme.accent,
+                FlyxBadge(title: store.config.engine.shortTitle, tone: FlyxTheme.accent,
                           symbol: "cpu")
             }
             .accessibilityLabel("切换内核")
@@ -102,7 +102,7 @@ struct OverviewView: View {
     }
 
     private var activeNodeCaption: String {
-        if store.activeGroup != nil { return "策略组 · \(store.config.activeFeed?.name ?? "sing-box")" }
+        if store.activeGroup != nil { return "策略组 · \(store.config.activeFeed?.name ?? store.config.engine.shortTitle)" }
         guard let profile = store.activeProfile else { return "当前节点" }
         return [profile.protocolName.uppercased(),
                 store.config.feeds.first(where: { $0.id == profile.feed })?.name ?? "手动节点"].joined(separator: " · ")
@@ -262,23 +262,41 @@ struct EnginePicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             Picker("代理内核", selection: Binding(get: { store.config.engine }, set: store.setEngine)) {
-                ForEach(ProxyEngine.allCases, id: \.self) { Text($0.title).tag($0) }
+                ForEach(ProxyEngine.allCases, id: \.self) { Text($0.shortTitle).tag($0) }
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("engine.picker")
-            HStack {
-                FlyxBadge(title: store.isLibboxAvailable ? "Libbox 已集成" : "未集成 Libbox",
-                          tone: store.isLibboxAvailable ? FlyxTheme.good : FlyxTheme.textMuted, symbol: "cpu")
-                if store.config.engine == .singbox {
-                    Text(store.tunnel.isSimulatorLocalMode ? "模拟器请使用内置 HTTPS" :
-                         store.isLibboxAvailable ? "支持多协议 TUN" : "请构建 Libbox 或切回内置 HTTPS")
-                        .font(.caption2)
-                        .foregroundStyle(FlyxTheme.textMuted)
-                }
+            CoreStatusBadges()
+            if store.tunnel.isSimulatorLocalMode, store.config.engine != .https {
+                Text("模拟器连接使用内置 HTTPS。")
+                    .font(.caption2).foregroundStyle(FlyxTheme.textMuted)
             }
             Toggle("自动故障转移", isOn: Binding(get: { store.config.autoFailover }, set: store.setAutoFailover))
                 .font(.subheadline)
                 .accessibilityIdentifier("engine.autoFailover")
+        }
+    }
+}
+
+struct CoreStatusBadges: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let bundled = FlyxCoreAvailability.isMihomoLinked && FlyxCoreAvailability.isXrayLinked
+            FlyxBadge(title: bundled ? "FlyxCore 已集成" : "未集成 FlyxCore",
+                      tone: bundled ? FlyxTheme.good : FlyxTheme.textMuted, symbol: "cpu")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) { versions }
+                VStack(alignment: .leading, spacing: 4) { versions }
+            }
+        }
+    }
+
+    private var versions: some View {
+        ForEach([ProxyEngine.mihomo, .singbox, .xray], id: \.self) { engine in
+            let version = engine.coreVersion.map { $0.hasPrefix("v") ? $0 : "v" + $0 }
+            FlyxBadge(title: "\(engine.shortTitle) \(version ?? "未集成")",
+                      tone: engine.isLinked ? FlyxTheme.accent : FlyxTheme.textMuted)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 }

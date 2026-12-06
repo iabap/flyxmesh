@@ -56,7 +56,8 @@ final class TunnelController {
         operationInProgress = true
         defer { operationInProgress = false }
         snapshot = TunnelSnapshot(state: .starting, engine: config.engine, mode: config.mode,
-                                  activeNodeID: config.activeProfile?.id, activeNodeName: config.activeProfile?.name)
+                                  activeNodeID: config.activeProfile?.id, activeNodeName: config.activeProfile?.name,
+                                  activeFeedID: config.activeFeed?.id)
         minimumFailureDate = snapshot.updatedAt
         recentConnections = []
         do {
@@ -91,8 +92,8 @@ final class TunnelController {
             guard SharedStore.resolvedAppGroup() != nil else {
                 throw FlyxMeshError.unavailable("请为主应用与隧道扩展配置 App Group。")
             }
-            if config.engine == .singbox, !LibboxBridge.isLibboxLinked {
-                throw FlyxMeshError.unavailable("未集成 Libbox，请切换到内置 HTTPS。")
+            guard config.engine.isLinked else {
+                throw FlyxMeshError.unavailable("未集成 \(config.engine.shortTitle)，请切换内核。")
             }
             let selected = try await configuredManager()
             guard let session = selected.connection as? NETunnelProviderSession else {
@@ -158,6 +159,7 @@ final class TunnelController {
             snapshot.mode = config.mode
             snapshot.activeNodeID = config.activeProfile?.id
             snapshot.activeNodeName = config.activeProfile?.name
+            snapshot.activeFeedID = config.activeFeed?.id
             updateSimulatorSnapshot()
             #else
             let result = try await send(request)
@@ -198,6 +200,20 @@ final class TunnelController {
         #endif
     }
 
+    func testDelay(_ profile: ProxyProfile, engine: ProxyEngine, url: URL, timeoutMS: Int) async -> NodeLatencyResult? {
+        #if targetEnvironment(simulator)
+        return nil
+        #else
+        guard isRunning, snapshot.engine == engine, engine == .mihomo || engine == .singbox else { return nil }
+        if let feedID = snapshot.activeFeedID, !profile.feed.isEmpty, profile.feed != feedID { return nil }
+        let request = TunnelIPC.Request(command: .testDelay, nodeID: profile.id,
+                                        testURL: url.absoluteString, timeoutMS: timeoutMS)
+        guard let response = try? await send(request, allowError: true),
+              response.delayMS != nil || response.error != nil else { return nil }
+        return NodeLatencyResult(profileID: profile.id, latencyMS: response.delayMS, error: response.error)
+        #endif
+    }
+
     func setOnDemand(_ enabled: Bool) async throws {
         #if !targetEnvironment(simulator)
         guard !operationInProgress else { return }
@@ -227,7 +243,7 @@ final class TunnelController {
         loadingManager = true
         defer { loadingManager = false }
         do {
-            let providerID = Self.resolvedProviderBundleIdentifier()
+            let providerID = TunnelBundle.providerIdentifier()
             manager = try await NETunnelProviderManager.loadAllFromPreferences().first {
                 Self.matchesProvider($0, identifier: providerID)
             }
@@ -238,29 +254,12 @@ final class TunnelController {
         }
     }
 
-    private static func resolvedProviderBundleIdentifier() -> String {
-        if let plugins = Bundle.main.builtInPlugInsURL,
-           let items = try? FileManager.default.contentsOfDirectory(at: plugins, includingPropertiesForKeys: nil) {
-            let preferred = "FlyxMeshTunnel.appex"
-            let extensions = items.filter { $0.pathExtension == "appex" && $0.lastPathComponent != preferred }
-                .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            for url in [plugins.appendingPathComponent(preferred)] + extensions {
-                guard let bundle = Bundle(url: url),
-                      let info = bundle.object(forInfoDictionaryKey: "NSExtension") as? [String: Any],
-                      info["NSExtensionPointIdentifier"] as? String == "com.apple.networkextension.packet-tunnel",
-                      let identifier = bundle.bundleIdentifier else { continue }
-                return identifier
-            }
-        }
-        return "\(Bundle.main.bundleIdentifier ?? "io.flyxmesh.ios").tunnel"
-    }
-
     private static func matchesProvider(_ manager: NETunnelProviderManager, identifier: String) -> Bool {
         (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == identifier
     }
 
     private func configuredManager() async throws -> NETunnelProviderManager {
-        let providerID = Self.resolvedProviderBundleIdentifier()
+        let providerID = TunnelBundle.providerIdentifier()
         let selected: NETunnelProviderManager
         if let manager { selected = manager }
         else {
@@ -332,7 +331,7 @@ final class TunnelController {
         }
     }
 
-    private func send(_ request: TunnelIPC.Request) async throws -> TunnelIPC.Response {
+    private func send(_ request: TunnelIPC.Request, allowError: Bool = false) async throws -> TunnelIPC.Response {
         guard let session = manager?.connection as? NETunnelProviderSession,
               [.connected, .reasserting].contains(session.status) else {
             throw FlyxMeshError.unavailable("VPN 隧道未连接。")
@@ -345,7 +344,7 @@ final class TunnelController {
                         guard let reply else { throw FlyxMeshError.unavailable("VPN 隧道未响应。") }
                         let response = try TunnelIPC.Response.decode(reply)
                         guard response.id == request.id else { throw FlyxMeshError.invalid("VPN 响应编号不匹配。") }
-                        if let error = response.error { throw FlyxMeshError.unavailable(error) }
+                        if let error = response.error, !allowError { throw FlyxMeshError.unavailable(error) }
                         return response
                     })
                 }

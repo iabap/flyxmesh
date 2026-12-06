@@ -2,6 +2,9 @@ import FlyxMeshKit
 import Foundation
 import Network
 import Observation
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 enum FlyxTab: String {
     case overview, nodes, diagnostics, subscriptions, more
@@ -60,24 +63,22 @@ final class AppStore {
     @ObservationIgnored private var batchTask: Task<Void, Never>?
     @ObservationIgnored private var bandwidthTask: Task<Void, Never>?
     @ObservationIgnored private var matrixTask: Task<Void, Never>?
-    @ObservationIgnored private var matrixRunID: UUID?
     @ObservationIgnored private var bandwidthRunID: UUID?
     @ObservationIgnored private var diagnosticRevision = UUID()
 
     var activeProfile: ProxyProfile? {
-        if tunnel.isRunning, let id = tunnel.snapshot.activeNodeID,
-           let profile = config.profiles.first(where: { $0.id == id }) {
+        if tunnel.isRunning, tunnel.snapshot.engine == config.engine, let id = tunnel.snapshot.activeNodeID,
+           let profile = config.profiles(for: config.engine).first(where: { $0.id == id }) {
             return profile
         }
         return config.activeProfile
     }
 
     var activeGroup: PolicyGroup? {
-        guard config.engine == .singbox else { return nil }
-        return config.activeFeed?.groups.first { $0.name == config.selectedGroup }
+        guard let feed = config.activeFeed else { return nil }
+        return config.groups(for: config.engine, feed: feed).first { $0.name == config.selectedGroup }
     }
 
-    var isLibboxAvailable: Bool { LibboxBridge.isLibboxLinked }
     var recentConnections: [ConnectionRecord] { connectionsPaused ? frozenConnections : tunnel.recentConnections }
     var logs: [LogEntry] {
         (localLogs + tunnel.providerLogs.filter { $0.date >= logsClearedAt }).sorted { $0.date < $1.date }
@@ -98,15 +99,21 @@ final class AppStore {
             logStore.log(.error, "无法打开配置目录 · \(error.localizedDescription)")
         }
         tunnel = TunnelController(shared: shared, logs: logStore)
-        nodeDiagnostics = NodeDiagnosticCore(directory: shared?.directory.appendingPathComponent("node-diagnostics", isDirectory: true),
-                                             logs: logStore)
+        nodeDiagnostics = NodeDiagnosticCore(shared: shared)
         localLogs = logStore.entries
     }
 
     func run() async {
         async let updates: Void = tunnel.runUpdates()
         async let scheduledWork: Void = runScheduledWork()
+        var widgetState: (TunnelSnapshot.State, ProxyEngine, RoutingMode, String?, String?, String?)?
         while !Task.isCancelled {
+            let snapshot = tunnel.snapshot
+            let next = (snapshot.state, snapshot.engine, snapshot.mode, snapshot.activeNodeID, snapshot.activeNodeName, snapshot.activeFeedID)
+            if widgetState.map({ $0 == next }) != true {
+                widgetState = next
+                reloadWidgets()
+            }
             localLogs = logStore.entries
             do { try await Task.sleep(for: .seconds(1)) }
             catch { break }
@@ -136,7 +143,14 @@ final class AppStore {
     }
 
     func setEngine(_ engine: ProxyEngine) {
-        updateConfig { $0.engine = engine }
+        updateConfig {
+            guard $0.engine != engine else { return }
+            $0.engine = engine
+            if let feed = $0.activeFeed, let selected = $0.selectedGroup,
+               !$0.groups(for: engine, feed: feed).contains(where: { $0.name == selected }) {
+                $0.selectedGroup = nil
+            }
+        }
     }
 
     func setMode(_ mode: RoutingMode) {
@@ -154,8 +168,8 @@ final class AppStore {
 
     func setOnDemand(_ enabled: Bool) async {
         do {
-            if enabled, config.engine == .singbox, !isLibboxAvailable {
-                throw FlyxMeshError.unavailable("请先集成 Libbox 或切换到内置 HTTPS。")
+            if enabled, !config.engine.isLinked {
+                throw FlyxMeshError.unavailable("未集成 \(config.engine.shortTitle)，请切换内核。")
             }
             try await tunnel.setOnDemand(enabled)
         } catch { report(error, title: "按需 VPN 设置失败") }
@@ -180,7 +194,7 @@ final class AppStore {
     }
 
     func selectNode(_ node: ProxyProfile) {
-        guard config.profiles.contains(where: { $0.id == node.id }) else { return }
+        guard config.profiles(for: config.engine).contains(where: { $0.id == node.id }) else { return }
         FlyxFeedback.tap()
         updateConfig(request: .init(command: .switchNode, nodeID: node.id)) {
             Self.select(node, in: &$0)
@@ -197,7 +211,10 @@ final class AppStore {
         updateConfig {
             $0.activeFeedID = feed.id
             $0.selectedGroup = group.name
-            if let member { $0.groupSelections[group.name] = member }
+            if let member {
+                $0.groupSelections[group.name] = member
+                if $0.engine == .xray { $0.xrayGroups[group.name] = member }
+            }
         }
     }
 
@@ -254,8 +271,10 @@ final class AppStore {
         guard !testingNodes.contains(node.id) else { return }
         testingNodes.insert(node.id)
         defer { testingNodes.remove(node.id) }
-        let result = await Self.measure(node, url: delayURL, core: nodeDiagnostics)
-        guard !Task.isCancelled, config.profiles.contains(node) else { return }
+        let engine = config.engine
+        let url = delayURL
+        let result = await measure(node, engine: engine, url: url)
+        guard !Task.isCancelled, config.engine == engine, delayURL == url, config.profiles.contains(node) else { return }
         latencies[node.id] = result
         FlyxFeedback.completed(result.error == nil)
     }
@@ -264,7 +283,7 @@ final class AppStore {
         guard batchTask == nil, !profiles.isEmpty else { return }
         let profiles = profiles.filter { !testingNodes.contains($0.id) }
         guard !profiles.isEmpty else { return }
-        let core = nodeDiagnostics
+        let engine = config.engine
         let url = delayURL
         batchProgress = (0, profiles.count)
         testingNodes.formUnion(profiles.map(\.id))
@@ -276,9 +295,9 @@ final class AppStore {
             }
             await withTaskGroup(of: (ProxyProfile, NodeLatencyResult).self) { group in
                 var remaining = profiles.makeIterator()
-                for _ in 0..<min(6, profiles.count) {
+                for _ in 0..<min(4, profiles.count) {
                     if let profile = remaining.next() {
-                        group.addTask { (profile, await Self.measure(profile, url: url, core: core)) }
+                        group.addTask { (profile, await self.measure(profile, engine: engine, url: url)) }
                     }
                 }
                 var completed = 0
@@ -287,12 +306,12 @@ final class AppStore {
                         group.cancelAll()
                         break
                     }
-                    if config.profiles.contains(profile) { latencies[profile.id] = result }
+                    if config.engine == engine, delayURL == url, config.profiles.contains(profile) { latencies[profile.id] = result }
                     testingNodes.remove(profile.id)
                     completed += 1
                     batchProgress = (completed, profiles.count)
                     if let next = remaining.next() {
-                        group.addTask { (next, await Self.measure(next, url: url, core: core)) }
+                        group.addTask { (next, await self.measure(next, engine: engine, url: url)) }
                     }
                 }
             }
@@ -302,15 +321,12 @@ final class AppStore {
 
     func cancelBatch() { batchTask?.cancel() }
 
-    private nonisolated static func measure(_ profile: ProxyProfile, url: URL,
-                                            core: NodeDiagnosticCore) async -> NodeLatencyResult {
-        do {
-            return try await core.run([profile]) { service in
-                await service.testNodeLatency(profile: profile, delayTestURL: url)
-            }
-        } catch {
-            return NodeLatencyResult(profileID: profile.id, error: LogStore.redact(error.localizedDescription))
+    private func measure(_ profile: ProxyProfile, engine: ProxyEngine, url: URL) async -> NodeLatencyResult {
+        let timeoutMS = 8_000
+        if let live = await tunnel.testDelay(profile, engine: engine, url: url, timeoutMS: timeoutMS) {
+            return live
         }
+        return await nodeDiagnostics.testDelay(profile, engine: engine, url: url, timeoutMS: timeoutMS)
     }
 
     func testBandwidth(_ profile: ProxyProfile) {
@@ -318,6 +334,7 @@ final class AppStore {
         bandwidthNodeID = profile.id
         bandwidthProgress = nil
         let core = nodeDiagnostics
+        let engine = config.engine
         let runID = UUID()
         bandwidthRunID = runID
         let onProgress: @Sendable (BandwidthTestResult) -> Void = { [weak self] progress in
@@ -335,11 +352,11 @@ final class AppStore {
                 bandwidthRunID = nil
             }
             do {
-                let result = try await core.run([profile]) { service in
+                let result = try await core.run(profile, engine: engine) { service in
                     try await service.runBandwidthTest(profile: profile, onProgress: onProgress)
                 }
                 try Task.checkCancellation()
-                if config.profiles.contains(profile) { bandwidths[profile.id] = result }
+                if config.engine == engine, config.profiles.contains(profile) { bandwidths[profile.id] = result }
                 FlyxFeedback.completed()
             } catch {
                 if !Task.isCancelled { report(error, title: "带宽测试失败") }
@@ -455,7 +472,13 @@ final class AppStore {
     }
 
     func handleDeepLink(_ url: URL) {
-        guard url.scheme?.lowercased() == "flyxmesh", url.host?.lowercased() == "import",
+        guard url.scheme?.lowercased() == "flyxmesh" else { return }
+        if url.host?.lowercased() == "toggle" {
+            tab = .overview
+            Task { await toggleConnection() }
+            return
+        }
+        guard url.host?.lowercased() == "import",
               let address = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "url" })?.value,
               FlyxFormat.webURL(address) != nil else {
@@ -617,36 +640,31 @@ final class AppStore {
         comparing = true
         matrixRows = []
         let core = nodeDiagnostics
+        let engine = config.engine
         let nodes = Array(nodes.prefix(8))
-        let runID = UUID()
-        matrixRunID = runID
-        let onUpdate: @Sendable (NodeMatrixRow) -> Void = { [weak self] row in
-            Task { @MainActor in
-                guard let self, self.matrixRunID == runID, !self.matrixRows.contains(where: { $0.id == row.id }) else { return }
-                self.matrixRows.append(row)
-            }
-        }
         matrixTask = Task {
             defer {
                 comparing = false
                 matrixTask = nil
-                matrixRunID = nil
             }
-            do {
-                let results = try await core.run(nodes) { service in
-                    await service.runNodeMatrix(profiles: nodes, onUpdate: onUpdate)
+            await withTaskGroup(of: (Int, NodeMatrixRow).self) { group in
+                var remaining = Array(nodes.enumerated()).makeIterator()
+                for _ in 0..<min(3, nodes.count) {
+                    if let (index, node) = remaining.next() {
+                        group.addTask { (index, await core.matrixRow(node, engine: engine)) }
+                    }
                 }
-                try Task.checkCancellation()
-                matrixRows = results
-                FlyxFeedback.completed()
-            } catch {
-                if !Task.isCancelled {
-                    // Preserve a row for each node, including unsupported configurations.
-                    let reason = LogStore.redact(error.localizedDescription)
-                    matrixRows = nodes.map { NodeMatrixRow(profileID: $0.id, nodeName: $0.name, error: reason) }
-                    FlyxFeedback.completed(false)
+                var ordered: [Int: NodeMatrixRow] = [:]
+                for await (index, result) in group {
+                    guard !Task.isCancelled else { break }
+                    ordered[index] = result
+                    matrixRows = nodes.indices.compactMap { ordered[$0] }
+                    if let (index, node) = remaining.next() {
+                        group.addTask { (index, await core.matrixRow(node, engine: engine)) }
+                    }
                 }
             }
+            if !Task.isCancelled { FlyxFeedback.completed() }
         }
     }
 
@@ -719,8 +737,17 @@ final class AppStore {
             next.ruleFallback != config.ruleFallback || next.customRules != config.customRules {
             invalidateExitDiagnostics()
         }
+        if next.engine != config.engine {
+            cancelBatch()
+            cancelComparison()
+            cancelBandwidth()
+            latencies = [:]
+            bandwidths = [:]
+            matrixRows = []
+        }
         if next.delayTestURL != config.delayTestURL { latencies = [:] }
         config = next
+        reloadWidgets()
         guard reload else { return }
         pendingReload = pendingReload == nil ? request : .init(command: .reloadConfig)
         guard reloadTask == nil else { return }
@@ -731,6 +758,12 @@ final class AppStore {
                 await tunnel.updateConfig(config, request: request)
             }
         }
+    }
+
+    private func reloadWidgets() {
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
     }
 
     private func runScheduledWork() async {
@@ -779,7 +812,7 @@ final class AppStore {
                 continue
             }
             if failingID == active.id {
-                let candidates = config.profiles.filter {
+                let candidates = config.profiles(for: config.engine).filter {
                     $0.id != active.id && ["http", "https"].contains($0.protocolName)
                 }.sorted {
                     ($0.feed == active.feed ? 0 : 1, $0.name) < ($1.feed == active.feed ? 0 : 1, $1.name)

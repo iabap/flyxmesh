@@ -8,6 +8,7 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
     public var mode: RoutingMode
     public var activeNodeID: String?
     public var activeNodeName: String?
+    public var activeFeedID: String?
     public var localProxyPort: UInt16?
     public var startedAt: Date?
     public var updatedAt: Date
@@ -16,7 +17,7 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
     public var lastError: String?
 
     public init(state: State = .stopped, engine: ProxyEngine = .https, mode: RoutingMode = .rule,
-                activeNodeID: String? = nil, activeNodeName: String? = nil, localProxyPort: UInt16? = nil,
+                activeNodeID: String? = nil, activeNodeName: String? = nil, activeFeedID: String? = nil, localProxyPort: UInt16? = nil,
                 startedAt: Date? = nil, updatedAt: Date = Date(), totals: TrafficMeter.Totals = .init(),
                 samples: [TrafficSample] = [], lastError: String? = nil) {
         self.state = state
@@ -24,6 +25,7 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
         self.mode = mode
         self.activeNodeID = activeNodeID
         self.activeNodeName = activeNodeName
+        self.activeFeedID = activeFeedID
         self.localProxyPort = localProxyPort
         self.startedAt = startedAt
         self.updatedAt = updatedAt
@@ -36,7 +38,7 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
 public enum TunnelIPC {
     public struct Request: Codable, Equatable, Sendable {
         public enum Command: String, Codable, Sendable {
-            case status, reloadConfig, switchNode, setMode, recentConnections, logs
+            case status, reloadConfig, switchNode, setMode, recentConnections, logs, testDelay
         }
 
         public var id: UUID
@@ -44,13 +46,20 @@ public enum TunnelIPC {
         public var nodeID: String?
         public var mode: RoutingMode?
         public var limit: Int?
+        public var nodeName: String?
+        public var testURL: String?
+        public var timeoutMS: Int?
 
-        public init(id: UUID = UUID(), command: Command, nodeID: String? = nil, mode: RoutingMode? = nil, limit: Int? = nil) {
+        public init(id: UUID = UUID(), command: Command, nodeID: String? = nil, mode: RoutingMode? = nil, limit: Int? = nil,
+                    nodeName: String? = nil, testURL: String? = nil, timeoutMS: Int? = nil) {
             self.id = id
             self.command = command
             self.nodeID = nodeID
             self.mode = mode
             self.limit = limit
+            self.nodeName = nodeName
+            self.testURL = testURL
+            self.timeoutMS = timeoutMS
         }
 
         public func validate() throws {
@@ -58,6 +67,15 @@ public enum TunnelIPC {
                 throw FlyxMeshError.invalid("switchNode requires a node ID")
             }
             if command == .setMode, mode == nil { throw FlyxMeshError.invalid("setMode requires a routing mode") }
+            if command == .testDelay {
+                guard nodeID?.trimmed.isEmpty == false || nodeName?.trimmed.isEmpty == false,
+                      let testURL, let address = URLComponents(string: testURL), testURL.utf8.count <= 2048,
+                      ["http", "https"].contains(address.scheme?.lowercased() ?? ""), address.host?.isEmpty == false,
+                      address.user == nil, address.password == nil,
+                      let timeoutMS, (1...60_000).contains(timeoutMS) else {
+                    throw FlyxMeshError.invalid("testDelay requires a node, HTTP(S) URL and valid timeout")
+                }
+            }
             if let limit, !(1...500).contains(limit) { throw FlyxMeshError.invalid("Invalid IPC result limit") }
         }
 
@@ -80,15 +98,17 @@ public enum TunnelIPC {
         public var connections: [ConnectionRecord]?
         public var logs: [LogEntry]?
         public var error: String?
+        public var delayMS: Int?
         public var succeeded: Bool { error == nil }
 
         public init(id: UUID, snapshot: TunnelSnapshot? = nil, connections: [ConnectionRecord]? = nil,
-                    logs: [LogEntry]? = nil, error: String? = nil) {
+                    logs: [LogEntry]? = nil, error: String? = nil, delayMS: Int? = nil) {
             self.id = id
             self.snapshot = snapshot
             self.connections = connections
             self.logs = logs
             self.error = error
+            self.delayMS = delayMS
         }
 
         public func encoded() throws -> Data { try JSONEncoder().encode(self) }
