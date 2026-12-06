@@ -23,7 +23,7 @@ public enum XrayConfigCompiler {
                 }
             }
         }
-        let nodes = config.profiles(for: .xray)
+        let nodes = config.profiles(for: .xray).filter { $0.feed == (feed?.id ?? "") }
         let active = config.activeProfile(for: .xray)
         if config.mode != .direct, active == nil {
             throw FlyxMeshError.invalid("No Xray-compatible node selected")

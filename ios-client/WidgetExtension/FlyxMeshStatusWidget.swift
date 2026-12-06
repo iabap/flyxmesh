@@ -17,11 +17,14 @@ private struct StatusEntry: TimelineEntry {
     let snapshot: WidgetStore.Snapshot?
     let config: WidgetStore.Config
 
-    var connected: Bool { snapshot?.state == .running }
-    var busy: Bool { snapshot?.state == .starting || snapshot?.state == .stopping }
+    var effectiveState: WidgetStore.Snapshot.State {
+        snapshot?.effectiveState(at: date) ?? .stopped
+    }
+    var connected: Bool { effectiveState == .running }
+    var busy: Bool { effectiveState == .starting || effectiveState == .stopping }
 
     var status: String {
-        switch snapshot?.state {
+        switch effectiveState {
         case .running: "已连接"
         case .starting: "连接中"
         case .stopping: "断开中"
@@ -30,10 +33,8 @@ private struct StatusEntry: TimelineEntry {
     }
 
     var nodeName: String {
-        if connected, let name = snapshot?.activeNodeName { return name }
-        if let feed = config.activeFeed, let name = config.selectedGroup,
-           config.hasGroup(name, in: feed) { return name }
-        return config.activeProfile?.name ?? "未选择节点"
+        let name = connected ? snapshot?.activeNodeName ?? config.activeNodeName : config.activeNodeName
+        return name.map(WidgetStore.flaggedNodeName) ?? "未选择节点"
     }
 
     var engine: String {
@@ -70,7 +71,8 @@ private struct StatusProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<StatusEntry>) -> Void) {
         let entry = current()
-        completion(Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(15 * 60))))
+        let interval: TimeInterval = (entry.connected || entry.busy) ? 3 * 60 : 15 * 60
+        completion(Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(interval))))
     }
 
     private func current() -> StatusEntry {

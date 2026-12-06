@@ -580,6 +580,10 @@
 			"isa" = PBXBuildFile;
 			"fileRef" = C1CDF37FDB75397290CDADC0;
 		};
+		0ADC09BEB39AB48B84B95EC5 = {
+			"isa" = PBXBuildFile;
+			"fileRef" = 4AD441DFB1033D3B6CA64FBE;
+		};
 		10261D6CD2FC90060F2BA185 = {
 			"isa" = XCBuildConfiguration;
 			"buildSettings" = {
@@ -596,6 +600,8 @@
 				"PRODUCT_NAME" = "$(TARGET_NAME)";
 				"SKIP_INSTALL" = "YES";
 				"APPLICATION_EXTENSION_API_ONLY" = "YES";
+				"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon";
+				"ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME" = "AccentColor";
 				"SWIFT_OPTIMIZATION_LEVEL" = "-Osize";
 				"ENABLE_DEBUG_DYLIB" = "NO";
 			};
@@ -617,6 +623,8 @@
 				"PRODUCT_NAME" = "$(TARGET_NAME)";
 				"SKIP_INSTALL" = "YES";
 				"APPLICATION_EXTENSION_API_ONLY" = "YES";
+				"ASSETCATALOG_COMPILER_APPICON_NAME" = "AppIcon";
+				"ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME" = "AccentColor";
 				"SWIFT_OPTIMIZATION_LEVEL" = "-Osize";
 				"ENABLE_DEBUG_DYLIB" = "NO";
 			};
@@ -658,6 +666,7 @@
 			"isa" = PBXResourcesBuildPhase;
 			"buildActionMask" = 2147483647;
 			"files" = (
+				0ADC09BEB39AB48B84B95EC5,
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
@@ -982,7 +991,7 @@
 			"buildSettings" = {
 				"CLANG_ENABLE_MODULES" = "YES";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "1.2.0";
+				"MARKETING_VERSION" = "1.3.0";
 				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
 				"SDKROOT" = "iphoneos";
 				"SWIFT_VERSION" = "5.0";
@@ -1008,7 +1017,7 @@
 			"buildSettings" = {
 				"CLANG_ENABLE_MODULES" = "YES";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "1.2.0";
+				"MARKETING_VERSION" = "1.3.0";
 				"IPHONEOS_DEPLOYMENT_TARGET" = "17.0";
 				"SDKROOT" = "iphoneos";
 				"SWIFT_VERSION" = "5.0";

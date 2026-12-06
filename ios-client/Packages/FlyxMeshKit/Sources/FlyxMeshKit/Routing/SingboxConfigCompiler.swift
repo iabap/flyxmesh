@@ -8,14 +8,23 @@ public enum SingboxConfigCompiler {
     }
 
     public static func compileWithProxyTags(config: AppConfig, singboxJSON: Data? = nil, feed: SubscriptionFeed? = nil,
-                               controllerPort: Int = 9090, secret: String = UUID().uuidString)
+                                            controllerPort: Int = 9090,
+                                            secret: String = UUID().uuidString)
         throws -> (configuration: Data, proxyTags: [String: String]) {
+        let compiled = try compileWithControlTargets(config: config, singboxJSON: singboxJSON, feed: feed,
+                                                      controllerPort: controllerPort, secret: secret)
+        return (compiled.configuration, compiled.proxyTags)
+    }
+
+    public static func compileWithControlTargets(config: AppConfig, singboxJSON: Data? = nil, feed: SubscriptionFeed? = nil,
+                               controllerPort: Int = 9090, secret: String = UUID().uuidString)
+        throws -> (configuration: Data, proxyTags: [String: String], groupTargets: [String: GroupControlTarget]) {
         guard validPort(controllerPort), !secret.trimmed.isEmpty else {
             throw FlyxMeshError.invalid("The loopback Clash API requires a valid port and secret")
         }
         let feed = feed ?? config.activeFeed
         let groups = feed.map { config.groups(for: .singbox, feed: $0) } ?? []
-        let compatible = config.profiles(for: .singbox)
+        let compatible = config.profiles(for: .singbox).filter { $0.feed == (feed?.id ?? "") }
         var root = try singboxJSON.map(SingboxParser.configuration) ?? [:]
         var route = root["route"] as? [String: Any] ?? [:]
         var outbounds = root["outbounds"] as? [[String: Any]] ?? []
@@ -26,14 +35,13 @@ public enum SingboxConfigCompiler {
         var proxyTags: [String] = []
 
         if singboxJSON == nil {
-            let profiles = feed.map { selected in compatible.filter { $0.feed == selected.id || $0.feed.isEmpty } } ?? compatible
             // Reserve group tags first so references resolve even when two share links have the same name.
             for group in groups {
                 guard !group.name.isEmpty, tags.insert(group.name).inserted else {
                     throw FlyxMeshError.invalid("Duplicate or empty sing-box policy group name")
                 }
             }
-            for profile in profiles {
+            for profile in compatible {
                 let tag = uniqueTag(profile.name.isEmpty ? profile.id : profile.name, used: &tags)
                 outbounds.append(try outbound(for: profile, tag: tag))
                 profileTags[profile.id] = tag
@@ -42,13 +50,7 @@ public enum SingboxConfigCompiler {
             }
         } else {
             for profile in compatible {
-                if tags.contains(profile.name), profile.source == "singbox" || !profile.feed.isEmpty, feed == nil || profile.feed == feed?.id {
-                    profileTags[profile.id] = profile.name
-                } else if profile.feed.isEmpty {
-                    let tag = uniqueTag(profile.name, used: &tags)
-                    outbounds.append(try outbound(for: profile, tag: tag))
-                    profileTags[profile.id] = tag
-                }
+                if tags.contains(profile.name) { profileTags[profile.id] = profile.name }
             }
             proxyTags = outbounds.filter { !["direct", "block", "dns"].contains($0["type"] as? String ?? "") }
                 .compactMap { $0["tag"] as? String }
@@ -69,39 +71,71 @@ public enum SingboxConfigCompiler {
             return tags.contains(target) ? target : nil
         }
 
+        var groupTargets: [String: GroupControlTarget] = [:]
+        var automaticOutbounds: [[String: Any]] = []
+        func controlledGroup(_ original: [String: Any], name: String, kind: String, members: [String],
+                             mappings: [String: String], defaultMember: String?) -> [String: Any] {
+            let pinned = config.groupSelections[name].flatMap { mappings[$0] }
+            if kind == "urltest" {
+                // The Clash API can switch selectors. Keep the same route tag and preserve
+                // the original automatic policy behind a member of that selector.
+                let automatic = uniqueTag("flyxmesh-auto-" + stableID(name), used: &tags)
+                var urltest = original
+                urltest["tag"] = automatic
+                automaticOutbounds.append(urltest)
+                groupTargets[name] = GroupControlTarget(members: mappings, automaticMember: automatic, automaticGroup: automatic)
+                var selector: [String: Any] = ["type": "selector", "tag": name,
+                                               "outbounds": [automatic] + members, "default": pinned ?? automatic]
+                selector["interrupt_exist_connections"] = original["interrupt_exist_connections"]
+                return selector
+            }
+            let automatic = kind == "fallback" ? defaultMember ?? members.first : nil
+            groupTargets[name] = GroupControlTarget(members: mappings, automaticMember: automatic)
+            var selector = original
+            selector["type"] = "selector"
+            if let preferred = pinned ?? defaultMember ?? automatic, members.contains(preferred) {
+                selector["default"] = preferred
+            }
+            return selector
+        }
+
         if singboxJSON == nil {
             for group in groups {
                 if group.type == .direct {
                     outbounds.append(["type": "direct", "tag": group.name])
                     continue
                 }
-                let members = group.members.compactMap(resolveTag)
+                var mappings: [String: String] = [:]
+                let members = group.members.compactMap { member in
+                    let tag = resolveTag(member)
+                    mappings[member] = tag
+                    return tag
+                }
                 guard !members.isEmpty else {
                     throw FlyxMeshError.invalid("No supported members in policy group \(group.name)")
                 }
-                var out: [String: Any] = ["type": group.type == .urltest ? "urltest" : "selector",
-                                          "tag": group.name, "outbounds": members]
+                var outbound: [String: Any] = ["type": group.type.rawValue, "tag": group.name, "outbounds": members]
                 if group.type == .urltest {
-                    out["url"] = group.testURL
-                    out["interval"] = group.interval.flatMap { $0 > 0 ? "\($0)s" : nil }
-                    out["tolerance"] = group.tolerance
-                } else {
-                    let preferred = config.groupSelections[group.name] ?? group.current
-                    if let selected = preferred.flatMap(resolveTag), members.contains(selected) {
-                        out["default"] = selected
-                    } else if let selectedProfile, members.contains(selectedProfile) {
-                        out["default"] = selectedProfile
-                    }
+                    outbound["url"] = group.testURL
+                    outbound["interval"] = group.interval.flatMap { $0 > 0 ? "\($0)s" : nil }
+                    outbound["tolerance"] = group.tolerance
                 }
-                outbounds.append(out)
+                outbounds.append(controlledGroup(outbound, name: group.name, kind: group.type.rawValue, members: members,
+                                                 mappings: mappings, defaultMember: group.current.flatMap { mappings[$0] }))
             }
         } else {
-            for index in outbounds.indices where outbounds[index]["type"] as? String == "selector" {
-                guard let tag = outbounds[index]["tag"] as? String, let members = outbounds[index]["outbounds"] as? [String] else { continue }
-                let preferred = config.groupSelections[tag] ?? selectedProfile
-                if let preferred, members.contains(preferred) { outbounds[index]["default"] = preferred }
+            for index in outbounds.indices {
+                let outbound = outbounds[index]
+                guard let type = outbound["type"] as? String, ["selector", "urltest", "fallback"].contains(type),
+                      let tag = outbound["tag"] as? String, let members = outbound["outbounds"] as? [String] else { continue }
+                let preferred = (config.selectedGroup != nil || groups.isEmpty ? selectedProfile : nil)
+                    ?? outbound["default"] as? String
+                let mappings = members.reduce(into: [String: String]()) { $0[$1] = $1 }
+                outbounds[index] = controlledGroup(outbound, name: tag, kind: type, members: members,
+                                                   mappings: mappings, defaultMember: preferred)
             }
         }
+        outbounds.append(contentsOf: automaticOutbounds)
 
         // The core needs an outbound tag for a REJECT entry inside a selector.
         if needsRejectGroupMember { outbounds.append(["type": "block", "tag": reject]) }
@@ -113,8 +147,8 @@ public enum SingboxConfigCompiler {
         }
         let originalFinal = (route["final"] as? String).flatMap { $0.isEmpty ? nil : $0 } ??
             (root["outbounds"] as? [[String: Any]])?.first?["tag"] as? String
-        let global = requestedGroup ?? selectedProfile ?? (tags.contains("节点选择") ? "节点选择" : nil) ??
-            originalFinal ?? originalProxy
+        let policy = config.primaryPolicyGroup(in: groups, feed: feed)?.name
+        let global = requestedGroup ?? policy ?? selectedProfile ?? originalFinal ?? originalProxy
         guard tags.contains(global) else { throw FlyxMeshError.invalid("Unknown sing-box final or selected outbound") }
 
         var rules: [[String: Any]] = [
@@ -183,7 +217,7 @@ public enum SingboxConfigCompiler {
         try SingboxParser.validateFileReferences(root)
         let result = try jsonData(root)
         try SingboxParser.validate(result)
-        return (result, profileTags)
+        return (result, profileTags, groupTargets)
     }
 
     public static func outboundJSON(for profile: ProxyProfile) throws -> Data {

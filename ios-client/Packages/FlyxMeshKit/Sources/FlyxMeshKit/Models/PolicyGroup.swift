@@ -25,3 +25,19 @@ public struct PolicyGroup: Codable, Identifiable, Equatable, Sendable {
         self.tolerance = tolerance
     }
 }
+
+/// Maps subscription member names to the tags accepted by the local Clash API.
+public struct GroupControlTarget: Equatable, Sendable {
+    public let members: [String: String]
+    public let canResetAutomatically: Bool
+    public let automaticMember: String?
+    public let automaticGroup: String?
+
+    init(members: [String: String], canResetAutomatically: Bool = false,
+         automaticMember: String? = nil, automaticGroup: String? = nil) {
+        self.members = members
+        self.canResetAutomatically = canResetAutomatically
+        self.automaticMember = automaticMember
+        self.automaticGroup = automaticGroup
+    }
+}

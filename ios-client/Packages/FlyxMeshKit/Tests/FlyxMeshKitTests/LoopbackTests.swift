@@ -220,7 +220,7 @@ final class LoopbackTests: XCTestCase {
         XCTAssertEqual(result.statusCode, 403)
         XCTAssertEqual(result.route?.action, .direct)
         let exit = try await service.checkExitInfo()
-        XCTAssertEqual(exit, ExitInfo(ip: "203.0.113.6", region: "US"))
+        XCTAssertEqual(exit, ExitInfo(ip: "203.0.113.6", region: "US", countryCode: "US"))
     }
 
     func testHTTPChunkFramingDoesNotForwardPipelinedRequests() throws {

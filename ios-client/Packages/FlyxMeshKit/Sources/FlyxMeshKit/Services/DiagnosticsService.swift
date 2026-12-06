@@ -177,7 +177,8 @@ public struct DiagnosticsService: Sendable {
                     let asn = (connection["asn"] as? Int).map { "AS\($0)" } ?? connection["asn"] as? String ?? ""
                     let region = (fields["region"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fields["country"] as? String ?? ""
                     return ExitInfo(ip: ip, region: region, city: fields["city"] as? String ?? "",
-                                    isp: connection["isp"] as? String ?? "", asn: asn)
+                                    isp: connection["isp"] as? String ?? "", asn: asn,
+                                    country: fields["country"] as? String, countryCode: fields["country_code"] as? String)
                 }
             }
         } catch {
@@ -193,7 +194,7 @@ public struct DiagnosticsService: Sendable {
         guard let ip = fields["ip"], IPAddress(ip) != nil else {
             throw FlyxMeshError.invalid("Exit service did not report an IP")
         }
-        return ExitInfo(ip: ip, region: fields["loc"] ?? "")
+        return ExitInfo(ip: ip, region: fields["loc"] ?? "", countryCode: fields["loc"])
     }
 
     private func configuration(proxyPort: UInt16? = nil, timeout: TimeInterval) -> URLSessionConfiguration {

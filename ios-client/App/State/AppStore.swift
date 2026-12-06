@@ -13,10 +13,6 @@ struct AppNotice: Identifiable {
     let message: String
 }
 
-enum NodeFeedFilter: Hashable {
-    case all, manual, feed(String)
-}
-
 @MainActor @Observable
 final class AppStore {
     private(set) var config = AppConfig()
@@ -25,7 +21,6 @@ final class AppStore {
     let logStore: LogStore
 
     var tab: FlyxTab = .overview
-    var nodeFilter: NodeFeedFilter = .all
     var notice: AppNotice?
     var incomingSubscription: String?
 
@@ -69,15 +64,32 @@ final class AppStore {
 
     var activeProfile: ProxyProfile? {
         if tunnel.isRunning, tunnel.snapshot.engine == config.engine, let id = tunnel.snapshot.activeNodeID,
-           let profile = config.profiles(for: config.engine).first(where: { $0.id == id }) {
+           let profile = config.activeProfiles.first(where: { $0.id == id }) {
             return profile
         }
         return config.activeProfile
     }
 
-    var activeGroup: PolicyGroup? {
-        guard let feed = config.activeFeed else { return nil }
-        return config.groups(for: config.engine, feed: feed).first { $0.name == config.selectedGroup }
+    var activeGroup: PolicyGroup? { config.primaryPolicyGroup }
+
+    private var livePolicyMembers: [String: String] {
+        let snapshot = tunnel.snapshot
+        guard tunnel.isRunning, snapshot.activeFeedID == config.activeFeedID, snapshot.engine == config.engine else { return [:] }
+        return snapshot.policyMembers ?? [:]
+    }
+
+    func selectedMember(in group: PolicyGroup) -> String? {
+        config.selectedMember(in: group, liveMembers: livePolicyMembers)
+    }
+
+    var displayedNodeName: String? {
+        if activeGroup == nil { return activeProfile?.name }
+        return config.displayedNodeName(liveMembers: livePolicyMembers)
+    }
+
+    var displayedProfile: ProxyProfile? {
+        guard activeGroup != nil else { return activeProfile }
+        return config.activeProfiles.first { $0.name == displayedNodeName }
     }
 
     var recentConnections: [ConnectionRecord] { connectionsPaused ? frozenConnections : tunnel.recentConnections }
@@ -152,13 +164,16 @@ final class AppStore {
         }
         if changed {
             config = updated
-            try? store.saveConfig(updated)
+            _ = try? store.saveConfig(updated, preservingMode: true)
         }
     }
 
     func setForeground(_ active: Bool) {
         isForeground = active
-        if active { refreshSharedConfig() }
+        if active {
+            refreshSharedConfig()
+            Task { await tunnel.refreshConnectionState() }
+        }
     }
 
     func setLiveActivityEnabled(_ enabled: Bool) {
@@ -211,10 +226,7 @@ final class AppStore {
         updateConfig {
             guard $0.engine != engine else { return }
             $0.engine = engine
-            if let feed = $0.activeFeed, let selected = $0.selectedGroup,
-               !$0.groups(for: engine, feed: feed).contains(where: { $0.name == selected }) {
-                $0.selectedGroup = nil
-            }
+            $0.activateFeed($0.activeFeedID)
         }
     }
 
@@ -260,28 +272,33 @@ final class AppStore {
     }
 
     func selectNode(_ node: ProxyProfile) {
-        guard config.profiles(for: config.engine).contains(where: { $0.id == node.id }) else { return }
+        guard config.activePolicyGroups.isEmpty, config.activeProfiles.contains(where: { $0.id == node.id }) else { return }
         FlyxFeedback.tap()
-        updateConfig(request: .init(command: .switchNode, nodeID: node.id)) {
-            Self.select(node, in: &$0)
-        }
+        var next = config
+        next.active = node.id
+        guard next != config || activeProfile?.id != node.id else { return }
+        do { try commit(next, request: .init(command: .switchNode, nodeID: node.id)) }
+        catch { report(error, title: "保存配置失败") }
+    }
+
+    func activateFeed(_ feed: SubscriptionFeed?) {
+        guard config.activeFeedID != feed?.id else { return }
+        FlyxFeedback.tap()
+        updateConfig { $0.activateFeed(feed?.id) }
     }
 
     func showNodes(for feed: SubscriptionFeed? = nil) {
-        nodeFilter = feed.map { .feed($0.id) } ?? .all
+        if let feed { activateFeed(feed) }
         tab = .nodes
     }
 
-    func selectGroup(_ group: PolicyGroup, feed: SubscriptionFeed, member: String? = nil) {
+    func selectGroupMember(_ group: PolicyGroup, member: String?) {
+        var next = config
+        guard config.activePolicyGroups.contains(group),
+              next.selectGroupMember(member, in: group.name), next != config else { return }
         FlyxFeedback.tap()
-        updateConfig {
-            $0.activeFeedID = feed.id
-            $0.selectedGroup = group.name
-            if let member {
-                $0.groupSelections[group.name] = member
-                if $0.engine == .xray { $0.xrayGroups[group.name] = member }
-            }
-        }
+        do { try commit(next) }
+        catch { report(error, title: "保存配置失败") }
     }
 
     func saveManualNode(_ profile: ProxyProfile) throws {
@@ -314,7 +331,7 @@ final class AppStore {
                 next.profiles.append(profile)
             }
         }
-        if next.active.isEmpty, let profile = next.profiles.first { Self.select(profile, in: &next) }
+        if next.active.isEmpty, next.activeFeedID == nil { next.activateFeed(nil) }
         try commit(next)
         for profile in profiles {
             latencies.removeValue(forKey: profile.id)
@@ -327,7 +344,7 @@ final class AppStore {
         if bandwidthNodeID == node.id { cancelBandwidth() }
         updateConfig {
             $0.profiles.removeAll { $0.id == node.id }
-            if $0.active == node.id { Self.select($0.profiles.first, in: &$0) }
+            if $0.active == node.id { $0.activateFeed($0.activeFeedID) }
         }
         latencies.removeValue(forKey: node.id)
         bandwidths.removeValue(forKey: node.id)
@@ -465,7 +482,7 @@ final class AppStore {
             let result = try await subscriptions.pull(url, format: format, existingFeed: feed)
             try Task.checkCancellation()
             if config.feeds.contains(where: { $0.id == feed.id }) {
-                try apply(result)
+                try apply(result, activateIfNeeded: false)
                 if reportFailure { FlyxFeedback.completed() }
             }
         } catch {
@@ -495,13 +512,8 @@ final class AppStore {
             var next = config
             next.feeds.removeAll { $0.id == feed.id }
             next.profiles.removeAll { $0.feed == feed.id }
-            if !next.profiles.contains(where: { $0.id == next.active }) { Self.select(next.profiles.first, in: &next) }
-            if next.activeFeedID == feed.id {
-                next.activeFeedID = nil
-                next.selectedGroup = nil
-            }
+            next.removeFeedSelection(feed.id)
             try commit(next)
-            if nodeFilter == .feed(feed.id) { nodeFilter = .all }
             for node in removed {
                 latencies.removeValue(forKey: node.id)
                 bandwidths.removeValue(forKey: node.id)
@@ -772,15 +784,12 @@ final class AppStore {
         ] + provider)
     }
 
-    private func apply(_ result: SubscriptionImport) throws {
+    private func apply(_ result: SubscriptionImport, activateIfNeeded: Bool = true) throws {
         guard let shared else { throw FlyxMeshError.unavailable("无法打开订阅存储目录。") }
         for (format, body) in result.bodies { try shared.saveFeedBody(body, feedID: result.feed.id, format: format) }
         var next = config
-        result.apply(to: &next)
-        if next.active != config.active {
-            Self.select(next.activeProfile, in: &next)
-        }
-        try commit(next)
+        result.apply(to: &next, activateIfNeeded: activateIfNeeded)
+        try commit(next, reload: next.activeFeedID == result.feed.id)
         for format in SubscriptionFormat.allCases where result.bodies[format] == nil {
             do { try shared.removeFeedBody(feedID: result.feed.id, format: format) }
             catch { logStore.log(.warning, "清理旧订阅内容失败 · \(error.localizedDescription)") }
@@ -789,12 +798,6 @@ final class AppStore {
             logStore.log(.warning, "订阅已更新，部分备用格式不可用。")
         }
         logStore.log(.info, "订阅已更新 · \(result.profiles.count) 个节点")
-    }
-
-    private static func select(_ node: ProxyProfile?, in config: inout AppConfig) {
-        config.active = node?.id ?? ""
-        config.activeFeedID = node.flatMap { $0.feed.isEmpty ? nil : $0.feed }
-        config.selectedGroup = nil
     }
 
     private func updateConfig(reload: Bool = true, request: TunnelIPC.Request = .init(command: .reloadConfig),
@@ -831,13 +834,15 @@ final class AppStore {
             next.ruleFallback != config.ruleFallback || next.customRules != config.customRules {
             invalidateExitDiagnostics()
         }
-        if next.engine != config.engine {
+        if next.engine != config.engine || next.activeFeedID != config.activeFeedID {
             cancelBatch()
             cancelComparison()
             cancelBandwidth()
+            matrixRows = []
+        }
+        if next.engine != config.engine {
             latencies = [:]
             bandwidths = [:]
-            matrixRows = []
         }
         if next.delayTestURL != config.delayTestURL { latencies = [:] }
         config = next
@@ -889,7 +894,7 @@ final class AppStore {
                 continue
             }
             if failingID == active.id {
-                let candidates = config.profiles(for: config.engine).filter {
+                let candidates = config.activeProfiles.filter {
                     $0.id != active.id && ["http", "https"].contains($0.protocolName)
                 }.sorted {
                     ($0.feed == active.feed ? 0 : 1, $0.name) < ($1.feed == active.feed ? 0 : 1, $1.name)

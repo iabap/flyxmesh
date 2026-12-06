@@ -59,6 +59,7 @@ private actor PacketTunnelRuntime {
     private struct CoreConfiguration: Equatable {
         let data: Data
         var proxyTags: [String: String] = [:]
+        var groupTargets: [String: GroupControlTarget] = [:]
     }
 
     private enum EngineSession {
@@ -94,6 +95,8 @@ private actor PacketTunnelRuntime {
     private var widgetRates = TrafficMeter.Totals()
     private var lastEngineTotals = TrafficMeter.Totals()
     private var lastEngineSample: ContinuousClock.Instant?
+    private var lastPolicyRefresh: ContinuousClock.Instant?
+    private var liveGroupOverrides: [String: String] = [:]
     #if canImport(ActivityKit)
     private var lastActivityUpdate = ContinuousClock.now
     private var activityUpdate: Task<Void, Never>?
@@ -156,11 +159,20 @@ private actor PacketTunnelRuntime {
         healthTask?.cancel()
         samplingTask = nil
         healthTask = nil
-        snapshot.state = .stopping
-        persist()
+        liveGroupOverrides = [:]
+        // Persist `.stopped` before tearing down the core so widgets and Control Center
+        // never get stuck on "已连接" if iOS terminates the extension during deactivation.
+        snapshot.state = .stopped
+        snapshot.localProxyPort = nil
+        snapshot.startedAt = nil
+        snapshot.samples = []
+        persist(reloadWidgets: true)
         await deactivate()
         snapshot.state = .stopped
-        persist()
+        snapshot.localProxyPort = nil
+        snapshot.startedAt = nil
+        snapshot.samples = []
+        persist(reloadWidgets: true)
         #if canImport(ActivityKit)
         await activityUpdate?.value
         #endif
@@ -181,19 +193,10 @@ private actor PacketTunnelRuntime {
                 guard let shared, snapshot.state == .running else {
                     throw FlyxMeshError.unavailable("隧道尚未连接。")
                 }
-                var next = preferredConfig(try shared.loadConfig(), selectingNode: request.command == .switchNode)
-                switch request.command {
-                case .switchNode:
-                    guard let node = next.profiles(for: next.engine).first(where: { $0.id == request.nodeID }) else {
-                        throw FlyxMeshError.invalid("节点已不存在。")
-                    }
-                    next.active = node.id
-                    next.activeFeedID = node.feed.isEmpty ? nil : node.feed
-                    next.selectedGroup = nil
-                case .setMode:
-                    if let mode = request.mode { next.mode = mode }
-                default: break
-                }
+                let saved = try shared.loadConfig()
+                let selectsSavedNode = request.command == .switchNode && request.nodeID == saved.active
+                var next = preferredConfig(saved, selectingNode: selectsSavedNode)
+                if request.command == .setMode, let mode = request.mode { next.mode = mode }
                 try await apply(next)
             }
         } catch {
@@ -207,9 +210,9 @@ private actor PacketTunnelRuntime {
     private func preferredConfig(_ saved: AppConfig, selectingNode: Bool = false) -> AppConfig {
         var next = saved
         if !selectingNode, next.active == userNodeBeforeFailover, next.engine == config.engine,
-           next.selectedGroup == nil, let chosen = next.profiles.first(where: { $0.id == config.active }) {
+           next.activeFeedID == config.activeFeedID, next.activePolicyGroups.isEmpty,
+           let chosen = next.activeProfiles.first(where: { $0.id == config.active }) {
             next.active = chosen.id
-            next.activeFeedID = chosen.feed.isEmpty ? nil : chosen.feed
         } else {
             userNodeBeforeFailover = nil
         }
@@ -271,6 +274,13 @@ private actor PacketTunnelRuntime {
     private func apply(_ next: AppConfig) async throws {
         let previous = config
         guard let session else { throw FlyxMeshError.unavailable("隧道尚未连接。") }
+        guard next != previous else { return }
+        if await applyLiveGroupSelection(next, previous: previous, session: session) {
+            config = next
+            describe(next)
+            persist()
+            return
+        }
         if next.engine != previous.engine || next.settings.httpPort != previous.settings.httpPort {
             try await replaceSession(with: next, previous: session)
         } else {
@@ -282,8 +292,9 @@ private actor PacketTunnelRuntime {
                 proxy.reload(config: next)
             case let .mihomo(telemetry, current):
                 let compiled = try compileMihomo(next, telemetry: telemetry)
+                let needsReload = current.data != compiled.data || previous.groupSelections != next.groupSelections
                 do {
-                    if current.data != compiled.data {
+                    if needsReload {
                         try MihomoRuntime.reload(yaml: String(decoding: compiled.data, as: UTF8.self))
                     }
                     if next.settings.proxyBypass != previous.settings.proxyBypass, let port = snapshot.localProxyPort {
@@ -291,8 +302,9 @@ private actor PacketTunnelRuntime {
                     }
                 } catch {
                     do {
-                        if current.data != compiled.data {
+                        if needsReload {
                             try MihomoRuntime.reload(yaml: String(decoding: current.data, as: UTF8.self))
+                            try await restoreLiveGroupOverrides(using: telemetry)
                         }
                         if next.settings.proxyBypass != previous.settings.proxyBypass, let port = snapshot.localProxyPort {
                             try await updateProxySettings(port: port, config: previous)
@@ -300,16 +312,20 @@ private actor PacketTunnelRuntime {
                     } catch let recoveryError { fail(recoveryError) }
                     throw error
                 }
+                if needsReload { liveGroupOverrides = [:] }
                 self.session = .mihomo(telemetry, compiled)
             case let .singbox(runtime, telemetry, current):
                 let compiled = try compileSingbox(next, telemetry: telemetry)
-                if current.data != compiled.data {
+                if current.data != compiled.data || previous.groupSelections != next.groupSelections {
                     do { try await runtime.reload(configuration: compiled.data) }
                     catch {
-                        do { try await runtime.reload(configuration: current.data) }
-                        catch let recoveryError { fail(recoveryError) }
+                        do {
+                            try await runtime.reload(configuration: current.data)
+                            try await restoreLiveGroupOverrides(using: telemetry)
+                        } catch let recoveryError { fail(recoveryError) }
                         throw error
                     }
+                    liveGroupOverrides = [:]
                 }
                 self.session = .singbox(runtime, telemetry, compiled)
             case let .xray(current):
@@ -342,8 +358,38 @@ private actor PacketTunnelRuntime {
         config = next
         snapshot.state = .running
         snapshot.lastError = nil
+        snapshot.policyMembers = nil
+        lastPolicyRefresh = nil
         describe(next)
         persist()
+    }
+
+    private func applyLiveGroupSelection(_ next: AppConfig, previous: AppConfig, session: EngineSession) async -> Bool {
+        guard let change = next.groupSelectionChange(from: previous),
+              let telemetry = session.telemetry, let target = session.compiled?.groupTargets[change.group] else { return false }
+        do {
+            if let member = change.member, let tag = target.members[member] {
+                guard try await telemetry.setGroupMember(tag, group: change.group) else { return false }
+                liveGroupOverrides[change.group] = tag
+                return true
+            }
+            if change.member == nil, target.canResetAutomatically || target.automaticMember != nil {
+                guard try await telemetry.setGroupMember(target.automaticMember, group: change.group) else { return false }
+                liveGroupOverrides[change.group] = target.automaticMember
+                return true
+            }
+        } catch {
+            logs.log(.warning, "策略组实时切换失败 · \(error.localizedDescription)")
+        }
+        return false
+    }
+
+    private func restoreLiveGroupOverrides(using telemetry: ClashTelemetry) async throws {
+        for (group, member) in liveGroupOverrides {
+            guard try await telemetry.setGroupMember(member, group: group) else {
+                throw FlyxMeshError.unavailable("无法恢复策略组「\(group)」的选择。")
+            }
+        }
     }
 
     private func replaceSession(with next: AppConfig, previous: EngineSession) async throws {
@@ -352,6 +398,7 @@ private actor PacketTunnelRuntime {
         await deactivate()
         do {
             try await activate(next)
+            liveGroupOverrides = [:]
             snapshot.totals = .init()
             snapshot.samples = []
             connections = []
@@ -362,6 +409,7 @@ private actor PacketTunnelRuntime {
             await deactivate()
             do {
                 try await activate(config, compiled: previous.compiled, telemetry: previous.telemetry)
+                if let telemetry = previous.telemetry { try await restoreLiveGroupOverrides(using: telemetry) }
                 lastEngineTotals = .init()
                 lastEngineSample = nil
                 snapshot.state = .running
@@ -452,10 +500,7 @@ private actor PacketTunnelRuntime {
         snapshot.engine = config.engine
         snapshot.mode = config.mode
         snapshot.activeNodeID = config.activeProfile?.id
-        let group = config.activeFeed.flatMap { feed in
-            config.groups(for: config.engine, feed: feed).first { $0.name == config.selectedGroup }
-        }
-        snapshot.activeNodeName = group?.name ?? config.activeProfile?.name
+        snapshot.activeNodeName = config.displayedNodeName(liveMembers: snapshot.policyMembers ?? [:])
         snapshot.activeFeedID = config.activeFeed?.id
     }
 
@@ -465,20 +510,20 @@ private actor PacketTunnelRuntime {
     }
 
     private func feedBody(_ format: SubscriptionFormat, config: AppConfig) throws -> Data? {
-        guard let feed = config.activeFeed, config.selectedGroup != nil || config.activeProfile?.feed == feed.id else {
+        guard let feed = config.activeFeed else {
             return nil
         }
         return try shared?.loadFeedBody(feedID: feed.id, format: format)
     }
 
     private func compileMihomo(_ config: AppConfig, telemetry: ClashTelemetry) throws -> CoreConfiguration {
-        let compiled = try MihomoConfigCompiler.compileWithProxyTags(config: config, clashYAML: feedBody(.clash, config: config),
+        let compiled = try MihomoConfigCompiler.compileWithControlTargets(config: config, clashYAML: feedBody(.clash, config: config),
                                                                      controllerPort: telemetry.port, secret: telemetry.secret)
-        return CoreConfiguration(data: compiled.configuration, proxyTags: compiled.proxyTags)
+        return CoreConfiguration(data: compiled.configuration, proxyTags: compiled.proxyTags, groupTargets: compiled.groupTargets)
     }
 
     private func compileSingbox(_ config: AppConfig, telemetry: ClashTelemetry) throws -> CoreConfiguration {
-        let compiled = try SingboxConfigCompiler.compileWithProxyTags(config: config, singboxJSON: feedBody(.singbox, config: config),
+        let compiled = try SingboxConfigCompiler.compileWithControlTargets(config: config, singboxJSON: feedBody(.singbox, config: config),
                                                                       controllerPort: telemetry.port, secret: telemetry.secret)
         guard var root = try JSONSerialization.jsonObject(with: compiled.configuration) as? [String: Any],
               var inbounds = root["inbounds"] as? [[String: Any]] else {
@@ -488,7 +533,7 @@ private actor PacketTunnelRuntime {
                          "listen_port": config.settings.httpPort])
         root["inbounds"] = inbounds
         let data = try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
-        return CoreConfiguration(data: data, proxyTags: compiled.proxyTags)
+        return CoreConfiguration(data: data, proxyTags: compiled.proxyTags, groupTargets: compiled.groupTargets)
     }
 
     private func compileXray(_ config: AppConfig) throws -> CoreConfiguration {
@@ -544,7 +589,26 @@ private actor PacketTunnelRuntime {
         } else if case .xray = session, let totals = XrayRuntime.readTraffic() {
             recordEngineTraffic(totals)
         }
+        await refreshAutomaticGroups()
         persist()
+    }
+
+    private func refreshAutomaticGroups() async {
+        guard let telemetry = session?.telemetry,
+              lastPolicyRefresh.map({ $0.duration(to: .now) >= .seconds(5) }) ?? true else { return }
+        let current = config
+        let targets = session?.compiled?.groupTargets ?? [:]
+        let names = current.activePolicyGroups.reduce(into: [String: String]()) { output, group in
+            if (group.type == .urltest || group.type == .fallback), current.groupSelections[group.name] == nil {
+                output[group.name] = targets[group.name]?.automaticGroup ?? group.name
+            }
+        }
+        guard !names.isEmpty else { return }
+        lastPolicyRefresh = .now
+        guard let members = await telemetry.currentGroupMembers(names), !Task.isCancelled,
+              snapshot.state == .running, config == current, session?.telemetry === telemetry else { return }
+        snapshot.policyMembers = members
+        describe(current)
     }
 
     private func recordEngineTraffic(_ current: TrafficMeter.Totals) {
@@ -566,7 +630,8 @@ private actor PacketTunnelRuntime {
     }
 
     private func checkFailover(previousFailure: String?) async -> String? {
-        guard snapshot.state == .running, config.autoFailover, config.mode != .direct, let active = config.activeProfile else {
+        guard snapshot.state == .running, config.autoFailover, config.mode != .direct,
+              config.activePolicyGroups.isEmpty, let active = config.activeProfile else {
             return nil
         }
         let saved = config
@@ -578,7 +643,7 @@ private actor PacketTunnelRuntime {
         guard !Task.isCancelled, config == saved else { return nil }
         guard health == false else { return nil }
         guard previousFailure == active.id else { return active.id }
-        let candidates = saved.profiles(for: saved.engine).filter {
+        let candidates = saved.activeProfiles.filter {
             $0.id != active.id && (Self.directlyTestable($0) || tags[$0.id] != nil)
         }.sorted { ($0.feed == active.feed ? 0 : 1, $0.name) < ($1.feed == active.feed ? 0 : 1, $1.name) }
         for node in candidates.prefix(4) {
@@ -587,8 +652,6 @@ private actor PacketTunnelRuntime {
             if health == true {
                 var next = saved
                 next.active = node.id
-                next.activeFeedID = node.feed.isEmpty ? nil : node.feed
-                next.selectedGroup = nil
                 let updated = next
                 enqueue { [weak self] in await self?.applyFailover(updated, ifCurrent: saved) }
                 return nil
@@ -731,11 +794,36 @@ private final class ClashTelemetry: @unchecked Sendable {
         return try? JSONDecoder().decode(Status.self, from: data)
     }
 
+    func currentGroupMembers(_ names: [String: String]) async -> [String: String]? {
+        var request = makeRequest(URL(string: "http://127.0.0.1:\(port)/proxies")!)
+        request.timeoutInterval = 2
+        struct Groups: Decodable {
+            struct Proxy: Decodable { let now: String? }
+            let proxies: [String: Proxy]
+        }
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 2 << 20,
+              let groups = try? JSONDecoder().decode(Groups.self, from: data) else { return nil }
+        return names.reduce(into: [:]) { output, entry in
+            if let member = groups.proxies[entry.value]?.now, !member.isEmpty { output[entry.key] = member }
+        }
+    }
+
+    func setGroupMember(_ member: String?, group: String) async throws -> Bool {
+        guard let endpoint = proxyAddress(group)?.url else { return false }
+        var request = makeRequest(endpoint)
+        request.httpMethod = member == nil ? "DELETE" : "PUT"
+        request.timeoutInterval = 1
+        if let member {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(["name": member])
+        }
+        let (_, response) = try await session.data(for: request)
+        return (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+    }
+
     func delay(outbound: String, url: URL, timeoutMS: Int) async throws -> Int? {
-        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        guard let name = outbound.addingPercentEncoding(withAllowedCharacters: allowed),
-              var address = URLComponents(string: "http://127.0.0.1:\(port)") else { return nil }
-        address.percentEncodedPath = "/proxies/\(name)/delay"
+        guard var address = proxyAddress(outbound, suffix: "/delay") else { return nil }
         address.queryItems = [URLQueryItem(name: "url", value: url.absoluteString),
                               URLQueryItem(name: "timeout", value: String(timeoutMS))]
         address.percentEncodedQuery = address.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
@@ -756,6 +844,14 @@ private final class ClashTelemetry: @unchecked Sendable {
             throw FlyxMeshError.unavailable("节点延迟测试失败 · \(message)")
         }
         return delay
+    }
+
+    private func proxyAddress(_ name: String, suffix: String = "") -> URLComponents? {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        guard let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed),
+              var address = URLComponents(string: "http://127.0.0.1:\(port)") else { return nil }
+        address.percentEncodedPath = "/proxies/\(encoded)\(suffix)"
+        return address
     }
 
     private func makeRequest(_ url: URL) -> URLRequest {

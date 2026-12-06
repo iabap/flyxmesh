@@ -17,7 +17,7 @@ struct DiagnosticsView: View {
     }
 
     private var targets: [SiteTarget] { SiteTarget.presets + [store.customSite].compactMap { $0 } }
-    private var engineNodes: [ProxyProfile] { store.config.profiles(for: store.config.engine) }
+    private var engineNodes: [ProxyProfile] { store.config.activeProfiles }
     private var matrixNodes: [ProxyProfile] { engineNodes.filter { selectedNodes.contains($0.id) } }
     private var matrixTargets: [SiteTarget] {
         SiteTarget.presets.filter { ["google", "chatgpt", "gemini", "claude", "netflix"].contains($0.id) }
@@ -90,7 +90,7 @@ struct DiagnosticsView: View {
 
                     Grid(alignment: .leading, horizontalSpacing: 11, verticalSpacing: 7) {
                         GridRow {
-                            exitField("地区", info.region)
+                            exitField("国家 / 地区", flaggedRegion(info))
                             exitField("城市", info.city)
                         }
                         GridRow {
@@ -107,6 +107,16 @@ struct DiagnosticsView: View {
                     .font(.footnote).foregroundStyle(FlyxTheme.textMuted)
             }
         }
+    }
+
+    private func flaggedRegion(_ info: ExitInfo) -> String {
+        let code = info.countryCode?.uppercased()
+        let name = info.country.flatMap { $0.isEmpty ? nil : $0 }
+            ?? code.flatMap { Locale(identifier: "en").localizedString(forRegionCode: $0 == "UK" ? "GB" : $0) }
+            ?? info.region
+        guard !name.isEmpty else { return "" }
+        let flag = FlyxFlag.safeFlag(code.flatMap(CountryFlag.flag(forCountryCode:)) ?? CountryFlag.flag(for: name))
+        return "\(flag) \(CountryFlag.displayName(strippingLeadingFlag: name))"
     }
 
     private func exitField(_ title: String, _ value: String) -> some View {
@@ -275,7 +285,7 @@ struct DiagnosticsView: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         ForEach(engineNodes) { node in
-                            FlyxChip(title: node.name, selected: selectedNodes.contains(node.id)) {
+                            FlyxChip(title: FlyxFlag.safeLabeledName(node.name), selected: selectedNodes.contains(node.id)) {
                                 if selectedNodes.contains(node.id) { selectedNodes.remove(node.id) }
                                 else if selectedNodes.count < 8 { selectedNodes.insert(node.id) }
                                 FlyxFeedback.tap()
@@ -327,24 +337,24 @@ struct DiagnosticsView: View {
                             .frame(width: 83, alignment: .leading)
                             .accessibilityAddTraits(.isHeader)
                         }
-                        matrixHeading("当前节点", width: 78)
+                        if store.activeGroup == nil { matrixHeading("当前节点", width: 78) }
                     }
                     ForEach(store.matrixRows) { row in
                         Divider().overlay(FlyxTheme.hairline)
                         GridRow {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(row.nodeName).font(.footnote.weight(.semibold)).lineLimit(2)
+                                Text(FlyxFlag.safeLabeledName(row.nodeName)).font(.footnote.weight(.semibold)).lineLimit(2)
                                 if row.error != nil {
                                     Text("检测失败").font(.caption2).foregroundStyle(FlyxTheme.bad)
                                         .accessibilityHint(row.error ?? "")
                                 }
                             }.frame(width: 126, alignment: .leading)
-                            Text(row.exit?.region.isEmpty == false ? row.exit?.region ?? "—" : "—")
+                            Text(row.exit.map(flaggedRegion).flatMap { $0.isEmpty ? nil : $0 } ?? "—")
                                 .font(.caption).frame(width: 88, alignment: .leading)
                             ForEach(matrixTargets) { target in
                                 matrixCell(row.results.first(where: { $0.id == target.id }))
                             }
-                            if let node = engineNodes.first(where: { $0.id == row.profileID }) {
+                            if store.activeGroup == nil, let node = engineNodes.first(where: { $0.id == row.profileID }) {
                                 Button(store.activeProfile?.id == node.id ? "当前" : "设为当前") { store.selectNode(node) }
                                     .font(.caption.weight(.semibold))
                                     .disabled(store.activeProfile?.id == node.id)
@@ -438,7 +448,7 @@ private struct QuickRuleSheet: View {
                     }
                     if let connection = detail.connection {
                         FlyxBadge(title: connection.decision.action.title, tone: connection.decision.action.tone)
-                        if let name = connection.nodeName { Text(name).font(.footnote) }
+                        if let name = connection.nodeName { Text(FlyxFlag.safeLabeledName(name)).font(.footnote) }
                         if let error = connection.error { Text(error).font(.footnote).foregroundStyle(FlyxTheme.bad) }
                     }
                 }

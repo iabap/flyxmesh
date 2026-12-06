@@ -29,7 +29,7 @@ final class BackupRoutingTests: XCTestCase {
         XCTAssertEqual(try backup.validated(), try roundTrip.validated())
         XCTAssertEqual(try roundTrip.validated().hotkeys, ["cycle_mode": "Ctrl+Shift+M"])
         XCTAssertEqual(try roundTrip.validated().ruleFallback, "")
-        var config = AppConfig(settings: ProxySettings(httpPort: 8000, socksPort: 8001), active: "cached",
+        var config = AppConfig(settings: ProxySettings(httpPort: 8000, socksPort: 8001), active: "cached", activeFeedID: "original",
                                profiles: [ProxyProfile(id: "cached", host: "cached.invalid", port: 443, feed: "original")],
                                feeds: [SubscriptionFeed(id: "original", name: "Old",
                                                         url: "https://FEED.invalid/open_api/sub/id?token=fixture&format=singbox", kind: "flyx",

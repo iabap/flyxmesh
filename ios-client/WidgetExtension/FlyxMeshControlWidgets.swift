@@ -5,9 +5,13 @@ import WidgetKit
 struct FlyxMeshToggleControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "io.flyxmesh.ios.control.toggle", provider: ValueProvider()) { value in
-            ControlWidgetToggle("FlyxMesh", isOn: value.isConnected, action: ToggleProxyControlIntent()) { isOn in
-                Label(value.label, systemImage: isOn ? "shield.lefthalf.filled" : "network")
+            ControlWidgetToggle(isOn: value.isConnected, action: ToggleProxyControlIntent()) {
+                Label("FlyxMesh", systemImage: value.isConnected ? "bolt.shield.fill" : "shield")
+                    .controlWidgetActionHint(value.isConnected ? "断开连接" : "连接代理")
+            } valueLabel: { _ in
+                Text(value.label)
             }
+            .tint(.blue)
         }
         .displayName("FlyxMesh 连接")
         .description("连接或断开代理。")
@@ -23,8 +27,9 @@ struct FlyxMeshToggleControl: ControlWidget {
 
         func currentValue() async throws -> Value {
             let (snapshot, _) = WidgetStore.load()
-            let connected = snapshot?.state == .running
-            return Value(isConnected: connected, label: connected ? snapshot?.activeNodeName ?? "已连接" : "未连接")
+            let connected = snapshot?.effectiveState() == .running
+            let name = snapshot?.activeNodeName.map(WidgetStore.flaggedNodeName)
+            return Value(isConnected: connected, label: connected ? name ?? "已连接" : "未连接")
         }
     }
 }
@@ -35,7 +40,9 @@ struct FlyxMeshModeControl: ControlWidget {
         AppIntentControlConfiguration(kind: "io.flyxmesh.ios.control.mode", provider: ValueProvider()) { value in
             ControlWidgetButton(action: ModeControlIntent(action: value.action)) {
                 Label(value.mode.longTitle, systemImage: value.mode.symbol)
+                    .controlWidgetActionHint("切换分流模式")
             }
+            .tint(.blue)
         }
         .displayName("FlyxMesh 分流")
         .description("循环切换或设为指定的分流模式。")
@@ -53,7 +60,7 @@ struct FlyxMeshModeControl: ControlWidget {
 
         func currentValue(configuration: ModeControlConfigurationIntent) async throws -> Value {
             let (snapshot, config) = WidgetStore.load()
-            let mode = snapshot?.state == .running ? snapshot?.mode ?? config.mode : config.mode
+            let mode = snapshot?.effectiveState() == .running ? snapshot?.mode ?? config.mode : config.mode
             return Value(action: configuration.action, mode: WidgetRoutingMode(rawValue: mode) ?? .rule)
         }
     }
@@ -67,7 +74,9 @@ struct FlyxMeshQuickActionControl: ControlWidget {
             let destination = configuration.destination
             ControlWidgetButton(action: QuickActionControlIntent(destination: destination)) {
                 Label(destination.title, systemImage: destination.symbol)
+                    .controlWidgetActionHint(destination.title)
             }
+            .tint(.blue)
         }
         .displayName("FlyxMesh 快捷入口")
         .description("打开概览、节点或连通检测。")

@@ -3,142 +3,70 @@ import SwiftUI
 
 struct NodesView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
     @State private var status: Status = .all
     @State private var sortByLatency = false
+    @State private var expansion: [String: Bool] = [:]
+    @State private var showAllMembers: Set<String> = []
+    @State private var showEndpoints = false
     @State private var sheet: Sheet?
     @State private var nodeToDelete: ProxyProfile?
 
     private enum Status: String, CaseIterable {
-        case all = "全部"
-        case available = "可用"
-        case timeout = "超时"
+        case all = "全部", available = "可用", timeout = "超时"
     }
 
     private enum Sheet: Identifiable {
-        case editor(ProxyProfile?), share, qr, group(PolicyGroup, SubscriptionFeed)
+        case editor(ProxyProfile?), share, qr
 
         var id: String {
             switch self {
             case let .editor(node): "editor.\(node?.id ?? "new")"
             case .share: "share"
             case .qr: "qr"
-            case let .group(group, feed): "group.\(feed.id).\(group.name)"
             }
         }
     }
 
-    private var engineNodes: [ProxyProfile] { store.config.profiles(for: store.config.engine) }
-
-    private var filtered: [ProxyProfile] {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nodes = engineNodes.filter { node in
-            switch store.nodeFilter {
-            case .all: break
-            case .manual where !node.feed.isEmpty: return false
-            case let .feed(id) where node.feed != id: return false
-            default: break
-            }
-            guard search.isEmpty || [node.name, node.host, node.protocolName, node.lineType].contains(where: {
-                $0.localizedCaseInsensitiveContains(search)
-            }) else { return false }
-            let result = store.latencies[node.id]
-            switch status {
-            case .all: return true
-            case .available: return result?.latencyMS != nil && result?.error == nil
-            case .timeout: return result?.isTimeout == true
-            }
-        }
-        guard sortByLatency else { return nodes }
-        return nodes.enumerated().sorted { lhs, rhs in
-            let left = store.latencies[lhs.element.id]?.latencyMS ?? Int.max
-            let right = store.latencies[rhs.element.id]?.latencyMS ?? Int.max
-            return left == right ? lhs.offset < rhs.offset : left < right
-        }.map(\.element)
-    }
-
-    private var groupedFeeds: [SubscriptionFeed] {
-        store.config.feeds.filter { feed in
-            guard !store.config.groups(for: store.config.engine, feed: feed).isEmpty else { return false }
-            switch store.nodeFilter {
-            case .all: return true
-            case .manual: return false
-            case let .feed(id): return id == feed.id
-            }
-        }
-    }
+    private let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+    private var nodes: [ProxyProfile] { store.config.activeProfiles }
+    private var groups: [PolicyGroup] { store.config.activePolicyGroups }
+    private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var reveal: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.2) }
 
     var body: some View {
-        List {
-            filters
-                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 9, trailing: 16))
-                .listRowSeparator(.hidden)
-                .listRowBackground(FlyxTheme.canvas)
-            if let progress = store.batchProgress {
-                progressRow(progress)
-                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(FlyxTheme.canvas)
-            }
-            if let id = store.bandwidthNodeID {
-                bandwidthRow(id)
-                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(FlyxTheme.canvas)
-            }
-            if !groupedFeeds.isEmpty {
-                groups
-                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 6, trailing: 16))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(FlyxTheme.canvas)
-            }
-            if filtered.isEmpty {
-                FlyxCard {
-                    if engineNodes.isEmpty {
-                        FlyxEmpty(title: "当前内核暂无节点", message: "导入兼容订阅，或手动添加 HTTPS 节点。", icon: "point.3.connected.trianglepath.dotted")
-                        Button("新增 HTTPS 节点") { sheet = .editor(nil) }
-                            .buttonStyle(FlyxPrimaryButtonStyle())
-                    } else {
-                        FlyxEmpty(title: "没有匹配的节点", message: "试试其他搜索词或筛选条件。", icon: "magnifyingglass")
-                        Button("清除筛选") {
-                            query = ""
-                            status = .all
-                            store.nodeFilter = .all
-                        }.font(.subheadline.weight(.medium))
-                    }
-                }
-                .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 4, trailing: 16))
-                .listRowSeparator(.hidden)
-                .listRowBackground(FlyxTheme.canvas)
-            }
-            ForEach(filtered) { node in
-                nodeRow(node)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(FlyxTheme.canvas)
-                    .contextMenu { rowActions(node) }
-                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                        Button { Task { await store.ping(node) } } label: {
-                            Label("测速", systemImage: "timer")
-                        }.tint(FlyxTheme.accent)
-                        Button { store.testBandwidth(node) } label: {
-                            Label("测带宽", systemImage: "speedometer")
-                        }.tint(FlyxTheme.good).disabled(store.bandwidthNodeID != nil)
-                    }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) { nodeToDelete = node } label: {
-                            Label("删除", systemImage: "trash")
-                        }
-                        if node.isManualHTTPS {
-                            Button { sheet = .editor(node) } label: {
-                                Label("编辑", systemImage: "pencil")
-                            }.tint(FlyxTheme.accent)
-                        }
-                    }
-            }
+        let profiles = nodes
+        let byName = profiles.reduce(into: [String: ProxyProfile]()) { nodes, profile in
+            if nodes[profile.name] == nil { nodes[profile.name] = profile }
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+        let filtered = filteredNodes(profiles)
+        let visibleGroups = groups.compactMap { group -> (PolicyGroup, [String])? in
+            let members = filteredMembers(group, profiles: byName)
+            guard !members.isEmpty || status == .all && matches(group.name) else { return nil }
+            return (group, members)
+        }
+
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                filters(count: filtered.count)
+                if let progress = store.batchProgress { progressRow(progress) }
+                if let id = store.bandwidthNodeID { bandwidthRow(id) }
+                if groups.isEmpty {
+                    if filtered.isEmpty { emptyState(hasNodes: !profiles.isEmpty) }
+                    nodeGrid(filtered, endpoints: false)
+                } else {
+                    ForEach(visibleGroups, id: \.0.name) { group, members in
+                        groupCard(group, members: members, profiles: byName)
+                    }
+                    if visibleGroups.isEmpty && filtered.isEmpty { emptyState(hasNodes: true) }
+                    if !filtered.isEmpty { endpoints(filtered) }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .scrollDismissesKeyboard(.interactively)
         .background(FlyxTheme.canvas)
         .navigationTitle("节点")
         .navigationBarTitleDisplayMode(.inline)
@@ -153,10 +81,12 @@ struct NodesView: View {
                 .accessibilityLabel("按延迟排序")
                 .accessibilityAddTraits(sortByLatency ? .isSelected : [])
                 .accessibilityIdentifier("nodes.sort")
+
                 Button { store.testBatch(filtered) } label: { Image(systemName: "timer") }
                     .disabled(filtered.isEmpty || store.batchProgress != nil)
                     .accessibilityLabel("一键测速")
                     .accessibilityIdentifier("nodes.testAll")
+
                 Menu {
                     Button("新增 HTTPS 节点", systemImage: "plus") { sheet = .editor(nil) }
                         .accessibilityIdentifier("nodes.addHTTPS")
@@ -164,9 +94,7 @@ struct NodesView: View {
                         .accessibilityIdentifier("nodes.pasteShare")
                     Button("扫描二维码", systemImage: "qrcode.viewfinder") { sheet = .qr }
                         .accessibilityIdentifier("nodes.scanQR")
-                } label: {
-                    Image(systemName: "plus")
-                }
+                } label: { Image(systemName: "plus") }
                 .accessibilityLabel("添加节点")
                 .accessibilityIdentifier("nodes.add")
             }
@@ -180,9 +108,6 @@ struct NodesView: View {
                     do { try store.importShare(text); return nil }
                     catch { return "二维码中没有可导入的节点分享链接。" }
                 }
-            case let .group(group, feed):
-                PolicyGroupSheet(group: group, feed: feed)
-                    .presentationDetents([.medium, .large])
             }
         }
         .confirmationDialog("删除节点", isPresented: Binding(get: { nodeToDelete != nil }, set: {
@@ -191,40 +116,376 @@ struct NodesView: View {
             Button("删除", role: .destructive) { store.deleteNode(node); nodeToDelete = nil }
             Button("取消", role: .cancel) {}
         } message: { node in
-            Text(node.feed.isEmpty ? "删除「\(node.name)」？" : "删除「\(node.name)」？下次同步可能重新导入此节点。")
+            Text("删除「\(node.name)」？")
         }
-        .onChange(of: store.nodeFilter) {
+        .onChange(of: store.config.activeFeedID) {
             query = ""
             status = .all
+            resetExpansion()
         }
+        .onChange(of: store.config.engine) { resetExpansion() }
         .accessibilityIdentifier("nodes")
     }
 
-    private var filters: some View {
+    private func resetExpansion() {
+        expansion = [:]
+        showAllMembers = []
+        showEndpoints = false
+    }
+
+    private func filters(count: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 7) {
-                    feedChip("全部", .all)
-                    ForEach(store.config.feeds) { feed in feedChip(feed.name, .feed(feed.id)) }
-                    feedChip("手动节点", .manual)
+            ScrollViewReader { scroll in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 7) {
+                        feedChip(nil)
+                        ForEach(store.config.feeds) { feed in feedChip(feed) }
+                    }
                 }
-            }.scrollIndicators(.hidden)
-            FlyxSearch(prompt: "搜索节点、地址或协议", text: $query)
+                .scrollIndicators(.hidden)
+                .onChange(of: store.config.activeFeedID, initial: true) {
+                    withAnimation(reveal) { scroll.scrollTo(store.config.activeFeedID ?? "", anchor: .center) }
+                }
+            }
+            FlyxSearch(prompt: "搜索节点或策略组", text: $query)
                 .accessibilityIdentifier("nodes.search")
             HStack(spacing: 6) {
                 ForEach(Status.allCases, id: \.self) { item in
                     FlyxChip(title: item.rawValue, selected: item == status) { status = item }
                 }
                 Spacer()
-                Text("\(filtered.count) 个节点").font(.caption.monospacedDigit()).foregroundStyle(FlyxTheme.textMuted)
+                Text("\(count) 个节点")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(FlyxTheme.textMuted)
             }
         }
     }
 
-    private func feedChip(_ title: String, _ filter: NodeFeedFilter) -> some View {
-        FlyxChip(title: title, selected: store.nodeFilter == filter) { store.nodeFilter = filter }
+    private func feedChip(_ feed: SubscriptionFeed?) -> some View {
+        FlyxChip(title: feed?.name ?? "手动节点", selected: store.config.activeFeedID == feed?.id) {
+            store.activateFeed(feed)
+        }
+        .id(feed?.id ?? "")
+        .accessibilityIdentifier("nodes.feed.\(feed?.id ?? "manual")")
     }
 
+    private func matches(_ text: String) -> Bool {
+        search.isEmpty || text.localizedCaseInsensitiveContains(search)
+    }
+
+    private func matchesStatus(_ profile: ProxyProfile?) -> Bool {
+        let result = profile.flatMap { store.latencies[$0.id] }
+        switch status {
+        case .all: return true
+        case .available: return result?.latencyMS != nil && result?.error == nil
+        case .timeout: return result?.isTimeout == true
+        }
+    }
+
+    private func sortedByLatency<T>(_ values: [T], profile: (T) -> ProxyProfile?) -> [T] {
+        guard sortByLatency else { return values }
+        func key(_ value: T) -> Int { profile(value).flatMap { store.latencies[$0.id]?.latencyMS } ?? Int.max }
+        return values.enumerated().sorted { first, second in
+            (key(first.element), first.offset) < (key(second.element), second.offset)
+        }.map(\.element)
+    }
+
+    private func filteredNodes(_ profiles: [ProxyProfile]) -> [ProxyProfile] {
+        let filtered = profiles.filter {
+            matchesStatus($0) && [$0.name, $0.host, $0.protocolName, $0.lineType].contains(where: matches)
+        }
+        return sortedByLatency(filtered) { $0 }
+    }
+
+    private func filteredMembers(_ group: PolicyGroup, profiles: [String: ProxyProfile]) -> [String] {
+        let groupMatches = matches(group.name)
+        let filtered = group.members.filter { member in
+            let profile = profiles[member]
+            return matchesStatus(profile) && (groupMatches || matches(member)
+                || profile.map { matches($0.host) || matches($0.protocolName) } == true)
+        }
+        return sortedByLatency(filtered) { profiles[$0] }
+    }
+
+    private func emptyState(hasNodes: Bool) -> some View {
+        FlyxCard {
+            if hasNodes {
+                FlyxEmpty(title: "没有匹配的节点", message: "试试其他搜索词或筛选条件。", icon: "magnifyingglass")
+                Button("清除筛选") { query = ""; status = .all }.font(.subheadline.weight(.medium))
+            } else if store.config.activeFeedID == nil {
+                FlyxEmpty(title: "当前内核暂无手动节点", message: "添加 HTTPS 节点，或粘贴分享链接。", icon: "point.3.connected.trianglepath.dotted")
+                Button("新增 HTTPS 节点") { sheet = .editor(nil) }.buttonStyle(FlyxPrimaryButtonStyle())
+            } else {
+                FlyxEmpty(title: "此订阅暂无兼容节点", message: "可切换内核或选择其他订阅。", icon: "globe")
+            }
+        }
+    }
+
+    private func groupCard(_ group: PolicyGroup, members: [String], profiles: [String: ProxyProfile]) -> some View {
+        let expanded = expansion[group.name] ?? (!search.isEmpty || status != .all || group.name == store.activeGroup?.name)
+        let current = store.selectedMember(in: group)
+        let currentProfile = current.flatMap { profiles[$0] }
+        let pingNodes = groupProfiles(group, profiles: profiles)
+        return FlyxCard(spacing: 0, padding: 10) {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(reveal) { expansion[group.name] = !expanded }
+                    FlyxFeedback.tap()
+                } label: {
+                    HStack(spacing: 9) {
+                        groupIcon(group)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 5) {
+                                Text(group.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                FlyxBadge(title: group.type.title)
+                                Text("\(group.members.count)").font(.caption2.monospacedDigit())
+                                    .foregroundStyle(FlyxTheme.textMuted)
+                            }
+                            HStack(spacing: 5) {
+                                if let current {
+                                    FlyxFlagView(flag: CountryFlag.flag(for: current), size: 12)
+                                    Text(CountryFlag.unflaggedName(current))
+                                        .font(.caption)
+                                        .foregroundStyle(FlyxTheme.textMuted)
+                                        .lineLimit(1)
+                                } else {
+                                    Text("自动选择")
+                                        .font(.caption)
+                                        .foregroundStyle(FlyxTheme.textMuted)
+                                        .lineLimit(1)
+                                }
+                                if let currentProfile, let result = store.latencies[currentProfile.id] {
+                                    LatencyBadge(result: result)
+                                }
+                            }
+                        }
+                        Spacer(minLength: 2)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(FlyxTheme.textMuted)
+                    }
+                    .frame(minHeight: 46)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint(expanded ? "收起成员" : "展开成员")
+                .accessibilityIdentifier("nodes.group.\(group.name)")
+
+                Button { store.testBatch(pingNodes) } label: {
+                    Image(systemName: "timer")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .background(FlyxTheme.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                }
+                .disabled(pingNodes.isEmpty || store.batchProgress != nil)
+                .accessibilityLabel("测速 · \(group.name)")
+            }
+            if expanded {
+                groupBody(group, members: members, profiles: profiles, current: current)
+                    .padding(.top, 8)
+            }
+        }
+    }
+
+    private func groupProfiles(_ group: PolicyGroup, profiles: [String: ProxyProfile]) -> [ProxyProfile] {
+        let byName = groups.reduce(into: [String: PolicyGroup]()) { $0[$1.name] = $1 }
+        var seen = Set<String>()
+        var remaining = Array(group.members.reversed())
+        var nodes: [ProxyProfile] = []
+        while let member = remaining.popLast() {
+            guard seen.insert(member).inserted else { continue }
+            if let nested = byName[member] { remaining.append(contentsOf: nested.members.reversed()) }
+            else if let profile = profiles[member] { nodes.append(profile) }
+        }
+        return nodes
+    }
+
+    @ViewBuilder private func groupBody(_ group: PolicyGroup, members: [String], profiles: [String: ProxyProfile],
+                                        current: String?) -> some View {
+        let limit = search.isEmpty && status == .all && !showAllMembers.contains(group.name) ? 24 : members.count
+        if group.type == .urltest || group.type == .fallback {
+            let automatic = store.config.groupSelections[group.name] == nil
+            Button {
+                store.selectGroupMember(group, member: nil)
+            } label: {
+                Label("自动选择", systemImage: automatic ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
+                    .font(.caption.weight(.semibold))
+                    .frame(minHeight: 36)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(FlyxTheme.accent)
+            .accessibilityAddTraits(automatic ? .isSelected : [])
+        }
+        if members.isEmpty {
+            Text(group.type == .direct ? "🎯 直连" : "暂无可显示的成员")
+                .font(.caption)
+                .foregroundStyle(FlyxTheme.textMuted)
+                .padding(.vertical, 7)
+        } else {
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(Array(members.prefix(limit)), id: \.self) { member in
+                    let profile = profiles[member]
+                    let selected = current == member
+                    Button { store.selectGroupMember(group, member: member) } label: {
+                        tile(member, profile: profile, selected: selected, showEndpoint: false)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("nodes.member.\(group.name).\(member)")
+                    .contextMenu {
+                        if let profile { testActions(profile) }
+                        else if let nested = groups.first(where: { $0.name == member }) {
+                            Button("测速", systemImage: "timer") { store.testBatch(groupProfiles(nested, profiles: profiles)) }
+                                .disabled(store.batchProgress != nil)
+                        }
+                    }
+                }
+            }
+            if members.count > limit {
+                Button("展开剩余 \(members.count - limit) 个节点") {
+                    withAnimation(reveal) { _ = showAllMembers.insert(group.name) }
+                }
+                .font(.caption.weight(.semibold))
+                .frame(minHeight: 44)
+            }
+        }
+    }
+
+    @ViewBuilder private func groupIcon(_ group: PolicyGroup) -> some View {
+        let name = group.name.lowercased()
+        if let brand = ["gemini", "chatgpt", "claude", "youtube", "netflix", "github", "disney"].first(where: name.contains) {
+            SiteBrandIcon(siteID: brand, size: 35)
+        } else {
+            let symbol = if name.contains("telegram") || name.contains("电报") { "paperplane.fill" }
+                else if name.contains("bilibili") || name.contains("哔哩") { "tv" }
+                else if ["代理", "节点选择", "proxy"].contains(name) { "globe" }
+                else if name.contains("ai") { "sparkles" }
+                else if group.type == .direct { "arrow.forward.circle" }
+                else { "folder" }
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(FlyxTheme.accent)
+                .frame(width: 35, height: 35)
+                .background(FlyxTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func endpoints(_ filtered: [ProxyProfile]) -> some View {
+        FlyxCard(spacing: 5, padding: 10) {
+            Button {
+                withAnimation(reveal) { showEndpoints.toggle() }
+            } label: {
+                HStack {
+                    Text("全部节点列表（\(filtered.count)）").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Image(systemName: showEndpoints ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(FlyxTheme.textMuted)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if showEndpoints { nodeGrid(filtered, endpoints: true) }
+        }
+    }
+
+    private func nodeGrid(_ profiles: [ProxyProfile], endpoints: Bool) -> some View {
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(profiles) { profile in
+                if endpoints {
+                    tile(profile.name, profile: profile, selected: false, showEndpoint: true)
+                        .contextMenu { rowActions(profile) }
+                } else {
+                    let selected = profile.id == store.activeProfile?.id
+                    Button { store.selectNode(profile) } label: {
+                        tile(profile.name, profile: profile, selected: selected, showEndpoint: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("nodes.row.\(profile.id)")
+                    .contextMenu { rowActions(profile) }
+                }
+            }
+        }
+    }
+
+    private func tile(_ name: String, profile: ProxyProfile?, selected: Bool, showEndpoint: Bool) -> some View {
+        let flag = CountryFlag.flag(for: name)
+        let special = ["🎯", "🚫"].contains(flag)
+        let protocolName = profile?.protocolName.uppercased() ?? (special ? "规则" : "策略组")
+        let latency = profile.flatMap { store.latencies[$0.id] }
+        let bandwidth = profile.flatMap { store.bandwidths[$0.id] }
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                FlyxFlagView(flag: flag, size: 16)
+                Spacer(minLength: 2)
+                if let profile, store.testingNodes.contains(profile.id) {
+                    ProgressView().controlSize(.small).accessibilityLabel("测速中")
+                } else {
+                    if let latency { LatencyBadge(result: latency) }
+                    else { FlyxBadge(title: "—").accessibilityLabel("未测速") }
+                }
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(FlyxTheme.accent)
+                        .accessibilityHidden(true)
+                }
+            }
+            Text(CountryFlag.unflaggedName(name))
+                .font(.footnote.weight(.semibold))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(protocolName)
+                .font(.system(.caption2, design: .monospaced).weight(.medium))
+                .foregroundStyle(FlyxTheme.textMuted)
+                .lineLimit(1)
+            if showEndpoint, let profile {
+                Text(profile.endpoint)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(FlyxTheme.textMuted)
+                    .lineLimit(1)
+                if let error = latency?.error {
+                    Text(error).font(.caption2).foregroundStyle(FlyxTheme.bad).lineLimit(1)
+                }
+            }
+            if let bandwidth {
+                Text("\(bandwidth.mbps.formatted(.number.precision(.fractionLength(1)))) Mbps")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(FlyxTheme.good)
+            }
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, minHeight: showEndpoint ? 99 : 81, maxHeight: .infinity, alignment: .topLeading)
+        .background(selected ? FlyxTheme.accent.opacity(0.10) : FlyxTheme.raised, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10)
+            .strokeBorder(selected ? FlyxTheme.accent : FlyxTheme.hairline, lineWidth: 1)
+            .allowsHitTesting(false))
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func testActions(_ node: ProxyProfile) -> some View {
+        Button("测速", systemImage: "timer") { Task { await store.ping(node) } }
+            .disabled(store.testingNodes.contains(node.id))
+        Button("测带宽", systemImage: "speedometer") { store.testBandwidth(node) }
+            .disabled(store.bandwidthNodeID != nil)
+        if let error = store.latencies[node.id]?.error {
+            Button("查看测速错误", systemImage: "exclamationmark.circle") {
+                store.notice = AppNotice(title: "测速失败 · \(node.name)", message: error)
+            }
+        }
+    }
+
+    @ViewBuilder private func rowActions(_ node: ProxyProfile) -> some View {
+        testActions(node)
+        if node.isManualHTTPS { Button("编辑", systemImage: "pencil") { sheet = .editor(node) } }
+        if node.feed.isEmpty {
+            Button("删除", systemImage: "trash", role: .destructive) { nodeToDelete = node }
+        }
+    }
     private func progressRow(_ progress: (completed: Int, total: Int)) -> some View {
         FlyxCard(spacing: 8) {
             HStack {
@@ -257,232 +518,15 @@ struct NodesView: View {
         }
     }
 
-    private var groups: some View {
-        FlyxCard {
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: 9) {
-                    ForEach(groupedFeeds) { feed in
-                        if groupedFeeds.count > 1 { Text(feed.name).font(.caption).foregroundStyle(FlyxTheme.textMuted) }
-                        ForEach(store.config.groups(for: store.config.engine, feed: feed)) { group in
-                            Button {
-                                sheet = .group(group, feed)
-                            } label: {
-                                HStack {
-                                    Text(group.name).font(.subheadline.weight(.medium))
-                                    Spacer()
-                                    Text(groupSelection(group) ?? group.current ?? "\(group.members.count) 个成员")
-                                        .font(.caption.monospacedDigit()).foregroundStyle(FlyxTheme.textMuted)
-                                        .lineLimit(1)
-                                    if store.config.selectedGroup == group.name && store.config.activeFeedID == feed.id {
-                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(FlyxTheme.accent)
-                                    } else {
-                                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(FlyxTheme.textMuted)
-                                    }
-                                }
-                                .frame(minHeight: 33)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }.padding(.top, 8)
-            } label: {
-                FlyxSectionTitle("策略组")
-            }
-            .accessibilityIdentifier("nodes.policyGroups")
-        }
-    }
-
-    private func groupSelection(_ group: PolicyGroup) -> String? {
-        if store.config.engine == .xray, let selected = store.config.xrayGroups[group.name] { return selected }
-        return store.config.groupSelections[group.name]
-    }
-
-    private func nodeRow(_ node: ProxyProfile) -> some View {
-        let active = store.activeProfile?.id == node.id
-        return Button { store.selectNode(node) } label: {
-            HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(active ? FlyxTheme.accent : FlyxTheme.hairline)
-                    .frame(width: 3, height: 39)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(node.name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                    Text(node.endpoint)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(FlyxTheme.textMuted)
-                        .lineLimit(1)
-                    HStack(spacing: 4) {
-                        FlyxBadge(title: node.protocolName.uppercased(), tone: FlyxTheme.accent)
-                        if !node.lineType.isEmpty { FlyxBadge(title: node.lineType) }
-                    }
-                    if let error = store.latencies[node.id]?.error {
-                        Text(error)
-                            .font(.caption2)
-                            .foregroundStyle(FlyxTheme.bad)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 4)
-                VStack(alignment: .trailing, spacing: 5) {
-                    if store.testingNodes.contains(node.id) {
-                        ProgressView().controlSize(.small).accessibilityLabel("测速中")
-                    } else {
-                        LatencyBadge(result: store.latencies[node.id])
-                    }
-                    if let bandwidth = store.bandwidths[node.id] {
-                        FlyxBadge(title: "\(bandwidth.mbps.formatted(.number.precision(.fractionLength(1)))) Mbps",
-                                  tone: FlyxTheme.good)
-                    }
-                    if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(FlyxTheme.accent) }
-                }
-            }
-            .padding(12)
-            .contentShape(Rectangle())
-            .flyxCardSurface()
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(active ? .isSelected : [])
-        .accessibilityIdentifier("nodes.row.\(node.id)")
-    }
-
-    @ViewBuilder private func rowActions(_ node: ProxyProfile) -> some View {
-        Button("设为当前", systemImage: "checkmark.circle") { store.selectNode(node) }
-        Button("测速", systemImage: "timer") { Task { await store.ping(node) } }
-            .disabled(store.testingNodes.contains(node.id))
-        if let error = store.latencies[node.id]?.error {
-            Button("查看测速错误", systemImage: "exclamationmark.circle") {
-                store.notice = AppNotice(title: "测速失败 · \(node.name)", message: error)
-            }
-        }
-        Button("测带宽", systemImage: "speedometer") { store.testBandwidth(node) }
-            .disabled(store.bandwidthNodeID != nil)
-        if node.isManualHTTPS { Button("编辑", systemImage: "pencil") { sheet = .editor(node) } }
-        Button("删除", systemImage: "trash", role: .destructive) { nodeToDelete = node }
-    }
 }
 
-private struct PolicyGroupSheet: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var search = ""
-
-    let group: PolicyGroup
-    let feed: SubscriptionFeed
-
-    private var currentMember: String? {
-        if store.config.engine == .xray, let selected = store.config.xrayGroups[group.name] { return selected }
-        return store.config.groupSelections[group.name] ?? group.current
-    }
-
-    private var isSelectedGroup: Bool {
-        store.config.selectedGroup == group.name && store.config.activeFeedID == feed.id
-    }
-
-    private var canPickMember: Bool {
-        group.type == .selector || group.type == .fallback
-    }
-
-    private var filteredMembers: [String] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return group.members }
-        return group.members.filter { $0.localizedCaseInsensitiveContains(query) }
-    }
-
-    private var profilesByName: [String: ProxyProfile] {
-        var map: [String: ProxyProfile] = [:]
-        for profile in store.config.profiles(for: store.config.engine) where profile.feed == feed.id || profile.feed.isEmpty {
-            if map[profile.name] == nil { map[profile.name] = profile }
-        }
-        return map
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Button {
-                        store.selectGroup(group, feed: feed)
-                        dismiss()
-                    } label: {
-                        HStack {
-                            Label("使用「\(group.name)」作为当前主出口", systemImage: "point.3.connected.trianglepath.dotted")
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            if isSelectedGroup {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(FlyxTheme.accent)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-                } footer: {
-                    Text(groupTypeDescription)
-                }
-
-                Section("成员（\(filteredMembers.count) / \(group.members.count)）") {
-                    if group.members.count > 8 {
-                        FlyxSearch(prompt: "搜索策略组成员", text: $search)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-                    }
-                    if filteredMembers.isEmpty {
-                        Text(group.members.isEmpty ? "此策略组暂无本地成员（若使用远程 proxy-providers，连接后由内核自动加载）。" : "没有匹配的成员。")
-                            .font(.footnote)
-                            .foregroundStyle(FlyxTheme.textMuted)
-                    }
-                    ForEach(Array(filteredMembers.enumerated()), id: \.offset) { _, member in
-                        let profile = profilesByName[member]
-                        let latency = profile.flatMap { store.latencies[$0.id] }
-                        let selected = currentMember == member
-                        Button {
-                            guard canPickMember else { return }
-                            store.selectGroup(group, feed: feed, member: member)
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(member)
-                                        .font(.subheadline.weight(selected ? .semibold : .regular))
-                                        .foregroundStyle(FlyxTheme.textPrimary)
-                                        .lineLimit(2)
-                                    if let profile {
-                                        Text(profile.protocolName.uppercased())
-                                            .font(.caption2.weight(.medium))
-                                            .foregroundStyle(FlyxTheme.textMuted)
-                                    }
-                                }
-                                Spacer(minLength: 4)
-                                if let latency {
-                                    LatencyBadge(result: latency)
-                                }
-                                if selected {
-                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(FlyxTheme.accent)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canPickMember)
-                    }
-                }
-            }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(FlyxTheme.canvas)
-            .navigationTitle(group.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-    }
-
-    private var groupTypeDescription: String {
-        switch group.type {
-        case .selector: "手动选择 · 点击下方成员可切换此策略组的出口。"
-        case .urltest: "自动测速 · 由内核根据延迟自动选择最快成员。"
-        case .fallback: "故障转移 · 按顺序优先使用首个可用成员。"
-        case .direct: "直连策略组。"
+private extension PolicyGroup.Kind {
+    var title: String {
+        switch self {
+        case .selector: "选择"
+        case .urltest: "自动"
+        case .fallback: "故障转移"
+        case .direct: "直连"
         }
     }
 }

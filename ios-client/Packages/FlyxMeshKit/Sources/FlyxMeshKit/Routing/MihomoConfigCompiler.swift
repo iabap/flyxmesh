@@ -10,9 +10,18 @@ public enum MihomoConfigCompiler {
     }
 
     public static func compileWithProxyTags(config: AppConfig, clashYAML: Data? = nil, feed: SubscriptionFeed? = nil,
+                                            httpPort: Int? = nil, controllerPort: Int = 9090,
+                                            secret: String = UUID().uuidString)
+        throws -> (configuration: Data, proxyTags: [String: String]) {
+        let compiled = try compileWithControlTargets(config: config, clashYAML: clashYAML, feed: feed, httpPort: httpPort,
+                                                      controllerPort: controllerPort, secret: secret)
+        return (compiled.configuration, compiled.proxyTags)
+    }
+
+    public static func compileWithControlTargets(config: AppConfig, clashYAML: Data? = nil, feed: SubscriptionFeed? = nil,
                                httpPort: Int? = nil, controllerPort: Int = 9090,
                                secret: String = UUID().uuidString)
-        throws -> (configuration: Data, proxyTags: [String: String]) {
+        throws -> (configuration: Data, proxyTags: [String: String], groupTargets: [String: GroupControlTarget]) {
         let port = httpPort ?? config.settings.httpPort
         guard validPort(port), validPort(controllerPort), port != controllerPort, !secret.trimmed.isEmpty else {
             throw FlyxMeshError.invalid("Mihomo requires distinct loopback ports and a controller secret")
@@ -24,16 +33,15 @@ public enum MihomoConfigCompiler {
         var used = Set((proxies + groups).compactMap { $0["name"]?.string } + ["DIRECT", "REJECT", "REJECT-DROP", "GLOBAL", "COMPATIBLE", "PASS", "PASS-RULE"])
         var aliases: [String: String] = [:]
         var profileTags: [String: String] = [:]
-        let compatible = config.profiles(for: .mihomo)
+        let compatible = config.profiles(for: .mihomo).filter { $0.feed == (feed?.id ?? "") }
         if clashYAML != nil {
-            for profile in compatible where profile.source == "clash" && (feed == nil || profile.feed == feed?.id) {
+            for profile in compatible where profile.source == "clash" {
                 guard let index = proxies.firstIndex(where: { $0["name"]?.string == profile.name }) else { continue }
                 if !profile.upstreamIP.isEmpty { proxies[index] = try pinnedProxy(proxies[index], profile: profile) }
                 profileTags[profile.id] = profile.name
             }
         }
-        for profile in compatible where clashYAML == nil || profile.feed.isEmpty && profile.source != "clash" {
-            if let feed, !profile.feed.isEmpty, profile.feed != feed.id { continue }
+        for profile in compatible where clashYAML == nil {
             let proxy = try synthesized(profile, name: uniqueName(profile.name, used: &used))
             let tag = proxy["name"]?.string ?? profile.name
             proxies.append(proxy)
@@ -62,29 +70,45 @@ public enum MihomoConfigCompiler {
             let proto = rawType == "shadowsocks" ? "ss" : rawType == "hy2" ? "hysteria2" : rawType
             return (name, rawType, proto)
         }
-        for index in groups.indices where groups[index]["type"]?.string == "select" {
+        var groupTargets: [String: GroupControlTarget] = [:]
+        let policyGroups = feed.map { config.groups(for: .mihomo, feed: $0) } ?? []
+        for index in groups.indices {
             guard let name = groups[index]["name"]?.string,
-                  let preferred = config.groupSelections[name].map({ aliases[$0] ?? $0 }) ?? selected else { continue }
-            var staticMembers = groups[index]["proxies"]?.array().compactMap(\.string) ?? []
+                  let kind = groups[index]["type"]?.string, ["select", "url-test", "fallback"].contains(kind) else { continue }
             let groupMap = ClashYAMLParser.groupFields(groups[index])
-            let resolvedMembers = ClashYAMLParser.resolveGroupMembers(groupMap, proxies: proxyDescriptors)
-            guard resolvedMembers.contains(preferred) else { continue }
-            staticMembers.removeAll { $0 == preferred }
-            staticMembers.insert(preferred, at: 0)
-            groups[index]["proxies"] = sequence(staticMembers)
+            let resolved = Set(ClashYAMLParser.resolveGroupMembers(groupMap, proxies: proxyDescriptors))
+            let group = policyGroups.first { $0.name == name }
+            var mappings: [String: String] = [:]
+            for member in group?.members ?? Array(resolved) {
+                let tag = aliases[member] ?? member
+                if resolved.contains(tag) { mappings[member] = tag }
+            }
+            let preferred = config.groupSelections[name].flatMap { mappings[$0] }
+                ?? group?.current.flatMap { mappings[$0] }
+                ?? (config.selectedGroup != nil || policyGroups.isEmpty ? selected : nil)
+            let isPinned = kind != "select" && config.groupSelections[name].flatMap { mappings[$0] } != nil
+            groupTargets[name] = GroupControlTarget(members: mappings, canResetAutomatically: kind != "select" && !isPinned)
+            if (kind == "select" || isPinned), let preferred, resolved.contains(preferred) {
+                if isPinned { groups[index]["type"] = Node("select") }
+                var staticMembers = groups[index]["proxies"]?.array().compactMap(\.string) ?? []
+                staticMembers.removeAll { $0 == preferred }
+                staticMembers.insert(preferred, at: 0)
+                groups[index]["proxies"] = sequence(staticMembers)
+            }
         }
         let names = groups.compactMap { $0["name"]?.string }
         let originalRules = root["rules"]?.array().compactMap(\.string) ?? []
         let final = originalRules.compactMap(finalTarget).first
-        let policy = ["节点选择", "PROXY", "Proxy"].first(where: names.contains)
-            ?? final.flatMap { feedAction($0) == .proxy ? $0 : nil }
+        let policy = config.primaryPolicyGroup(in: policyGroups, feed: feed)?.name
+            ?? ["代理", "节点选择", "PROXY", "Proxy"].first(where: names.contains)
+            ?? final.flatMap { names.contains($0) ? $0 : nil }
             ?? names.first(where: { feedAction($0) == .proxy })
         let explicit = config.selectedGroup.flatMap { names.contains($0) ? $0 : nil }
-        let target = explicit ?? (clashYAML == nil ? selected ?? policy : policy ?? selected)
+        let target = explicit ?? policy ?? selected
             ?? proxies.first?["name"]?.string ?? "DIRECT"
 
         if config.mode == .global {
-            let global = explicit ?? selected ?? policy.flatMap { $0 == "GLOBAL" ? nil : $0 }
+            let global = explicit ?? policy.flatMap { $0 == "GLOBAL" ? nil : $0 } ?? selected
                 ?? proxies.first?["name"]?.string ?? "DIRECT"
             if global != "GLOBAL" {
                 let existing = groups.firstIndex { $0["name"]?.string == "GLOBAL" }
@@ -139,7 +163,7 @@ public enum MihomoConfigCompiler {
         }
         rules.append("MATCH," + fallback)
         root["rules"] = sequence(rules)
-        return (Data(try serialize(node: root).utf8), profileTags)
+        return (Data(try serialize(node: root).utf8), profileTags, groupTargets)
     }
 
     public static func singleProxyYAML(profile: ProxyProfile, clashYAML: Data? = nil) throws -> String {

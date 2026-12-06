@@ -224,6 +224,12 @@ public struct ProxySettings: Codable, Equatable, Sendable {
 }
 
 public struct AppConfig: Codable, Equatable, Sendable {
+    private struct SourceSelection: Codable, Equatable, Sendable {
+        var nodeID: String
+        var groupMembers: [String: String]
+    }
+
+    public static let currentVersion = 2
     public var version: Int
     public var engine: ProxyEngine
     public var mode: RoutingMode
@@ -241,8 +247,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var ruleFallback: RuleFallback
     public var desktopEngine: String?
     public var xrayGroups: [String: String]
+    private var sourceSelections: [String: SourceSelection]?
 
-    public init(version: Int = 1, engine: ProxyEngine = .https, mode: RoutingMode = .rule,
+    public init(version: Int = Self.currentVersion, engine: ProxyEngine = .https, mode: RoutingMode = .rule,
                 theme: ThemePreference = .system, settings: ProxySettings = .init(), delayTestURL: String = "",
                 autoFailover: Bool = false, active: String = "", activeFeedID: String? = nil,
                 selectedGroup: String? = nil, groupSelections: [String: String] = [:],
@@ -273,15 +280,122 @@ public struct AppConfig: Codable, Equatable, Sendable {
     }
 
     public func activeProfile(for engine: ProxyEngine) -> ProxyProfile? {
-        let candidates = profiles(for: engine)
-        if let selected = profiles.first(where: { $0.id == active }) {
+        let candidates = activeProfiles(for: engine)
+        if let selected = profiles.first(where: { $0.id == active && $0.feed == (activeFeedID ?? "") }) {
             if candidates.contains(where: { $0.id == selected.id }) { return selected }
             if let match = candidates.first(where: { $0.feed == selected.feed && $0.name == selected.name }) {
                 return match
             }
         }
-        if let activeFeedID, let first = candidates.first(where: { $0.feed == activeFeedID }) { return first }
         return candidates.first
+    }
+
+    public var activeProfiles: [ProxyProfile] { activeProfiles(for: engine) }
+
+    public func activeProfiles(for engine: ProxyEngine) -> [ProxyProfile] {
+        profiles(for: engine).filter { $0.feed == (activeFeedID ?? "") }
+    }
+
+    public mutating func activateFeed(_ id: String?) {
+        guard id == nil || feeds.contains(where: { $0.id == id }) else { return }
+        if id != activeFeedID {
+            var saved = sourceSelections ?? [:]
+            saved[activeFeedID ?? ""] = SourceSelection(nodeID: active, groupMembers: groupSelections)
+            let selection = saved[id ?? ""]
+            sourceSelections = saved
+            activeFeedID = id
+            active = selection?.nodeID ?? ""
+            groupSelections = selection?.groupMembers ?? [:]
+        }
+        selectedGroup = nil
+        if let profile = activeProfile { active = profile.id }
+        else if !profiles.contains(where: { $0.id == active && $0.feed == (id ?? "") }) { active = "" }
+    }
+
+    public mutating func removeFeedSelection(_ id: String) {
+        if activeFeedID == id { activateFeed(nil) }
+        sourceSelections?.removeValue(forKey: id)
+    }
+
+    mutating func migrateActiveSource() {
+        if version < Self.currentVersion {
+            if activeFeedID == nil, let node = profiles.first(where: { $0.id == active }), !node.feed.isEmpty {
+                activeFeedID = node.feed
+            }
+            version = Self.currentVersion
+        }
+        selectedGroup = nil
+        if let activeFeedID, activeFeed == nil { removeFeedSelection(activeFeedID) }
+        activateFeed(activeFeedID)
+    }
+
+    public var activePolicyGroups: [PolicyGroup] {
+        guard let feed = activeFeed else { return [] }
+        return routingGroups(for: engine, feed: feed)
+    }
+
+    public func routingGroups(for engine: ProxyEngine, feed: SubscriptionFeed) -> [PolicyGroup] {
+        guard engine == .mihomo || engine == .singbox else { return [] }
+        return groups(for: engine, feed: feed)
+    }
+
+    public func primaryPolicyGroup(in groups: [PolicyGroup], feed: SubscriptionFeed?) -> PolicyGroup? {
+        let selectors = groups.filter { $0.type == .selector }
+        for name in ["代理", "节点选择", "PROXY"] {
+            if let group = selectors.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return group }
+        }
+        if let target = feed?.defaultTarget, let group = selectors.first(where: { $0.name == target }) { return group }
+        return selectors.first ?? groups.first(where: { $0.type != .direct })
+    }
+
+    public var primaryPolicyGroup: PolicyGroup? {
+        primaryPolicyGroup(in: activePolicyGroups, feed: activeFeed)
+    }
+
+    public func selectedMember(in group: PolicyGroup, liveMembers: [String: String] = [:]) -> String? {
+        if group.type == .direct { return "DIRECT" }
+        if let member = groupSelections[group.name], group.members.contains(member) { return member }
+        if let member = liveMembers[group.name] { return member }
+        if let member = group.current, group.members.contains(member) { return member }
+        return group.type == .selector ? group.members.first : nil
+    }
+
+    @discardableResult
+    public mutating func selectGroupMember(_ member: String?, in groupName: String) -> Bool {
+        guard let group = activePolicyGroups.first(where: { $0.name == groupName }), group.type != .direct,
+              member.map(group.members.contains) ?? (group.type != .selector) else { return false }
+        groupSelections[groupName] = member
+        return true
+    }
+
+    public func groupSelectionChange(from previous: Self) -> (group: String, member: String?)? {
+        guard activeFeedID == previous.activeFeedID else { return nil }
+        var before = previous
+        var after = self
+        let source = activeFeedID ?? ""
+        before.groupSelections = groupSelections
+        before.profiles = before.profiles.filter { $0.feed == source }
+        after.profiles = after.profiles.filter { $0.feed == source }
+        before.feeds = before.activeFeed.map { [$0] } ?? []
+        after.feeds = after.activeFeed.map { [$0] } ?? []
+        guard before == after else { return nil }
+        let keys = Set(previous.groupSelections.keys).union(groupSelections.keys)
+        let changes = keys.filter { previous.groupSelections[$0] != groupSelections[$0] }
+        guard changes.count == 1, let group = changes.first else { return nil }
+        return (group, groupSelections[group])
+    }
+
+    public var displayedNodeName: String? { displayedNodeName(liveMembers: [:]) }
+
+    public func displayedNodeName(liveMembers: [String: String]) -> String? {
+        var group = primaryPolicyGroup
+        var visited = Set<String>()
+        let groups = activePolicyGroups
+        while let current = group, visited.insert(current.name).inserted, let member = selectedMember(in: current, liveMembers: liveMembers) {
+            group = groups.first { $0.name == member }
+            if group == nil { return member }
+        }
+        return group?.name ?? primaryPolicyGroup?.name ?? activeProfile?.name
     }
 
     public func profiles(for engine: ProxyEngine) -> [ProxyProfile] {
@@ -320,8 +434,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     }
 
     public var activeFeed: SubscriptionFeed? {
-        let id = activeFeedID ?? activeProfile?.feed
-        return feeds.first { $0.id == id }
+        return feeds.first { $0.id == activeFeedID }
     }
 }
 

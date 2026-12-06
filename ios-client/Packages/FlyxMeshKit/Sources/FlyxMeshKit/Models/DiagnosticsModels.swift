@@ -56,13 +56,18 @@ public struct ExitInfo: Codable, Equatable, Sendable {
     public var city: String
     public var isp: String
     public var asn: String
+    public var country: String?
+    public var countryCode: String?
 
-    public init(ip: String = "", region: String = "", city: String = "", isp: String = "", asn: String = "") {
+    public init(ip: String = "", region: String = "", city: String = "", isp: String = "", asn: String = "",
+                country: String? = nil, countryCode: String? = nil) {
         self.ip = ip
         self.region = region
         self.city = city
         self.isp = isp
         self.asn = asn
+        self.country = country
+        self.countryCode = countryCode
     }
 }
 

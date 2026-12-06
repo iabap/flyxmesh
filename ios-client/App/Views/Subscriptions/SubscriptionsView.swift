@@ -22,6 +22,7 @@ struct SubscriptionsView: View {
     var body: some View {
         FlyxPage {
             quickSubscribe
+            if store.config.profiles.contains(where: { $0.feed.isEmpty }) { manualNodesRow }
             if store.config.feeds.isEmpty {
                 FlyxCard {
                     FlyxEmpty(title: "暂无订阅", message: "添加链接，或从文件导入已有订阅。", icon: "tray")
@@ -124,17 +125,53 @@ struct SubscriptionsView: View {
         }
     }
 
+    private var manualNodesRow: some View {
+        FlyxCard(spacing: 0, padding: 12) {
+            Button { store.activateFeed(nil) } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .foregroundStyle(FlyxTheme.accent)
+                    Text("手动节点").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    activationBadge(store.config.activeFeedID == nil)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(store.config.activeFeedID == nil ? .isSelected : [])
+            .accessibilityIdentifier("subscriptions.activate.manual")
+        }
+    }
+
+    private func activationBadge(_ active: Bool) -> some View {
+        FlyxBadge(title: active ? "使用中" : "启用", tone: FlyxTheme.accent,
+                  symbol: active ? "checkmark.circle.fill" : "circle")
+    }
+
     private func feedCard(_ feed: SubscriptionFeed) -> some View {
         let count = store.config.profiles.lazy.filter { $0.feed == feed.id }.count
         let syncing = store.syncing.contains(feed.id)
+        let active = store.config.activeFeedID == feed.id
         return FlyxCard(spacing: 12) {
-            HStack(alignment: .top, spacing: 9) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(feed.name).font(.headline).lineLimit(2)
-                    Text("\(count) 个节点").font(.caption.monospacedDigit()).foregroundStyle(FlyxTheme.textMuted)
+            HStack(spacing: 9) {
+                Button { store.activateFeed(feed) } label: {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(feed.name).font(.headline).lineLimit(2)
+                            Text("\(count) 个节点 · \(feed.displayKind)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(FlyxTheme.textMuted)
+                        }
+                        Spacer(minLength: 3)
+                        activationBadge(active)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                Spacer()
-                FlyxBadge(title: feed.displayKind, tone: FlyxTheme.accent)
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .accessibilityIdentifier("subscriptions.activate.\(feed.id)")
                 Menu {
                     Button("查看节点", systemImage: "point.3.connected.trianglepath.dotted") { store.showNodes(for: feed) }
                     Button("删除订阅", systemImage: "trash", role: .destructive) { deleting = feed }

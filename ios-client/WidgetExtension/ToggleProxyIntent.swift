@@ -13,9 +13,9 @@ enum WidgetRoutingMode: String, AppEnum {
 
     var symbol: String {
         switch self {
-        case .rule: "arrow.triangle.branch"
+        case .rule: "arrow.triangle.2.circlepath"
         case .global: "globe"
-        case .direct: "arrow.forward"
+        case .direct: "arrow.forward.circle.fill"
         }
     }
 
@@ -51,7 +51,9 @@ struct CycleRoutingModeIntent: AppIntent {
     static let openAppWhenRun = false
 
     func perform() async throws -> some IntentResult {
-        WidgetStore.cycleMode()
+        guard WidgetStore.cycleMode() != nil else {
+            throw WidgetIntentError(errorDescription: "无法保存 FlyxMesh 分流模式。")
+        }
         reloadProxyWidgets()
         return .result()
     }
@@ -161,14 +163,18 @@ private func setVPNConnection(_ desired: Bool? = nil, startActivity: Bool = fals
             try await manager.loadFromPreferences()
         }
         manager.connection.stopVPNTunnel()
+        WidgetStore.markStopped()
     case .disconnected, .invalid:
-        guard desired != false else { return }
+        if desired == false {
+            WidgetStore.markStopped()
+            return
+        }
         try session.startVPNTunnel()
         #if FLYXMESH_APP
         if startActivity { await LiveActivityManager.startFromConnectionIntent(session) }
         #endif
     case .disconnecting:
-        break
+        if desired == false { WidgetStore.markStopped() }
     @unknown default:
         break
     }
@@ -176,11 +182,18 @@ private func setVPNConnection(_ desired: Bool? = nil, startActivity: Bool = fals
 #endif
 
 @available(iOS 18.0, *)
-struct ToggleProxyControlIntent: SetValueIntent, LiveActivityIntent {
+struct ToggleProxyControlIntent: SetValueIntent {
     static let title: LocalizedStringResource = "设置 FlyxMesh 连接"
-    static let isDiscoverable = false
-    #if targetEnvironment(simulator)
     static let openAppWhenRun = true
+
+    #if compiler(>=6.2)
+    @available(iOS 26, *)
+    static let supportedModes: IntentModes = .foreground(.immediate)
+    #endif
+
+    #if compiler(>=6.4)
+    @available(iOS 27, *)
+    static let allowedExecutionTargets: IntentExecutionTargets = .main
     #endif
 
     @Parameter(title: "连接代理") var value: Bool
@@ -193,6 +206,9 @@ struct ToggleProxyControlIntent: SetValueIntent, LiveActivityIntent {
         reloadProxyWidgets()
         #else
         try await setVPNConnection(value, startActivity: true)
+        #if FLYXMESH_APP
+        await QuickActionBridge.connectionChangedFromIntent()
+        #endif
         #endif
         return .result()
     }
@@ -211,6 +227,7 @@ enum ModeControlAction: String, AppEnum {
 @available(iOS 18.0, *)
 struct ModeControlConfigurationIntent: ControlConfigurationIntent {
     static let title: LocalizedStringResource = "FlyxMesh 分流模式"
+    static let isDiscoverable = true
     @Parameter(title: "点击操作", default: .cycle) var action: ModeControlAction
 }
 
@@ -218,7 +235,6 @@ struct ModeControlConfigurationIntent: ControlConfigurationIntent {
 struct ModeControlIntent: AppIntent {
     static let title: LocalizedStringResource = "切换 FlyxMesh 分流模式"
     static let openAppWhenRun = false
-    static let isDiscoverable = false
 
     @Parameter(title: "点击操作") var action: ModeControlAction
 
@@ -226,9 +242,8 @@ struct ModeControlIntent: AppIntent {
     init(action: ModeControlAction) { self.action = action }
 
     func perform() async throws -> some IntentResult {
-        if action == .cycle {
-            WidgetStore.cycleMode()
-        } else if WidgetStore.updateMode(action.rawValue) == nil {
+        let updated = action == .cycle ? WidgetStore.cycleMode() : WidgetStore.updateMode(action.rawValue)
+        guard updated != nil else {
             throw WidgetIntentError(errorDescription: "无法保存 FlyxMesh 分流模式。")
         }
         reloadProxyWidgets()
@@ -255,9 +270,9 @@ enum QuickControlDestination: String, AppEnum {
 
     var symbol: String {
         switch self {
-        case .overview: "rectangle.grid.2x2"
-        case .nodes: "point.3.connected.trianglepath.dotted"
-        case .diagnostics: "stethoscope"
+        case .overview: "globe"
+        case .nodes: "paperplane.fill"
+        case .diagnostics: "gauge.with.dots.needle.67percent"
         }
     }
 }
@@ -265,6 +280,7 @@ enum QuickControlDestination: String, AppEnum {
 @available(iOS 18.0, *)
 struct QuickActionControlConfigurationIntent: ControlConfigurationIntent {
     static let title: LocalizedStringResource = "FlyxMesh 快捷入口"
+    static let isDiscoverable = true
     @Parameter(title: "打开页面", default: .overview) var destination: QuickControlDestination
 }
 
@@ -272,11 +288,15 @@ struct QuickActionControlConfigurationIntent: ControlConfigurationIntent {
 struct QuickActionControlIntent: AppIntent {
     static let title: LocalizedStringResource = "打开 FlyxMesh 页面"
     static let openAppWhenRun = true
-    static let isDiscoverable = false
 
     #if compiler(>=6.2)
     @available(iOS 26, *)
     static let supportedModes: IntentModes = .foreground(.immediate)
+    #endif
+
+    #if compiler(>=6.4)
+    @available(iOS 27, *)
+    static let allowedExecutionTargets: IntentExecutionTargets = .main
     #endif
 
     @Parameter(title: "打开页面") var destination: QuickControlDestination

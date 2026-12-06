@@ -107,7 +107,7 @@ def source_group(path, target):
 
 
 def release_versions():
-    version = os.environ.get("APP_VERSION", "1.2.0").removeprefix("v")
+    version = os.environ.get("APP_VERSION", "1.3.0").removeprefix("v")
     build_number = os.environ.get("APP_BUILD_NUMBER", "1")
     if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
         raise SystemExit("APP_VERSION must be X.Y.Z (optionally prefixed with v)")
@@ -165,6 +165,7 @@ def project(version, build_number):
             settings["APPLICATION_EXTENSION_API_ONLY"] = "YES"
         else:
             settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = "$(inherited) FLYXMESH_APP"
+        if "Assets.xcassets" in files:
             settings["ASSETCATALOG_COMPILER_APPICON_NAME"] = "AppIcon"
             settings["ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME"] = "AccentColor"
         return add(f"target:{name}", "PBXNativeTarget", buildConfigurationList=list_configs(name, settings),
@@ -182,6 +183,7 @@ def project(version, build_number):
                            tunnel_sources, tunnel_product, True)
     widget_sources = {
         **widget_files, "FlyxBrandMark.swift": app_files["Theme/FlyxBrandMark.swift"],
+        "Assets.xcassets": app_files["Assets.xcassets"],
         "SharedStateLock.swift": shared_lock,
     }
     widget = native_target("FlyxMeshWidget", "WidgetExtension", "io.flyxmesh.ios.widget",

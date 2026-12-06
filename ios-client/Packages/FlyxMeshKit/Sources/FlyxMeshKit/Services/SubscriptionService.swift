@@ -27,7 +27,7 @@ public struct SubscriptionImport: Equatable, Sendable {
     }
 
     /// Applies a successful sync while retaining the feed's ID, custom rules, and user-set IP pins.
-    public func apply(to config: inout AppConfig, now: Date = Date()) {
+    public func apply(to config: inout AppConfig, now: Date = Date(), activateIfNeeded: Bool = true) {
         let index = config.feeds.firstIndex { $0.id == feed.id }
         var updated = feed
         if let index { updated.autoSync = config.feeds[index].autoSync }
@@ -54,7 +54,11 @@ public struct SubscriptionImport: Equatable, Sendable {
         config.profiles.append(contentsOf: nodes)
         if let index { config.feeds[index] = updated }
         else { config.feeds.append(updated) }
-        config.active = config.activeProfile?.id ?? ""
+        if config.activeFeedID == nil, index == nil, activateIfNeeded {
+            config.activateFeed(feed.id)
+        } else if config.activeFeedID == feed.id {
+            config.activateFeed(feed.id)
+        }
     }
 }
 

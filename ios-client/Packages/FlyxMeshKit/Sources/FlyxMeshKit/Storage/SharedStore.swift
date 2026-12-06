@@ -72,13 +72,22 @@ public struct SharedStore: Sendable {
 
     public func loadOrCreateConfig() throws -> AppConfig {
         try SharedStateLock.withLock(in: directory) {
-            if let current = try load(AppConfig.self, from: "config.json") { return current }
+            if let current = try load(AppConfig.self, from: "config.json") {
+                var migrated = current
+                migrated.migrateActiveSource()
+                if migrated != current { try save(migrated, as: "config.json") }
+                return migrated
+            }
             let initial = AppConfig()
             try save(initial, as: "config.json")
             return initial
         }
     }
-    public func loadConfig() throws -> AppConfig { try load(AppConfig.self, from: "config.json") ?? AppConfig() }
+    public func loadConfig() throws -> AppConfig {
+        var config = try load(AppConfig.self, from: "config.json") ?? AppConfig()
+        config.migrateActiveSource()
+        return config
+    }
 
     public func saveSnapshot(_ snapshot: TunnelSnapshot) throws {
         try SharedStateLock.withLock(in: directory) { try save(snapshot, as: "tunnel.json") }

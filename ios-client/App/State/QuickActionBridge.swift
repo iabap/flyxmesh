@@ -49,6 +49,12 @@ final class QuickActionBridge: NSObject, UIApplicationDelegate {
         await drain()
     }
 
+    static func connectionChangedFromIntent() async {
+        guard UIApplication.shared.applicationState == .active, let store else { return }
+        await store.tunnel.refreshConnectionState()
+        updateMenu(connected: store.tunnel.isRunning)
+    }
+
     private static func drain() async {
         guard !draining, let store else { return }
         draining = true

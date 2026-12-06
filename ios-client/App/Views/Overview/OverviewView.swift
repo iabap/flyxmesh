@@ -7,7 +7,7 @@ struct OverviewView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var snapshot: TunnelSnapshot { store.tunnel.snapshot }
-    private var feed: SubscriptionFeed? { store.config.activeFeed ?? store.config.feeds.first }
+    private var feed: SubscriptionFeed? { store.config.activeFeed }
 
     var body: some View {
         FlyxPage {
@@ -68,11 +68,17 @@ struct OverviewView: View {
             }
             Button { store.showNodes() } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
-                        .foregroundStyle(FlyxTheme.accent)
-                        .frame(width: 26)
+                    Group {
+                        if let name = store.displayedNodeName {
+                            FlyxFlagView(flag: CountryFlag.flag(for: name), size: 20)
+                        } else {
+                            Image(systemName: "globe").foregroundStyle(FlyxTheme.accent)
+                        }
+                    }
+                    .frame(width: 26)
+                    .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(store.activeGroup?.name ?? store.activeProfile?.name ?? "选择节点")
+                        Text(store.displayedNodeName.map(CountryFlag.unflaggedName) ?? "选择节点")
                             .font(.subheadline.weight(.semibold)).lineLimit(1)
                         Text(activeNodeCaption)
                             .font(.caption2)
@@ -102,7 +108,7 @@ struct OverviewView: View {
     }
 
     private var activeNodeCaption: String {
-        if store.activeGroup != nil { return "策略组 · \(store.config.activeFeed?.name ?? store.config.engine.shortTitle)" }
+        if let group = store.activeGroup, let feed { return "\(group.name) · \(feed.name)" }
         guard let profile = store.activeProfile else { return "当前节点" }
         return [profile.protocolName.uppercased(),
                 store.config.feeds.first(where: { $0.id == profile.feed })?.name ?? "手动节点"].joined(separator: " · ")
@@ -149,7 +155,7 @@ struct OverviewView: View {
         let latest = store.tunnel.isRunning ? snapshot.samples.last : nil
         let up = latest.map { FlyxFormat.rate($0.uploadedBytes) } ?? "—"
         let down = latest.map { FlyxFormat.rate($0.downloadedBytes) } ?? "—"
-        let node = store.activeGroup == nil ? store.activeProfile : nil
+        let node = store.displayedProfile
         let delay = node.flatMap { store.latencies[$0.id] }
         let testing = node.map { store.testingNodes.contains($0.id) } ?? false
         return HStack(spacing: 0) {

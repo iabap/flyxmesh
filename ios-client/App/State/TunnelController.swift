@@ -56,7 +56,7 @@ final class TunnelController {
         operationInProgress = true
         defer { operationInProgress = false }
         snapshot = TunnelSnapshot(state: .starting, engine: config.engine, mode: config.mode,
-                                  activeNodeID: config.activeProfile?.id, activeNodeName: config.activeProfile?.name,
+                                  activeNodeID: config.activeProfile?.id, activeNodeName: config.displayedNodeName,
                                   activeFeedID: config.activeFeed?.id)
         minimumFailureDate = snapshot.updatedAt
         recentConnections = []
@@ -122,7 +122,10 @@ final class TunnelController {
         proxy = nil
         snapshot.state = .stopped
         snapshot.localProxyPort = nil
+        snapshot.startedAt = nil
+        snapshot.samples = []
         persistSimulatorSnapshot()
+        reloadProxyWidgets()
         logs.log(.info, "本地 HTTP 代理已停止")
         #else
         if onDemand {
@@ -157,7 +160,7 @@ final class TunnelController {
             proxy?.reload(config: config)
             snapshot.mode = config.mode
             snapshot.activeNodeID = config.activeProfile?.id
-            snapshot.activeNodeName = config.activeProfile?.name
+            snapshot.activeNodeName = config.displayedNodeName
             snapshot.activeFeedID = config.activeFeed?.id
             updateSimulatorSnapshot()
             #else
@@ -211,7 +214,7 @@ final class TunnelController {
         return nil
         #else
         guard isRunning, snapshot.engine == engine, engine == .mihomo || engine == .singbox else { return nil }
-        if let feedID = snapshot.activeFeedID, !profile.feed.isEmpty, profile.feed != feedID { return nil }
+        guard profile.feed == (snapshot.activeFeedID ?? "") else { return nil }
         let request = TunnelIPC.Request(command: .testDelay, nodeID: profile.id,
                                         testURL: url.absoluteString, timeoutMS: timeoutMS)
         guard let response = try? await send(request, allowError: true),
@@ -259,7 +262,11 @@ final class TunnelController {
                 Self.matchesProvider($0, identifier: providerID)
             }
             onDemand = manager?.isOnDemandEnabled ?? false
-            if let status = manager?.connection.status { updateStatus(status) }
+            if let status = manager?.connection.status {
+                updateStatus(status)
+            } else {
+                reconcileStoppedSnapshot()
+            }
         } catch {
             logs.log(.warning, "无法载入 VPN 配置 · \(error.localizedDescription)")
         }
@@ -336,10 +343,26 @@ final class TunnelController {
                 snapshot.state = .stopped
                 snapshot.localProxyPort = nil
                 snapshot.startedAt = nil
+                snapshot.samples = []
                 snapshot.lastError = nil
+                reconcileStoppedSnapshot()
             }
         @unknown default: break
         }
+    }
+
+    private func reconcileStoppedSnapshot() {
+        guard let onDisk = try? shared?.loadSnapshot(),
+              onDisk.state != .stopped, onDisk.state != .failed else { return }
+        var stopped = onDisk
+        stopped.state = .stopped
+        stopped.localProxyPort = nil
+        stopped.startedAt = nil
+        stopped.samples = []
+        stopped.lastError = nil
+        stopped.updatedAt = Date()
+        try? shared?.saveSnapshot(stopped)
+        reloadProxyWidgets()
     }
 
     private func send(_ request: TunnelIPC.Request, allowError: Bool = false) async throws -> TunnelIPC.Response {
