@@ -76,7 +76,9 @@ func TestExternalHelperProcess(t *testing.T) {
 }
 
 func TestFourEngineSwitchAndRollback(t *testing.T) {
+	setTestElevation(t, false)
 	cfg := defaults()
+	cfg.Engine, cfg.Settings.TUN = "singbox", true
 	listeners, err := reservePorts(0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -104,11 +106,11 @@ func TestFourEngineSwitchAndRollback(t *testing.T) {
 	}
 	real := make(map[string]string)
 	for _, item := range []struct {
-		engine, env, name, profile, helper string
+		engine, env, helper string
 	}{
-		{"mihomo", "MIHOMO_TEST_BIN", "Synthetic Mihomo", testMihomoProfile, "FLYX_MIHOMO_TEST_HELPER=1 TestMihomoHelperProcess"},
-		{"singbox", "SINGBOX_TEST_BIN", "Synthetic sing-box", singProfile, "FLYX_TEST_CORE=singbox TestExternalHelperProcess"},
-		{"xray", "XRAY_TEST_BIN", "Synthetic Xray", testXrayLink, "FLYX_TEST_CORE=xray TestExternalHelperProcess"},
+		{"mihomo", "MIHOMO_TEST_BIN", "FLYX_MIHOMO_TEST_HELPER=1 TestMihomoHelperProcess"},
+		{"singbox", "SINGBOX_TEST_BIN", "FLYX_TEST_CORE=singbox TestExternalHelperProcess"},
+		{"xray", "XRAY_TEST_BIN", "FLYX_TEST_CORE=xray TestExternalHelperProcess"},
 	} {
 		path := filepath.Join(dir, "cores", coreBinaryName(item.engine))
 		real[item.engine] = os.Getenv(item.env)
@@ -123,18 +125,31 @@ func TestFourEngineSwitchAndRollback(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := a.action("import-"+item.engine, actionInput{Name: item.name, Texts: []string{item.profile}}); err != nil {
-			t.Fatal(err)
-		}
 	}
 	// Invalid authentication passes URI decoding but fails core startup.
 	invalidXray := "vless://invalid-test-core@192.0.2.41:443?encryption=invalid-test-core#Invalid"
-	if err := a.action("import-xray", actionInput{Name: "Bad Xray test", Texts: []string{invalidXray}}); err != nil {
+	feed := Feed{ID: uniqueID(), Name: "Multi-core subscription", Kind: "flyx"}
+	bodies := feedBodies{yaml: []byte(testMihomoProfile), singbox: []byte(singProfile), base64: []byte(testXrayLink + "\n" + invalidXray)}
+	if err := a.saveFeed(feed, bodies, nil, false, false); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := a.setRunning(true); err != nil {
-		t.Fatal(err)
+		t.Fatalf("saved TUN should not prevent non-elevated startup: %v", err)
+	}
+	a.mu.Lock()
+	snapshot := a.statusLockedSnapshot()
+	a.mu.Unlock()
+	const warning = "当前未以管理员身份运行，已跳过 TUN 透明代理"
+	if !snapshot.Running || snapshot.TUNActive || snapshot.Elevated {
+		t.Fatalf("unexpected non-elevated startup: %+v", snapshot)
+	}
+	foundWarning := false
+	for _, entry := range a.logs.list() {
+		foundWarning = foundWarning || entry.Level == "WARN" && entry.Message == warning
+	}
+	if !foundWarning {
+		t.Fatal("missing TUN downgrade warning")
 	}
 	for _, engine := range []string{"mihomo", "singbox", "xray", "https"} {
 		if err := a.action("engine", actionInput{Engine: engine}); err != nil {

@@ -22,6 +22,19 @@ func TestClassifySiteResponse(t *testing.T) {
 	}{
 		{id: "google", code: 204, state: "ok", reason: "可用"},
 		{id: "google", code: 429, state: "restricted", reason: "访问受限"},
+		{id: "netflix", code: 200, state: "ok", reason: "完整解锁"},
+		{id: "netflix", code: 302, location: "/gb/title/81280792", state: "ok", reason: "完整解锁"},
+		{id: "netflix", code: 404, state: "restricted", reason: "仅自制剧（非全解锁）"},
+		{id: "netflix", code: 403, state: "restricted", reason: "地区受限"},
+		{id: "netflix", code: 302, location: "/country-unavailable", state: "restricted", reason: "地区受限"},
+		{id: "netflix", code: 200, body: "Not available in your country", state: "restricted", reason: "地区受限"},
+		{id: "netflix", code: 302, location: "https://unrelated.test/title/81280792", state: "restricted", reason: "访问受限"},
+		{id: "disney", code: 200, state: "ok", reason: "可用"},
+		{id: "disney", code: 301, location: "/en-us", state: "ok", reason: "可用"},
+		{id: "disney", code: 302, location: "https://www.disneyplus.com/zh-hk/home", state: "ok", reason: "可用"},
+		{id: "disney", code: 302, location: "/geo-blocked", state: "restricted", reason: "地区受限"},
+		{id: "disney", code: 200, body: "Unsupported region", state: "restricted", reason: "地区受限"},
+		{id: "disney", code: 451, state: "restricted", reason: "地区受限"},
 		{id: "openai", code: 401, state: "ok", reason: "可用（地区支持）"},
 		{id: "openai", code: 403, body: "unsupported_country", state: "restricted", reason: "地区受限"},
 		{id: "chatgpt", code: 403, body: "Just a moment", state: "restricted", reason: "可达（CF 质询）"},
@@ -353,11 +366,16 @@ func TestSiteConnectionsNewestFirst(t *testing.T) {
 			c.Start = now.Add(time.Duration(i) * time.Second)
 			c.Metadata.Host = "live-probe.test"
 			c.Metadata.Network = "tcp"
+			c.Metadata.Process = "chrome.exe"
+			c.Metadata.ProcessPath = `C:\Users\private-user\cursor.exe`
 			c.Metadata.DestinationPort = json.RawMessage(`"443"`)
 			c.Chains = []string{"模拟出口", "模拟规则组"}
 			c.Rule, c.RulePayload = "Domain", "live-probe.test"
 			c.Upload, c.Download = 2, 4
 		}
+		latest := &connections[len(connections)-1]
+		latest.Metadata.Process = ""
+		latest.Rule, latest.RulePayload = "ProcessPath", latest.Metadata.ProcessPath
 		sendJSON(w, map[string]any{"connections": connections})
 	}))
 	defer controller.Close()
@@ -387,7 +405,9 @@ func TestSiteConnectionsNewestFirst(t *testing.T) {
 	got := result.Connections[0]
 	if got.Host != "live-probe.test" || got.DestinationPort != "443" || got.Network != "tcp" ||
 		got.Upload != 2 || got.Download != 4 || got.ExitNode != "模拟出口" ||
-		got.Rule != "Domain · live-probe.test" || !reflect.DeepEqual(got.Chain, []string{"模拟规则组", "模拟出口"}) {
+		got.Process != "cursor.exe" || result.Connections[1].Process != "chrome.exe" ||
+		got.Rule != "ProcessPath" || strings.Contains(w.Body.String(), "private-user") ||
+		!reflect.DeepEqual(got.Chain, []string{"模拟规则组", "模拟出口"}) {
 		t.Fatalf("unexpected connection: %#v", got)
 	}
 	w = httptest.NewRecorder()
@@ -395,7 +415,7 @@ func TestSiteConnectionsNewestFirst(t *testing.T) {
 	req.Host = host
 	req.Header.Set("X-PxLocal-Token", token)
 	handler.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), got.Host) {
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), got.Host) || strings.Contains(w.Body.String(), got.Process) {
 		t.Fatalf("diagnostics: %d %q", w.Code, w.Body)
 	}
 }
@@ -469,5 +489,83 @@ func TestSiteProbeBatchThroughLocalProxy(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("batch did not finish")
+	}
+}
+
+func TestProbeSiteExit(t *testing.T) {
+	for _, tc := range []struct {
+		name, trace, detail string
+		want                *siteExitInfo
+	}{
+		{"enriched", "loc=US\nip=203.0.113.42\n", `{"success":true,"ip":"203.0.113.42","city":"Seattle","connection":{"isp":"Example ISP","asn":64512}}`,
+			&siteExitInfo{IP: "203.0.113.42", Region: "US", City: "Seattle", ISP: "Example ISP", ASN: "AS64512"}},
+		{"failed enrichment", "ip=2001:db8::42\nloc=JP\n", "", &siteExitInfo{IP: "2001:db8::42", Region: "JP"}},
+		{"different route", "ip=2001:db8::42\nloc=JP\n", `{"success":true,"ip":"203.0.113.42","city":"Seattle"}`, &siteExitInfo{IP: "2001:db8::42", Region: "JP"}},
+		{"region only", "loc=GB\nip=invalid\n", "", &siteExitInfo{Region: "GB"}},
+		{"invalid trace", "loc=???\nip=invalid\n", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/trace":
+					fmt.Fprint(w, tc.trace)
+				case "/detail":
+					if tc.want == nil || tc.want.IP == "" {
+						t.Error("requested details without a valid trace IP")
+					}
+					if tc.detail == "" {
+						w.WriteHeader(http.StatusBadGateway)
+					}
+					fmt.Fprint(w, tc.detail)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			previousTrace, previousExit := siteTraceURL, siteExitURL
+			siteTraceURL, siteExitURL = server.URL+"/trace", server.URL+"/detail"
+			t.Cleanup(func() { siteTraceURL, siteExitURL = previousTrace, previousExit })
+			if got := probeSiteExit(t.Context(), server.Client()); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("exit = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuiltInProbeKeepsTargetsOutOfLogs(t *testing.T) {
+	targets := siteTargets
+	siteTargets = []siteTarget{{"fixture", "Fixture", "https://203.0.113.42/"}}
+	t.Cleanup(func() { siteTargets = targets })
+	cfg := defaults()
+	cfg.Mode = "global"
+	a := &app{cfg: cfg, run: &proxyRuntime{}}
+	if _, err := a.probeSites(t.Context(), siteProbeInput{Targets: []string{"fixture"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.logs.list(); len(got) != 0 {
+		t.Fatalf("probe created log entries: %+v", got)
+	}
+}
+
+func TestXrayPolicySiteAttribution(t *testing.T) {
+	a := xrayGroupFixture(t, testXrayGroupsYAML)
+	a.cfg.XrayGroups = map[string]string{"节点选择": "East"}
+	a.cfg.CustomRules = []CustomRule{{Type: "domain", Value: "blocked.test", Action: "direct", Enabled: true}}
+	_, policy, compiled, _ := a.xrayRuleConfig(a.cfg)
+	routing := newXrayRouting(a.cfg, policy, compiled)
+	for _, tc := range []struct {
+		host, node, mode, source, attribution, chain string
+	}{
+		{"ai.test", "East", "proxy", "Paired feed", "local", "AI 服务 → 节点选择 → East"},
+		{"blocked.test", "DIRECT", "direct", "", "local", "DIRECT"},
+		{"foo.local", "DIRECT", "direct", "", "local", "DIRECT"},
+		{"override.test", "REJECT", "reject", "", "local", "REJECT"},
+		{"unmatched.test", "West", "proxy", "Paired feed", "inferred", "Fail → West"},
+	} {
+		got := routing.siteRoute(a.cfg, tc.host, nil)
+		if got.ExitNode != tc.node || got.Mode != tc.mode || got.Source != tc.source ||
+			got.Attribution != tc.attribution || strings.Join(got.Chain, " → ") != tc.chain {
+			t.Errorf("%s: %+v", tc.host, got)
+		}
 	}
 }

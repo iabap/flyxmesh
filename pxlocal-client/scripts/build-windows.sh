@@ -27,8 +27,25 @@ stage="$(mktemp -d "$output_dir/.pxlocal-build.XXXXXX")"
 download=""
 trap 'rm -rf "$stage"; if [[ -n "$download" ]]; then rm -f "$download"; fi' EXIT
 
+ldflags='-s -w -H=windowsgui'
+if [[ -n "${APP_VERSION:-}" ]]; then
+  if [[ ! "$APP_VERSION" =~ ^[A-Za-z0-9.+-]+$ ]]; then
+    printf 'Invalid APP_VERSION: %s\n' "$APP_VERSION" >&2
+    exit 2
+  fi
+  ldflags+=" -X main.appVersion=$APP_VERSION"
+fi
+if [[ -n "${APP_RELEASE_REPOSITORY:-}" ]]; then
+  if [[ ! "$APP_RELEASE_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    printf 'Invalid APP_RELEASE_REPOSITORY: %s\n' "$APP_RELEASE_REPOSITORY" >&2
+    exit 2
+  fi
+  ldflags+=" -X main.releaseRepository=$APP_RELEASE_REPOSITORY"
+fi
+
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
-  -ldflags '-s -w -H=windowsgui' -o "$stage/FlyxMesh.exe" .
+  -ldflags "$ldflags" -o "$stage/FlyxMesh.exe" .
+chmod 755 "$stage/FlyxMesh.exe"
 
 name="FlyxMesh-windows-amd64.zip"
 
@@ -48,20 +65,9 @@ if digest.hexdigest() != sys.argv[2]:
 PYHASH
 }
 
-install_core() {
-  local target="$1" repo="$2" version="$3" asset="$4" cache_name="$5"
-  local entry="$6" archive_sha="$7" binary_sha="$8" override="$9"
-  local override_sha="${10:-$binary_sha}"
+ensure_core_archive() {
+  local target="$1" repo="$2" version="$3" asset="$4" cache_name="$5" archive_sha="$6"
   local cache="$module_dir/.cache"
-  local destination="$stage/cores/$target.exe"
-  if [[ -n "$override" ]]; then
-    if [[ "$override" != /* ]]; then
-      override="$caller_dir/$override"
-    fi
-    cp -- "$override" "$destination"
-    check_sha256 "$destination" "$override_sha"
-    return
-  fi
   mkdir -p "$cache"
   if [[ ! -f "$cache/$cache_name" ]] || ! check_sha256 "$cache/$cache_name" "$archive_sha"; then
     download="$(mktemp "$cache/.$target.XXXXXX")"
@@ -71,17 +77,39 @@ install_core() {
     mv -f "$download" "$cache/$cache_name"
     download=""
   fi
-  python3 - "$cache/$cache_name" "$destination" "$entry" <<'PYUNZIP'
+}
+
+extract_core_entry() {
+  local cache_name="$1" entry="$2" destination="$3" sha="$4"
+  python3 - "$module_dir/.cache/$cache_name" "$destination" "$entry" <<'PYUNZIP'
 from pathlib import Path
 import shutil
 import sys
 from zipfile import ZipFile
 
-with ZipFile(sys.argv[1]) as archive, archive.open(sys.argv[3]) as binary:
+with ZipFile(sys.argv[1]) as archive, archive.open(sys.argv[3]) as source:
     with Path(sys.argv[2]).open("wb") as target:
-        shutil.copyfileobj(binary, target)
+        shutil.copyfileobj(source, target)
 PYUNZIP
-  check_sha256 "$destination" "$binary_sha"
+  check_sha256 "$destination" "$sha"
+}
+
+install_core() {
+  local target="$1" repo="$2" version="$3" asset="$4" cache_name="$5"
+  local entry="$6" archive_sha="$7" binary_sha="$8" override="$9"
+  local override_sha="${10:-$binary_sha}"
+  local destination="$stage/cores/$target.exe"
+  if [[ -n "$override" ]]; then
+    if [[ "$override" != /* ]]; then
+      override="$caller_dir/$override"
+    fi
+    cp -- "$override" "$destination"
+    check_sha256 "$destination" "$override_sha"
+  else
+    ensure_core_archive "$target" "$repo" "$version" "$asset" "$cache_name" "$archive_sha"
+    extract_core_entry "$cache_name" "$entry" "$destination" "$binary_sha"
+  fi
+  chmod 755 "$destination"
 }
 
 if (( https_only )); then
@@ -98,10 +126,19 @@ else
     sing-box-1.14.7-windows-amd64/sing-box.exe \
     61b1041bf371c8c275fca15987419110a1a4f4fae3221d89b40c6b4b84cb9924 \
     314ef85ceff7a847c8c44d99cbfabfb906b1c00e227655ad38b1dbbb2aa563a3 "${SINGBOX_BIN:-}" "${SINGBOX_SHA256:-}"
-  install_core xray XTLS/Xray-core v26.11.9 \
-    Xray-windows-64.zip Xray-v26.11.9-windows-64.zip xray.exe \
-    1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d \
+  xray_version=v26.11.9
+  xray_cache="Xray-$xray_version-windows-64.zip"
+  xray_archive_sha=1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d
+  install_core xray XTLS/Xray-core "$xray_version" \
+    Xray-windows-64.zip "$xray_cache" xray.exe "$xray_archive_sha" \
     1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185 "${XRAY_BIN:-}" "${XRAY_SHA256:-}"
+  if [[ -n "${XRAY_BIN:-}" ]]; then
+    ensure_core_archive xray XTLS/Xray-core "$xray_version" Xray-windows-64.zip "$xray_cache" "$xray_archive_sha"
+  fi
+  extract_core_entry "$xray_cache" geosite.dat "$stage/cores/geosite.dat" \
+    daaae9760ab5e687845817967257a6e9883d42ac9c09f4b774a32bd5cb39b4d7
+  extract_core_entry "$xray_cache" geoip.dat "$stage/cores/geoip.dat" \
+    283119b5c7679d3cc9a750e1b6da693ecfd42e5d5036b57f0c2d0505f76e36f4
 fi
 
 python3 - "$stage" "$name" "$https_only" "$output_dir" <<'PYZIP'
@@ -113,8 +150,8 @@ stage = Path(sys.argv[1])
 package = stage / sys.argv[2]
 files = {"FlyxMesh.exe": stage / "FlyxMesh.exe", "使用说明.txt": Path("使用说明.txt")}
 if sys.argv[3] == "0":
-    for core in ("mihomo", "sing-box", "xray"):
-        name = f"cores/{core}.exe"
+    for entry in ("mihomo.exe", "sing-box.exe", "xray.exe", "geosite.dat", "geoip.dat"):
+        name = f"cores/{entry}"
         files[name] = stage / name
 with ZipFile(package, "w", ZIP_DEFLATED, compresslevel=6) as archive:
     for name, source in files.items():

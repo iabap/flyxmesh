@@ -20,10 +20,11 @@ type platform struct {
 }
 
 const (
-	windowsIntegration = true
-	internetKey        = `Software\Microsoft\Windows\CurrentVersion\Internet Settings`
-	environmentKey     = `Environment`
-	runKey             = `Software\Microsoft\Windows\CurrentVersion\Run`
+	windowsIntegration   = true
+	systemProxySupported = true
+	internetKey          = `Software\Microsoft\Windows\CurrentVersion\Internet Settings`
+	environmentKey       = `Environment`
+	runKey               = `Software\Microsoft\Windows\CurrentVersion\Run`
 )
 
 var (
@@ -32,31 +33,61 @@ var (
 	wininet = windows.NewLazySystemDLL("wininet.dll")
 )
 
-func lockInstance(_ string, minimized bool) (func(), error) {
+func isElevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
+
+func relaunchElevated() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("无法定位 FlyxMesh 程序: %w", err)
+	}
+	action := windows.StringToUTF16Ptr("runas")
+	target := windows.StringToUTF16Ptr(exe)
+	args := windows.StringToUTF16Ptr("--wait-restart")
+	result, _, callErr := shell32.NewProc("ShellExecuteW").Call(0,
+		uintptr(unsafe.Pointer(action)), uintptr(unsafe.Pointer(target)), uintptr(unsafe.Pointer(args)), 0, 1)
+	if result <= 32 {
+		if errors.Is(callErr, windows.ERROR_CANCELLED) {
+			return errors.New("已取消管理员权限请求，FlyxMesh 仍在运行")
+		}
+		return fmt.Errorf("无法以管理员身份重启 FlyxMesh（Windows 错误 %d），当前程序仍在运行", result)
+	}
+	return nil
+}
+
+func lockInstance(_ string, minimized, waitRestart bool) (func(), error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, err
 	}
 	name := windows.StringToUTF16Ptr(`Global\PxLocal-` + user.User.Sid.String())
-	handle, err := windows.CreateMutex(nil, false, name)
-	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		// The handle keeps the named object alive. No ownership or write access is needed.
+		handle, err := windows.CreateMutexEx(nil, name, 0, windows.SYNCHRONIZE)
+		if err == nil {
+			return func() { _ = windows.CloseHandle(handle) }, nil
+		}
+		if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return nil, err
+		}
 		_ = windows.CloseHandle(handle)
-		if minimized {
+		if remaining := time.Until(deadline); waitRestart && remaining > 0 {
+			time.Sleep(min(60*time.Millisecond, remaining))
+			continue
+		}
+		break
+	}
+	if minimized && !waitRestart {
+		return nil, nil
+	}
+	// A second launch can arrive while the first is still creating its window.
+	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
+		if wakeDesktop() {
 			return nil, nil
 		}
-		// A second launch can arrive while the first is still creating its window.
-		for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
-			if wakeDesktop() {
-				return nil, nil
-			}
-			time.Sleep(60 * time.Millisecond)
-		}
-		return nil, fmt.Errorf("%s 已运行，但无法找到其桌面窗口", appName)
+		time.Sleep(60 * time.Millisecond)
 	}
-	if err != nil {
-		return nil, err
-	}
-	return func() { _ = windows.CloseHandle(handle) }, nil
+	return nil, fmt.Errorf("%s 已运行，但无法找到其桌面窗口", appName)
 }
 
 func wakeDesktop() bool {
@@ -186,7 +217,7 @@ func (p platform) apply(settings Settings, address string) error {
 			proxyErr = writeRegistry(internetKey, map[string]registryValue{
 				"ProxyEnable":   {Type: registry.DWORD, Number: 1},
 				"ProxyServer":   {Type: registry.SZ, Text: address},
-				"ProxyOverride": {Type: registry.SZ, Text: "localhost;127.*;[::1]"},
+				"ProxyOverride": {Type: registry.SZ, Text: windowsProxyOverride(settings.ProxyBypass)},
 				"AutoConfigURL": {},
 			})
 		} else {

@@ -3,7 +3,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -41,14 +43,56 @@ func (icon *trayIcon) remove() {
 	notifyIcon.Call(2, uintptr(unsafe.Pointer(icon)))
 }
 
-func trayMenu(a *app, hwnd uintptr, show, quit func()) {
-	menu, _, _ := user32.NewProc("CreatePopupMenu").Call()
+type trayMenuSnapshot struct {
+	cursor                       point
+	cfg                          Config
+	running, switching, elevated bool
+	nodes                        trayNodeMenu
+}
+
+func (d *desktop) prepareTrayMenu(hwnd uintptr) {
+	if d.trayMenuPending {
+		return
+	}
+	d.trayMenuPending = true
+	var cursor point
+	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&cursor)))
+	go func() {
+		a := d.app
+		a.mu.Lock()
+		cfg, run, switching := a.cfg, a.run, a.switching
+		a.mu.Unlock()
+		snapshot := trayMenuSnapshot{
+			cursor: cursor, cfg: cfg, running: run != nil, switching: switching, elevated: processElevated(),
+			nodes: emptyTrayNodeMenu(),
+		}
+		if !switching {
+			snapshot.nodes = a.trayNodes(d.ctx, cfg, run)
+		}
+		select {
+		case d.trayMenuReady <- snapshot:
+			user32.NewProc("PostMessageW").Call(hwnd, trayMenuReadyMessage, 0, 0)
+		case <-d.ctx.Done():
+		}
+	}()
+}
+
+func trayMenu(a *app, hwnd uintptr, snapshot trayMenuSnapshot, show, quit func()) {
+	const nodeStart = 100
+	createMenu := user32.NewProc("CreatePopupMenu")
+	destroyMenu := user32.NewProc("DestroyMenu")
+	menu, _, _ := createMenu.Call()
 	if menu == 0 {
 		return
 	}
-	defer user32.NewProc("DestroyMenu").Call(menu)
+	defer destroyMenu.Call(menu)
 	appendMenu := user32.NewProc("AppendMenuW")
-	add := func(id uintptr, label string, marked bool, disabled bool) {
+	appendLabel := func(target, flags, id uintptr, label string) uintptr {
+		label = strings.NewReplacer("&", "&&", "\x00", "", "\t", " ", "\r", " ", "\n", " ").Replace(label)
+		ok, _, _ := appendMenu.Call(target, flags, id, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(label))))
+		return ok
+	}
+	addTo := func(target, id uintptr, label string, marked bool, disabled bool) {
 		var flags uintptr
 		if marked {
 			flags |= 8 // MF_CHECKED
@@ -56,11 +100,11 @@ func trayMenu(a *app, hwnd uintptr, show, quit func()) {
 		if disabled {
 			flags |= 1 // MF_GRAYED
 		}
-		appendMenu.Call(menu, flags, id, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(label))))
+		appendLabel(target, flags, id, label)
 	}
-	a.mu.Lock()
-	running, switching, mode, auto, engine := a.run != nil, a.switching, a.cfg.Mode, a.cfg.Settings.AutoStart, a.cfg.Engine
-	a.mu.Unlock()
+	add := func(id uintptr, label string, marked, disabled bool) { addTo(menu, id, label, marked, disabled) }
+	running, switching := snapshot.running, snapshot.switching
+	mode, engine, settings := snapshot.cfg.Mode, snapshot.cfg.Engine, snapshot.cfg.Settings
 	add(1, "打开主窗口", false, false)
 	switch {
 	case switching:
@@ -80,11 +124,22 @@ func trayMenu(a *app, hwnd uintptr, show, quit func()) {
 	add(4, "全局代理", mode == "global", switching)
 	add(5, "全局直连", mode == "direct", switching)
 	appendMenu.Call(menu, 0x800, 0, 0)
-	add(6, "开机自启", auto, switching)
+	add(12, "系统代理", settings.SystemProxy, switching)
+	tunLabel, tunDisabled := trayTUNState(engine, snapshot.elevated, switching)
+	add(13, tunLabel, settings.TUN, tunDisabled)
+	if submenu, _, _ := createMenu.Call(); submenu != 0 {
+		for i, node := range snapshot.nodes.items {
+			addTo(submenu, nodeStart+uintptr(i), node.label, node.checked, node.disabled)
+		}
+		if appendLabel(menu, 0x10, submenu, snapshot.nodes.title) == 0 { // MF_POPUP
+			destroyMenu.Call(submenu)
+		}
+	}
+	appendMenu.Call(menu, 0x800, 0, 0)
+	add(6, "开机自启", settings.AutoStart, switching)
 	add(7, "退出并恢复系统代理", false, false)
 
-	var cursor point
-	user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&cursor)))
+	cursor := snapshot.cursor
 	user32.NewProc("SetForegroundWindow").Call(hwnd)
 	id, _, _ := user32.NewProc("TrackPopupMenu").Call(menu, 0x0102, uintptr(cursor.X), uintptr(cursor.Y), 0, hwnd, 0)
 	user32.NewProc("PostMessageW").Call(hwnd, 0, 0, 0)
@@ -93,8 +148,14 @@ func trayMenu(a *app, hwnd uintptr, show, quit func()) {
 		show()
 	case 7:
 		quit()
-	case 2, 3, 4, 5, 6, 8, 9, 10, 11:
+	case 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13:
 		go trayAction(a, id, running)
+	default:
+		if id >= nodeStart && id-nodeStart < uintptr(len(snapshot.nodes.items)) {
+			if node := snapshot.nodes.items[id-nodeStart]; !node.disabled {
+				go traySelectNode(a, snapshot.nodes.action, node.input)
+			}
+		}
 	}
 }
 
@@ -108,9 +169,25 @@ func trayAction(a *app, id uintptr, running bool) {
 		err = a.update(func(c *Config) error { c.Mode = modes[id-3]; return nil })
 	case 6:
 		err = a.update(func(c *Config) error { c.Settings.AutoStart = !c.Settings.AutoStart; return nil })
+	case 12:
+		err = a.update(func(c *Config) error { c.Settings.SystemProxy = !c.Settings.SystemProxy; return nil })
+	case 13:
+		err = a.update(func(c *Config) error { c.Settings.TUN = !c.Settings.TUN; return nil })
 	case 8, 9, 10, 11:
 		engines := [...]string{"https", "mihomo", "singbox", "xray"}
 		err = a.action("engine", actionInput{Engine: engines[id-8]})
+	}
+	if err != nil {
+		reportError(err.Error())
+	}
+}
+
+func traySelectNode(a *app, action string, input actionInput) {
+	var err error
+	if action == "mihomo-select" {
+		_, err = a.mihomoAction(context.Background(), action, input)
+	} else {
+		err = a.action(action, input)
 	}
 	if err != nil {
 		reportError(err.Error())

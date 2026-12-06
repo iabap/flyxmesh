@@ -6,3 +6,7 @@ type mihomoProcess struct {
 	done chan struct{}
 	stop func()
 }
+
+func startCoreProcess(exe, home string, args ...string) (*mihomoProcess, error) {
+	return startCoreProcessWithEnv(exe, home, nil, args...)
+}

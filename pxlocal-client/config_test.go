@@ -1,14 +1,117 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestEmbeddedControlPopover(t *testing.T) {
+	const host = "127.0.0.1:7892"
+	a := &app{cfg: defaults()}
+	handler := a.controlHandler(host, "test-token", func() {})
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Host = host
+		handler.ServeHTTP(w, request)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d: %s", path, w.Code, w.Body)
+		}
+		return w
+	}
+	index, popover := get("/"), get("/popover")
+	for _, header := range []string{"Cache-Control", "Content-Security-Policy"} {
+		if want := index.Header().Get(header); want == "" || popover.Header().Get(header) != want {
+			t.Errorf("GET /popover header %s = %q, want %q", header, popover.Header().Get(header), want)
+		}
+	}
+	for path, response := range map[string]*httptest.ResponseRecorder{
+		"popover.html": popover, "popover.css": get("/popover.css"), "popover.js": get("/popover.js"),
+		"TwemojiCountryFlags.woff2": get("/TwemojiCountryFlags.woff2"),
+	} {
+		embedded, err := webFiles.ReadFile("web/" + path)
+		if err != nil || !bytes.Equal(response.Body.Bytes(), embedded) {
+			t.Errorf("embedded %s differs from the HTTP response: %v", path, err)
+		}
+	}
+}
+
+func TestNetworkTakeoverConfigAndControl(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pxlocal.json")
+	cfg, err := loadConfig(path)
+	if err != nil || cfg.AllowLAN || cfg.Settings.TUN {
+		t.Fatalf("network takeover must default to off: %+v, %v", cfg, err)
+	}
+	cfg.Settings.TUN = true
+	a := &app{cfg: cfg, path: path}
+	quit := false
+	const host, token = "127.0.0.1:7892", "test-token"
+	handler := a.controlHandler(host, token, func() { quit = true })
+	request := func(method, path, body, auth string, code int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Host = host
+		r.Header.Set("X-PxLocal-Token", auth)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != code {
+			t.Fatalf("%s %s returned %d: %s", method, path, w.Code, w.Body)
+		}
+		return w
+	}
+	request("POST", "/api/relaunch-admin", "{}", "", http.StatusUnauthorized)
+	if !windowsIntegration {
+		w := request("POST", "/api/relaunch-admin", "{}", token, http.StatusBadRequest)
+		want := "管理员提权重启仅支持 Windows"
+		if runtime.GOOS == "darwin" {
+			want = "请使用终端 sudo 运行以启用 macOS TUN 模式"
+		}
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("unexpected relaunch error: %s", w.Body)
+		}
+	}
+	if quit {
+		t.Fatal("rejected relaunch triggered quit")
+	}
+	request("POST", "/api/allow-lan", `{"enabled":true}`, token, http.StatusOK)
+	saved, err := loadConfig(path)
+	if err != nil || !saved.AllowLAN || !saved.Settings.TUN {
+		t.Fatalf("network takeover preferences did not persist: %+v, %v", saved, err)
+	}
+	for _, path := range []string{"/api/state", "/api/status"} {
+		w := request("GET", path, "", token, http.StatusOK)
+		var value struct {
+			LANIPs               []string `json:"lan_ips"`
+			Platform             string   `json:"platform"`
+			Windows              bool     `json:"windows"`
+			SystemProxySupported bool     `json:"system_proxy_supported"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &value); err != nil || value.LANIPs == nil || !slices.IsSorted(value.LANIPs) {
+			t.Fatalf("%s did not return a sorted LAN address array: %s, %v", path, w.Body, err)
+		}
+		if path == "/api/state" && (value.Platform != runtime.GOOS || value.Windows != windowsIntegration ||
+			value.SystemProxySupported != systemProxySupported) {
+			t.Fatalf("incorrect platform capabilities: %s", w.Body)
+		}
+		for _, ip := range value.LANIPs {
+			a.logs.add("WARN", ip, ip)
+			w := request("GET", "/api/diagnostics", "", token, http.StatusOK)
+			if strings.Contains(w.Body.String(), ip) {
+				t.Fatal("diagnostics leaked a LAN address")
+			}
+		}
+	}
+}
 
 func TestFLYXImportsAndRefresh(t *testing.T) {
 	body := `{"version":1,"name":"Test feed","nodes":[{"name":"One","host":"one.example.com","port":443,"sni":"tls.example.com","username":"sample","password":"old"},{"name":"Two","host":"two.example.com","port":8443,"insecure":true}]}`
@@ -32,10 +135,12 @@ func TestFLYXImportsAndRefresh(t *testing.T) {
 		t.Fatalf("unexpected import: %+v", cfg)
 	}
 	cfg.Profiles[1].IP = "192.0.2.13"
-	cfg.Active = cfg.Profiles[1].ID
+	a.cfg = cfg
+	if err := a.action("select", actionInput{ID: cfg.Profiles[1].ID}); err != nil {
+		t.Fatal(err)
+	}
 	sub.Nodes[0].Password = "new"
 	sub.Nodes = sub.Nodes[:1]
-	a.cfg = cfg
 	if err := a.saveFeed(feed, feedBodies{}, sub.Nodes, true, true); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +233,7 @@ func TestControlProtectionAndDiagnostics(t *testing.T) {
 				t.Errorf("diagnostics leaked %s", secret)
 			}
 		}
-		if !strings.Contains(body, "HTTP 407") || !strings.Contains(body, "[目标已隐藏]") || w.Header().Get("Cache-Control") != "no-store" {
+		if strings.Contains(body, "HTTP 407") || strings.Contains(body, "已直连") || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("unexpected diagnostics: %s", body)
 		}
 	}
@@ -146,5 +251,50 @@ func TestFetchFLYXSubscription(t *testing.T) {
 	value, link, err := fetchFLYX(context.Background(), panel.URL+"/api/v1/open_api/sub/synthetic-token?inbound=16#ignore")
 	if err != nil || value.Name != "Example offline" || !strings.HasSuffix(link, "?format=pxlocal&inbound=16") {
 		t.Fatalf("fetchSubscription: %+v %s %v", value, link, err)
+	}
+}
+
+func TestNormalizeProxyBypass(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, want string
+		invalid         bool
+	}{
+		{name: "empty"},
+		{name: "mixed separators", raw: "  *.corp.internal,10.*;192.168.*\r\nOA.example.com; <local>\n oa.example.com ;10.* ", want: "*.corp.internal;10.*;192.168.*;OA.example.com;<local>"},
+		{name: "address patterns", raw: "[2001:db8::1];192.0.2.0/24", want: "[2001:db8::1];192.0.2.0/24"},
+		{name: "inner space", raw: "corp .internal", invalid: true},
+		{name: "control character", raw: "host\x00.example.com", invalid: true},
+		{name: "inner tab", raw: "corp\t.internal", invalid: true},
+		{name: "double quote", raw: `"example.com"`, invalid: true},
+		{name: "single quote", raw: "'example.com'", invalid: true},
+		{name: "oversized", raw: strings.Repeat("x", 4097), invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := normalizeProxyBypass(tc.raw)
+			if got != tc.want || (err != nil) != tc.invalid {
+				t.Errorf("normalizeProxyBypass: got %q, err %v, want %q, invalid %v", got, err, tc.want, tc.invalid)
+			}
+		})
+	}
+	if got := windowsProxyOverride("LOCALHOST,127.*;[::1]\n<local>, *.corp.internal;*.CORP.INTERNAL"); got != "localhost;127.*;[::1];<local>;*.corp.internal" {
+		t.Errorf("merged Windows overrides: %q", got)
+	}
+	if got := windowsProxyOverride(`"invalid"`); got != "localhost;127.*;[::1]" {
+		t.Errorf("default Windows overrides: %q", got)
+	}
+}
+
+func TestSaveProxyBypass(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pxlocal.json")
+	a := &app{cfg: defaults(), path: path}
+	if err := a.action("proxy-bypass", actionInput{Text: " 10.*, oa.example.com;10.* "}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.action("proxy-bypass", actionInput{Text: "'invalid'"}); err == nil {
+		t.Fatal("invalid bypass was accepted")
+	}
+	cfg, err := loadConfig(path)
+	if err != nil || cfg.Settings.ProxyBypass != "10.*;oa.example.com" {
+		t.Fatalf("saved bypass = %q, error %v", cfg.Settings.ProxyBypass, err)
 	}
 }

@@ -1,10 +1,16 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -126,5 +132,259 @@ func TestImmediateFeedRulesViewAndCustomRulesAPI(t *testing.T) {
 	}
 	if !strings.Contains(string(singBody), `"domain_suffix": [`) || !strings.Contains(string(singBody), `"openai.com"`) {
 		t.Fatalf("custom rules were not prepended in sing-box JSON:\n%s", string(singBody))
+	}
+}
+
+func testGeoField(field byte, data []byte) []byte {
+	return append(binary.AppendUvarint([]byte{field<<3 | 2}, uint64(len(data))), data...)
+}
+
+func testGeoEntry(code string, item []byte) []byte {
+	return testGeoField(1, append(testGeoField(1, []byte(code)), testGeoField(2, item)...))
+}
+
+func TestXrayGeoRulesAndMissingAssets(t *testing.T) {
+	const profile = `
+proxies: []
+proxy-groups:
+  - {name: PROXY, type: select, proxies: [West, East]}
+  - {name: AI, type: select, proxies: [PROXY]}
+rules:
+  - RULE-SET,site-openai,AI
+  - GEOSITE,OPENAI,DIRECT
+  - GEOIP,CN,DIRECT,no-resolve
+  - RULE-SET,lancidr,DIRECT
+  - RULE-SET,unknown,PROXY
+  - GEOSITE,openai@fictional,PROXY
+  - GEOIP,ZZ,PROXY
+  - GEOIP,../../custom,PROXY
+  - GEOIP,LAN,DIRECT
+  - MATCH,PROXY
+`
+	a := xrayGroupFixture(t, profile)
+	dir, _, _ := a.xrayAssets()
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	geosite := filepath.Join(dir, "geosite.dat")
+	geoip := filepath.Join(dir, "geoip.dat")
+	site := testGeoEntry("OPENAI", append([]byte{8, 2}, testGeoField(2, []byte("openai.com"))...))
+	cn := testGeoEntry("CN", append(testGeoField(1, []byte{203, 0, 113, 0}), 16, 24))
+	private := testGeoEntry("PRIVATE", append(testGeoField(1, []byte{10, 0, 0, 0}), 16, 8))
+	for _, tc := range []struct {
+		name     string
+		site, ip bool
+	}{
+		{"both", true, true},
+		{"only site", true, false},
+		{"only ip", false, true},
+		{"missing", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, asset := range []struct {
+				path string
+				have bool
+				body []byte
+			}{{geosite, tc.site, site}, {geoip, tc.ip, append(slices.Clone(cn), private...)}} {
+				if asset.have {
+					if err := os.WriteFile(asset.path, asset.body, 0600); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Remove(asset.path); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			}
+			node, policy, compiled, _ := a.xrayRuleConfig(a.cfg)
+			routing := newXrayRouting(a.cfg, policy, compiled)
+			body, err := buildXrayRuntimeJSON(a.cfg, compiled, node, "", routing)
+			config := decodeXrayRuntime(t, body, err)
+			var actual []string
+			for _, rule := range config.Routing.Rules {
+				for _, value := range append(slices.Clone(rule.Domain), rule.IP...) {
+					if strings.HasPrefix(value, "geosite:") || strings.HasPrefix(value, "geoip:") {
+						actual = append(actual, value)
+					}
+				}
+			}
+			var expected []string
+			if tc.site {
+				expected = append(expected, "geosite:openai")
+			}
+			if tc.ip {
+				expected = append(expected, "geoip:cn", "geoip:private")
+			}
+			if !slices.Equal(actual, expected) {
+				t.Fatalf("asset rules %v, want %v", actual, expected)
+			}
+			view, err := a.feedRulesView(t.Context())
+			wantFlags := []bool{tc.site, tc.site, tc.ip, tc.ip, false, false, false, false, true, true}
+			if err != nil || len(view.Rules) != len(wantFlags) {
+				t.Fatalf("rules view: %+v %v", view, err)
+			}
+			wantUnsupported := 0
+			for i, want := range wantFlags {
+				if !want {
+					wantUnsupported++
+				}
+				if view.Rules[i].Supported != want {
+					t.Errorf("rule %+v, want supported=%v", view.Rules[i], want)
+				}
+			}
+			if view.Unsupported != wantUnsupported {
+				t.Errorf("unsupported = %d, want %d", view.Unsupported, wantUnsupported)
+			}
+			if tc.site {
+				got := routing.siteRoute(a.cfg, "api.openai.com", nil)
+				if strings.Join(got.Chain, " → ") != "AI → PROXY → West" {
+					t.Errorf("geosite attribution: %+v", got)
+				}
+			}
+			if tc.ip {
+				addr := netip.MustParseAddr("203.0.113.20")
+				if got := routing.siteRoute(a.cfg, addr.String(), []netip.Addr{addr}); got.ExitNode != "DIRECT" {
+					t.Errorf("geoip attribution: %+v", got)
+				}
+			}
+		})
+	}
+}
+
+func TestXrayRuleSetWhitelist(t *testing.T) {
+	for _, tc := range []struct{ aliases, key, value string }{
+		{"site-private private", "domain", "geosite:private"},
+		{"ip-private lancidr", "ip", "geoip:private"},
+		{"site-category-ads-all reject ads", "domain", "geosite:category-ads-all"},
+		{"site-openai openai", "domain", "geosite:openai"},
+		{"site-anthropic anthropic claude", "domain", "geosite:anthropic"},
+		{"site-google google", "domain", "geosite:google"},
+		{"site-gemini google-gemini", "domain", "geosite:google-gemini"},
+		{"site-youtube youtube", "domain", "geosite:youtube"},
+		{"site-netflix netflix", "domain", "geosite:netflix"},
+		{"site-disney disney", "domain", "geosite:disney"},
+		{"site-github github", "domain", "geosite:github"},
+		{"site-telegram telegram", "domain", "geosite:telegram"},
+		{"ip-telegram telegramcidr", "ip", "geoip:telegram"},
+		{"site-apple apple", "domain", "geosite:apple"},
+		{"site-microsoft microsoft", "domain", "geosite:microsoft"},
+		{"site-cn cn china", "domain", "geosite:cn"},
+		{"ip-cn cncidr", "ip", "geoip:cn"},
+		{"site-geolocation-!cn gfw proxy", "domain", "geosite:geolocation-!cn"},
+		{"site-steam steam", "domain", "geosite:steam"},
+		{"site-twitter twitter", "domain", "geosite:twitter"},
+		{"site-discord discord", "domain", "geosite:discord"},
+	} {
+		for _, alias := range strings.Fields(tc.aliases) {
+			key, val, ok := clashRuleSetToXray(alias, true, true)
+			if !ok || key != tc.key || val != tc.value {
+				t.Errorf("%s: got %q %q %t, want %q %q true", alias, key, val, ok, tc.key, tc.value)
+			}
+			if _, _, ok := clashRuleSetToXray(alias, key != "domain", key != "ip"); ok {
+				t.Errorf("%s mapped without its required asset", alias)
+			}
+		}
+	}
+	for _, unknown := range []string{"site-unlisted", "geoip:cn", "geoip:!cn", "openai@ads", "../google", "https://example.test/cn"} {
+		if _, _, ok := clashRuleSetToXray(unknown, true, true); ok {
+			t.Errorf("mapped unknown rule set %s", unknown)
+		}
+	}
+}
+
+func TestXrayBundledAssetsAndConfig(t *testing.T) {
+	binary, assets := os.Getenv("XRAY_TEST_BIN"), os.Getenv("XRAY_TEST_ASSETS")
+	if binary == "" || assets == "" {
+		t.Skip("set XRAY_TEST_BIN and XRAY_TEST_ASSETS for bundled core validation")
+	}
+	var profile strings.Builder
+	profile.WriteString("proxies: []\nproxy-groups:\n  - {name: PROXY, type: select, proxies: [West, East]}\n  - {name: Auto, type: url-test, proxies: [PROXY, West, East]}\nrules:\n")
+	for alias := range xrayRuleSetAliases {
+		profile.WriteString("  - RULE-SET," + alias + ",Auto\n")
+	}
+	profile.WriteString("  - GEOIP,IR,Auto\n  - GEOIP,RU,Auto\n  - GEOIP,ZZ,Auto\n  - MATCH,Auto\n")
+	a := xrayGroupFixture(t, profile.String())
+	a.cfg.CustomRules = []CustomRule{{Type: "domain", Value: "reload.test", Action: "proxy", Enabled: true}}
+	dir, _, _ := a.xrayAssets()
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, asset := range []string{"geosite.dat", "geoip.dat"} {
+		body, err := os.ReadFile(filepath.Join(assets, asset))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, asset), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node, policy, compiled, view := a.xrayRuleConfig(a.cfg)
+	if view.Unsupported != 1 {
+		t.Fatalf("bundled asset rules: %+v", view)
+	}
+	body, err := buildXrayRuntimeJSON(a.cfg, compiled, node, "", newXrayRouting(a.cfg, policy, compiled))
+	config := decodeXrayRuntime(t, body, err)
+	expected := map[string]bool{"geoip:ir": true, "geoip:ru": true}
+	for _, mapped := range xrayRuleSetAliases {
+		expected[mapped] = true
+	}
+	for _, rule := range config.Routing.Rules[3 : len(config.Routing.Rules)-1] {
+		values := append(rule.Domain, rule.IP...)
+		if len(values) != 1 || !expected[values[0]] || len(config.Routing.Balancers) != 1 ||
+			rule.BalancerTag != config.Routing.Balancers[0].Tag || rule.OutboundTag != "" {
+			t.Fatalf("unexpected geo rule: %+v", rule)
+		}
+		delete(expected, values[0])
+	}
+	if len(expected) != 0 {
+		t.Fatalf("missing bundled geo rules: %v", expected)
+	}
+	working := t.TempDir()
+	path := filepath.Join(working, "config.json")
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), binary, "run", "-test", "-config", path)
+	cmd.Dir = working
+	cmd.Env = append(cmd.Environ(), "XRAY_LOCATION_ASSET="+dir, "xray.location.asset="+dir, "XRAY_JSON_STRICT=true")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("bundled Xray rejected config: %v\n%s", err, output)
+	}
+	name := coreBinaryName("xray")
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	binaryData, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), binaryData, 0700); err != nil {
+		t.Fatal(err)
+	}
+	listeners, err := reservePorts(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.cfg.HTTPPort, a.cfg.SOCKSPort = listenerPort(listeners[0]), listenerPort(listeners[1])
+	closeListeners(listeners)
+	t.Setenv("XRAY_LOCATION_ASSET", working)
+	t.Setenv("xray.location.asset", working)
+	if err := a.setRunning(true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.setRunning(false) })
+	a.mu.Lock()
+	before := a.run.(*xrayRuntime)
+	a.mu.Unlock()
+	if err := a.action("xray-group-select", actionInput{Group: "PROXY", Name: "East"}); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	after := a.run.(*xrayRuntime)
+	a.mu.Unlock()
+	if after == before {
+		t.Fatal("changing a selection did not reload the Xray process")
+	}
+	cfg, _ := a.routing()
+	if got := after.routing.siteRoute(cfg, "reload.test", nil); got.ExitNode != "East" {
+		t.Fatalf("reloaded Xray attribution: %+v", got)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -39,9 +40,58 @@ type Profile struct {
 }
 
 type Settings struct {
-	SystemProxy bool `json:"system_proxy"`
-	EnvVars     bool `json:"env_vars"`
-	AutoStart   bool `json:"auto_start"`
+	SystemProxy bool           `json:"system_proxy"`
+	TUN         bool           `json:"tun,omitempty"`
+	EnvVars     bool           `json:"env_vars"`
+	AutoStart   bool           `json:"auto_start"`
+	ProxyBypass string         `json:"proxy_bypass,omitempty"`
+	Hotkeys     HotkeySettings `json:"hotkeys,omitempty"`
+}
+
+const defaultProxyBypass = "localhost;127.*;[::1]"
+
+var proxyBypassPattern = regexp.MustCompile(`^[a-zA-Z0-9.*?_:/\[\]-]+$`)
+
+func normalizeProxyBypass(raw string) (string, error) {
+	if len(raw) > 4096 {
+		return "", errors.New("系统代理绕过名单不能超过 4096 字节")
+	}
+	parts := strings.FieldsFunc(strings.ReplaceAll(raw, "\r\n", "\n"), func(r rune) bool {
+		return r == '\n' || r == ',' || r == ';'
+	})
+	seen := make(map[string]bool)
+	var entries []string
+	for _, part := range parts {
+		item := strings.Trim(part, " ")
+		if item == "" {
+			continue
+		}
+		key := strings.ToLower(item)
+		if key != "<local>" && !proxyBypassPattern.MatchString(item) {
+			return "", errors.New("系统代理绕过名单含有无效字符")
+		}
+		if !seen[key] {
+			seen[key] = true
+			entries = append(entries, item)
+		}
+	}
+	return strings.Join(entries, ";"), nil
+}
+
+func windowsProxyOverride(custom string) string {
+	normalized, err := normalizeProxyBypass(custom)
+	if err != nil || normalized == "" {
+		return defaultProxyBypass
+	}
+	base := strings.Split(defaultProxyBypass, ";")
+	for _, item := range strings.Split(normalized, ";") {
+		switch strings.ToLower(item) {
+		case "localhost", "127.*", "[::1]":
+		default:
+			base = append(base, item)
+		}
+	}
+	return strings.Join(base, ";")
 }
 
 type Feed struct {
@@ -60,22 +110,28 @@ type Feed struct {
 }
 
 type Config struct {
-	Version      int          `json:"version"`
-	Engine       string       `json:"engine"`
-	MihomoFeed   string       `json:"mihomo_feed,omitempty"`
-	SingboxFeed  string       `json:"singbox_feed,omitempty"`
-	XrayActive   string       `json:"xray_active,omitempty"`
-	Mode         string       `json:"mode"`
-	Theme        string       `json:"theme,omitempty"`
-	HTTPPort     int          `json:"http_port"`
-	SOCKSPort    int          `json:"socks_port"`
-	Active       string       `json:"active"`
-	Profiles     []Profile    `json:"profiles"`
-	Feeds        []Feed       `json:"feeds"`
-	CustomRules  []CustomRule `json:"custom_rules"`
-	RuleFallback string       `json:"rule_fallback,omitempty"`
-	LegacyRules  *RuleText    `json:"rules,omitempty"`
-	Settings     Settings     `json:"settings"`
+	Version      int                    `json:"version"`
+	Engine       string                 `json:"engine"`
+	MihomoFeed   string                 `json:"mihomo_feed,omitempty"`
+	SingboxFeed  string                 `json:"singbox_feed,omitempty"`
+	XrayGroups   map[string]string      `json:"xray_groups,omitempty"` // Active source selections, with the legacy JSON key retained.
+	XrayActive   string                 `json:"xray_active,omitempty"`
+	Mode         string                 `json:"mode"`
+	DelayTestURL string                 `json:"delay_test_url,omitempty"`
+	AutoFailover bool                   `json:"auto_failover,omitempty"`
+	Theme        string                 `json:"theme,omitempty"`
+	HTTPPort     int                    `json:"http_port"`
+	SOCKSPort    int                    `json:"socks_port"`
+	AllowLAN     bool                   `json:"allow_lan,omitempty"`
+	Active       string                 `json:"active"`
+	ActiveFeedID string                 `json:"active_feed_id"`
+	SourceStates map[string]sourceState `json:"source_states"`
+	Profiles     []Profile              `json:"profiles"`
+	Feeds        []Feed                 `json:"feeds"`
+	CustomRules  []CustomRule           `json:"custom_rules"`
+	RuleFallback string                 `json:"rule_fallback,omitempty"`
+	LegacyRules  *RuleText              `json:"rules,omitempty"`
+	Settings     Settings               `json:"settings"`
 }
 
 func defaults() Config {
@@ -141,12 +197,15 @@ func (c Config) profile(id string) (Profile, bool) {
 }
 
 func (c *Config) selectAvailable() {
-	if _, ok := c.profile(c.Active); ok {
+	if p, ok := c.profile(c.Active); ok && p.Feed == c.ActiveFeedID {
 		return
 	}
 	c.Active = ""
-	if len(c.Profiles) > 0 {
-		c.Active = c.Profiles[0].ID
+	for _, p := range c.Profiles {
+		if p.Feed == c.ActiveFeedID {
+			c.Active = p.ID
+			break
+		}
 	}
 }
 
@@ -169,16 +228,21 @@ func (c *Config) validate() error {
 	if engineName(c.Engine) == "" {
 		return errors.New("无效的代理内核")
 	}
-	for _, engine := range []string{"mihomo", "singbox"} {
-		feed := c.clashFeed(engine)
-		if engine == "mihomo" {
-			c.MihomoFeed = feed.ID
-		} else {
-			c.SingboxFeed = feed.ID
-		}
-	}
+	c.migrateSources("")
 	if !validPort(c.HTTPPort) || !validPort(c.SOCKSPort) || c.HTTPPort == c.SOCKSPort {
 		return errors.New("请填写两个不同的有效监听端口")
+	}
+	bypass, err := normalizeProxyBypass(c.Settings.ProxyBypass)
+	if err != nil {
+		return err
+	}
+	c.Settings.ProxyBypass = bypass
+	if err := c.Settings.Hotkeys.normalize(); err != nil {
+		return err
+	}
+	c.DelayTestURL, err = normalizeDelayURL(c.DelayTestURL)
+	if err != nil {
+		return err
 	}
 	names := make(map[string]bool)
 	for i := range c.Profiles {
@@ -212,7 +276,20 @@ func (c *Config) validate() error {
 		}
 	}
 	c.LegacyRules = nil
+	if c.ActiveFeedID != "" {
+		if _, ok := c.feed(c.ActiveFeedID); !ok {
+			c.restoreSource("")
+		}
+	}
 	c.selectAvailable()
+	c.rememberSource()
+	for _, state := range c.SourceStates {
+		if err := validateGroupSelections(state.GroupSelections); err != nil {
+			return err
+		}
+	}
+	c.MihomoFeed = c.clashFeed("mihomo").ID
+	c.SingboxFeed = c.clashFeed("singbox").ID
 	return nil
 }
 
@@ -242,6 +319,7 @@ func loadConfig(path string) (Config, error) {
 	c := defaults()
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
+		c.migrateSources("")
 		return c, writeJSON(path, c)
 	}
 	if err != nil {
@@ -258,6 +336,17 @@ func loadConfig(path string) (Config, error) {
 	}
 	if c.CustomRules == nil {
 		c.CustomRules = []CustomRule{}
+	}
+	if c.SourceStates == nil {
+		a := app{path: path}
+		c.migrateSources(a.xrayFeedForNode(c, c.XrayActive))
+	} else {
+		if _, exists := c.feed(c.ActiveFeedID); c.ActiveFeedID != "" && !exists {
+			c.ActiveFeedID = ""
+		}
+		c.restoreSource(c.ActiveFeedID)
+		c.selectAvailable()
+		c.rememberSource()
 	}
 	return c, nil
 }
@@ -313,6 +402,10 @@ func parseSubscription(reader io.Reader) (subscription, error) {
 }
 
 func (c *Config) replaceHTTPSNodes(id string, nodes []Profile) {
+	state := c.SourceStates[id]
+	if id == c.ActiveFeedID {
+		state.ActiveNode = c.Active
+	}
 	old := make(map[string]Profile)
 	kept := make([]Profile, 0, len(c.Profiles)+len(nodes))
 	for _, p := range c.Profiles {
@@ -344,14 +437,18 @@ func (c *Config) replaceHTTPSNodes(id string, nodes []Profile) {
 				}
 			}
 			p.IP = old[match].IP
-			if match != "" && c.Active == match {
-				c.Active = p.ID
+			if match != "" && state.ActiveNode == match {
+				state.ActiveNode = p.ID
 			}
 		}
 		kept = append(kept, p)
 	}
 	c.Profiles = kept
-	c.selectAvailable()
+	c.SourceStates[id] = state
+	if id == c.ActiveFeedID {
+		c.Active = state.ActiveNode
+		c.selectAvailable()
+	}
 }
 
 func (c *Config) storeFeed(feed Feed) {

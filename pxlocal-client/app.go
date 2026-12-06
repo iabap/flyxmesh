@@ -4,12 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
 )
+
+var processElevated = isElevated
+
+func supportsTUN(engine string) bool {
+	return engine == "mihomo" || engine == "singbox"
+}
+
+func effectiveTUN(cfg Config) bool {
+	return cfg.Settings.TUN && supportsTUN(cfg.Engine) && processElevated()
+}
 
 type probeResult struct {
 	At        time.Time `json:"at"`
@@ -31,14 +43,24 @@ type app struct {
 	fault     string
 	logs      logBuffer
 
+	failoverCancel      context.CancelFunc
+	failoverDone        chan struct{}
+	failoverProbeCancel context.CancelFunc
+
 	siteCtx      context.Context
 	siteCancel   context.CancelFunc
 	siteChanging bool
 	siteRevision uint64
 	siteSlots    chan struct{}
 
+	hotkeyMu     sync.Mutex
+	hotkeyReload func(HotkeySettings, bool) error
+
 	syncMu  sync.Mutex
 	syncing map[string]bool
+
+	coreVersionMu    sync.Mutex
+	coreVersionCache map[string]coreVersionEntry
 
 	controlPort int
 	path        string
@@ -107,10 +129,7 @@ func (a *app) testNode(ctx context.Context, id string) (probeResult, error) {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	conn, elapsed, err := upstreamConnect(probeCtx, p, "example.com:443")
-	if conn != nil {
-		conn.Close()
-	}
+	elapsed, err := measureHTTPS(probeCtx, p)
 	if ctx.Err() != nil {
 		return probeResult{}, ctx.Err()
 	}
@@ -123,6 +142,14 @@ func (a *app) testNode(ctx context.Context, id string) (probeResult, error) {
 	return result, nil
 }
 
+func measureHTTPS(ctx context.Context, p Profile) (time.Duration, error) {
+	conn, elapsed, err := upstreamConnect(ctx, p, "example.com:443")
+	if conn != nil {
+		conn.Close()
+	}
+	return elapsed, err
+}
+
 func (a *app) update(edit func(*Config) error) error {
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
@@ -131,6 +158,12 @@ func (a *app) update(edit func(*Config) error) error {
 
 // updateConfig requires opMu.
 func (a *app) updateConfig(edit func(*Config) error) error {
+	return a.applyConfig(edit, true)
+}
+
+// applyConfig requires opMu. A stopped restore can save the preferred core
+// before its binary and subscriptions are available.
+func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error {
 	a.mu.Lock()
 	old, run, closing := a.cfg, a.run, a.closing
 	a.mu.Unlock()
@@ -141,11 +174,27 @@ func (a *app) updateConfig(edit func(*Config) error) error {
 	next.Profiles = slices.Clone(next.Profiles)
 	next.Feeds = slices.Clone(next.Feeds)
 	next.CustomRules = slices.Clone(next.CustomRules)
+	next.SourceStates = maps.Clone(next.SourceStates)
+	next.migrateSources("")
 	if err := edit(&next); err != nil {
 		return err
 	}
 	if err := next.validate(); err != nil {
 		return err
+	}
+	if next.Settings.TUN && !old.Settings.TUN {
+		if !processElevated() {
+			if runtime.GOOS == "darwin" {
+				return fmt.Errorf("TUN 模式需要管理员权限: %w", relaunchElevated())
+			}
+			return errors.New("TUN 模式需要管理员权限，请先点击「以管理员身份重启」")
+		}
+		if !supportsTUN(next.Engine) {
+			return errors.New("TUN 模式仅支持 Mihomo 或 sing-box 内核，请先切换内核")
+		}
+		if old.Settings.SystemProxy {
+			next.Settings.SystemProxy = false
+		}
 	}
 	compiled := a.compileEffectiveRules(next)
 	if next.HTTPPort == a.controlPort || next.SOCKSPort == a.controlPort {
@@ -155,7 +204,10 @@ func (a *app) updateConfig(edit func(*Config) error) error {
 		return errors.New("请先停止代理再修改监听端口")
 	}
 	restart := run != nil && a.engineNeedsRestart(old, next)
-	if next.Engine != "https" && (next.Engine != old.Engine || restart) {
+	if run != nil && old.sourceID() != next.sourceID() && supportsTUN(next.Engine) && next.clashFeed(next.Engine).ID == "" {
+		return errors.New("此来源没有 " + engineName(next.Engine) + " 配置，请先停止代理再切换来源")
+	}
+	if next.Engine != "https" && (restart || checkStoppedCore && next.Engine != old.Engine) {
 		if _, err := a.coreBinary(next.Engine); err != nil {
 			return err
 		}
@@ -198,7 +250,7 @@ func (a *app) updateConfig(edit func(*Config) error) error {
 		runErr := rollback()
 		if settingsErr != nil || configErr != nil {
 			a.mu.Lock()
-			a.fault = "Windows 代理设置恢复失败，请查看 proxy-backup.json"
+			a.fault = "系统代理设置恢复失败，请查看 proxy-backup.json"
 			a.mu.Unlock()
 		}
 		return errors.Join(err, settingsErr, configErr, runErr)
@@ -215,7 +267,7 @@ func (a *app) updateConfig(edit func(*Config) error) error {
 	if restart || engineChanged {
 		a.fault = ""
 	}
-	a.revision++
+	a.advanceRevisionLocked()
 	a.mu.Unlock()
 	if engineChanged {
 		a.logs.add("INFO", "", "已切换到 "+engineName(next.Engine)+" 内核")
@@ -230,6 +282,9 @@ func (a *app) detachRuntime() proxyEngine {
 	defer a.mu.Unlock()
 	run := a.run
 	a.cancelSiteRequestsLocked()
+	if a.failoverProbeCancel != nil {
+		a.failoverProbeCancel()
+	}
 	a.run, a.switching = nil, true
 	return run
 }
@@ -238,7 +293,14 @@ func (a *app) commitRuntime(run proxyEngine, fault string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.run, a.fault, a.switching = run, fault, false
+	a.advanceRevisionLocked()
+}
+
+func (a *app) advanceRevisionLocked() {
 	a.revision++
+	if a.failoverProbeCancel != nil {
+		a.failoverProbeCancel()
+	}
 }
 
 func (a *app) restoreEngine(old Config, run proxyEngine) error {
@@ -264,7 +326,8 @@ func (a *app) applySettings(old Settings, next Config, running bool) error {
 			return fmt.Errorf("更新开机自启失败: %w", err)
 		}
 	}
-	if running && (old.SystemProxy != next.Settings.SystemProxy || old.EnvVars != next.Settings.EnvVars) {
+	if running && (old.SystemProxy != next.Settings.SystemProxy || old.EnvVars != next.Settings.EnvVars ||
+		next.Settings.SystemProxy && old.ProxyBypass != next.Settings.ProxyBypass) {
 		return a.platform.apply(next.Settings, localAddress(next.HTTPPort))
 	}
 	return nil
@@ -298,6 +361,9 @@ func (a *app) changeRunning(enabled bool) error {
 	if err := a.platform.apply(Settings{}, ""); err != nil {
 		return fail(err)
 	}
+	if cfg.Settings.TUN && !processElevated() {
+		a.logs.add("WARN", "", "当前未以管理员身份运行，已跳过 TUN 透明代理")
+	}
 	run, err := a.startEngine(cfg)
 	if err != nil {
 		return fail(err)
@@ -323,7 +389,7 @@ func (a *app) startEngine(c Config) (proxyEngine, error) {
 }
 
 func (a *app) startHTTPS(c Config) (proxyEngine, error) {
-	listeners, err := reservePorts(c.HTTPPort, c.SOCKSPort)
+	listeners, err := reserveProxyPorts(c.AllowLAN, 2, c.HTTPPort, c.SOCKSPort)
 	if err != nil {
 		return nil, err
 	}
@@ -359,11 +425,34 @@ func (a *app) startHTTPS(c Config) (proxyEngine, error) {
 func (a *app) shutdown() error {
 	a.mu.Lock()
 	a.closing = true
+	cancel, done := a.failoverCancel, a.failoverDone
 	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
 
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
 	return a.stopRuntime("")
+}
+
+func (a *app) requestAdminRestart() error {
+	a.opMu.Lock()
+	defer a.opMu.Unlock()
+	a.mu.Lock()
+	closing := a.closing
+	a.mu.Unlock()
+	if closing {
+		return fmt.Errorf("%s 正在退出", appName)
+	}
+	if err := relaunchElevated(); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.closing = true
+	a.mu.Unlock()
+	return nil
 }
 
 func (a *app) listenerFailed(run proxyEngine, message string) {
@@ -387,7 +476,7 @@ func (a *app) stopRuntime(fault string) error {
 	}
 	err := a.platform.apply(Settings{}, "")
 	if err != nil {
-		const restoreFault = "恢复 Windows 代理设置失败"
+		const restoreFault = "恢复系统代理设置失败"
 		a.logs.add("ERROR", "", restoreFault)
 		if fault == "" {
 			fault = restoreFault

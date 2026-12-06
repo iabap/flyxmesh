@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -79,10 +80,19 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 		return nil, err
 	}
 	config["log"] = map[string]any{"level": "warn"}
-	config["inbounds"] = []map[string]any{
-		{"type": "http", "tag": "http-in", "listen": "127.0.0.1", "listen_port": c.HTTPPort},
-		{"type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": c.SOCKSPort},
+	host := proxyListenHost(c.AllowLAN)
+	inbounds := []map[string]any{
+		{"type": "http", "tag": "http-in", "listen": host, "listen_port": c.HTTPPort},
+		{"type": "socks", "tag": "socks-in", "listen": host, "listen_port": c.SOCKSPort},
 	}
+	tun := effectiveTUN(c)
+	if tun {
+		inbounds = append(inbounds, map[string]any{
+			"type": "tun", "tag": "tun-in", "address": []string{"172.19.0.1/30"},
+			"auto_route": true, "strict_route": false, "stack": "mixed",
+		})
+	}
+	config["inbounds"] = inbounds
 	config["experimental"] = map[string]any{
 		"clash_api":  map[string]any{"external_controller": controller, "secret": secret, "default_mode": c.Mode},
 		"cache_file": map[string]any{"enabled": true, "path": "flyxmesh-cache.db"},
@@ -96,9 +106,19 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 			tags[stringField(out, "tag")] = true
 		}
 	}
-	global := "节点选择"
-	if !tags[global] {
-		global = ""
+	global, groupRank := "", len(primaryGroupNames)
+	for _, item := range outbounds {
+		out, _ := item.(map[string]any)
+		if !policySelector(stringField(out, "type")) {
+			continue
+		}
+		name := stringField(out, "tag")
+		if rank := primaryGroupRank(name); rank < groupRank {
+			global, groupRank = name, rank
+		}
+		if remembered := c.XrayGroups[name]; slices.Contains(singboxStringList(out["outbounds"]), remembered) {
+			out["default"] = remembered
+		}
 	}
 	direct := "flyxmesh-direct"
 	for tags[direct] {
@@ -108,6 +128,9 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 	if route == nil {
 		route = make(map[string]any)
 		config["route"] = route
+	}
+	if _, exists := route["find_process"]; !exists {
+		route["find_process"] = true
 	}
 	final := stringField(route, "final")
 	if final == "" {
@@ -125,6 +148,9 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 	// OS routing table and OS/corporate system DNS directly so proxy hosts and
 	// intranet domains resolve even when external UDP 53 / public DoH are blocked.
 	delete(route, "auto_detect_interface")
+	if tun {
+		route["auto_detect_interface"] = true
+	}
 	config["dns"] = map[string]any{
 		"servers": []map[string]any{{"type": "local", "tag": "dns-local"}},
 		"final":   "dns-local",
@@ -139,6 +165,9 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 		map[string]any{"clash_mode": "rule", "action": "sniff"},
 	}
 	prepended = append(prepended, singboxCustomRules(c.CustomRules, global, direct)...)
+	if tun {
+		prepended = append([]any{map[string]any{"protocol": "dns", "action": "hijack-dns"}}, prepended...)
+	}
 	route["rules"] = append(prepended, original...)
 	return json.MarshalIndent(config, "", "  ")
 }
@@ -162,6 +191,8 @@ func singboxCustomRules(custom []CustomRule, proxyTag, directTag string) []any {
 			entry["domain_keyword"] = []string{rule.Value}
 		case "ip_cidr":
 			entry["ip_cidr"] = []string{rule.Value}
+		case "process_name":
+			entry["process_name"] = []string{rule.Value}
 		default:
 			continue
 		}

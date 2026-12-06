@@ -9,17 +9,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 type mihomoRuntime struct {
 	engine     string
+	tunActive  bool
 	controller *mihomoController
 	process    *mihomoProcess
 	ctx        context.Context
@@ -41,6 +46,7 @@ func (m *mihomoRuntime) setMode(mode string) error {
 
 func (a *app) startClash(c Config) (proxyEngine, error) {
 	engine := c.Engine
+	tun := effectiveTUN(c)
 	exe, err := a.coreBinary(engine)
 	if err != nil {
 		return nil, err
@@ -50,7 +56,7 @@ func (a *app) startClash(c Config) (proxyEngine, error) {
 	if err != nil {
 		return nil, err
 	}
-	listeners, err := reservePorts(c.HTTPPort, c.SOCKSPort, 0)
+	listeners, err := reserveProxyPorts(c.AllowLAN, 2, c.HTTPPort, c.SOCKSPort, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -85,17 +91,29 @@ func (a *app) startClash(c Config) (proxyEngine, error) {
 		engine: engine, controller: newMihomoController(address, secret), process: process, ctx: ctx, cancel: cancel, configPath: configPath,
 	}
 	m.controller.engine = engineName(engine)
+	var tunNotReady bool
 	err = awaitCore(ctx, engine, process, func(ctx context.Context) bool {
 		var cfg struct {
 			HTTPPort  int `json:"port"`
 			SOCKSPort int `json:"socks-port"`
+			TUN       struct {
+				Enable bool `json:"enable"`
+			} `json:"tun"`
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 		defer cancel()
-		return m.controller.request(probeCtx, http.MethodGet, "/configs", nil, &cfg) == nil &&
-			(engine == "singbox" || cfg.HTTPPort == c.HTTPPort && cfg.SOCKSPort == c.SOCKSPort) &&
-			listenerReady(ctx, c.HTTPPort) && listenerReady(ctx, c.SOCKSPort)
+		if m.controller.request(probeCtx, http.MethodGet, "/configs", nil, &cfg) != nil ||
+			engine == "mihomo" && (cfg.HTTPPort != c.HTTPPort || cfg.SOCKSPort != c.SOCKSPort) ||
+			!listenerReady(ctx, c.HTTPPort) || !listenerReady(ctx, c.SOCKSPort) {
+			return false
+		}
+		// Mihomo can serve HTTP and SOCKS5 even after failing to open its TUN device.
+		tunNotReady = tun && engine == "mihomo" && !cfg.TUN.Enable
+		return !tunNotReady
 	})
+	if err != nil && tunNotReady {
+		err = errors.New("Mihomo TUN 虚拟网卡启动失败，请检查管理员权限与虚拟网卡状态")
+	}
 	if err == nil && engine == "singbox" {
 		// The isolated cache can remember the previous Clash mode.
 		err = m.setMode(c.Mode)
@@ -104,6 +122,10 @@ func (a *app) startClash(c Config) (proxyEngine, error) {
 		m.close()
 		return nil, err
 	}
+	if err := m.controller.restoreSelections(ctx, c.XrayGroups); err != nil {
+		a.logs.add("WARN", "", "未能恢复全部策略组选择："+err.Error())
+	}
+	m.tunActive = tun
 	go func() {
 		<-process.done
 		a.listenerFailed(m, engineName(engine)+" 进程意外退出")
@@ -165,9 +187,52 @@ func (m *mihomoController) open(ctx context.Context, method, path string, input 
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		res.Body.Close()
-		return nil, fmt.Errorf("%s 请求失败（HTTP %d）", m.engine, res.StatusCode)
+		return nil, &controllerStatusError{m.engine, res.StatusCode}
 	}
 	return res, nil
+}
+
+type controllerStatusError struct {
+	engine string
+	status int
+}
+
+func (e *controllerStatusError) Error() string {
+	return fmt.Sprintf("%s 请求失败（HTTP %d）", e.engine, e.status)
+}
+
+func (m *mihomoController) flushDNS(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	paths := []string{"/cache/fakeip/flush"}
+	if m.engine == "Mihomo" {
+		paths = []string{"/cache/dns/flush", "/cache/fakeip/flush"}
+	}
+	var failures error
+	flushed := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if err := m.request(ctx, http.MethodPost, path, nil, nil); err != nil {
+			var status *controllerStatusError
+			if errors.As(err, &status) && (status.status == http.StatusNotFound ||
+				m.engine == "sing-box" && (status.status == http.StatusMethodNotAllowed || status.status == http.StatusNotImplemented)) {
+				continue
+			}
+			failures = errors.Join(failures, err)
+			continue
+		}
+		label := "Fake-IP"
+		if path == "/cache/dns/flush" {
+			label = "DNS"
+		}
+		flushed = append(flushed, label)
+	}
+	if failures != nil {
+		return "", failures
+	}
+	if len(flushed) == 0 {
+		return "当前 " + m.engine + " 版本暂不支持清理 DNS 缓存", nil
+	}
+	return "已清理 " + strings.Join(flushed, " 和 ") + " 缓存", nil
 }
 
 func (m *mihomoController) request(ctx context.Context, method, path string, input, output any) error {
@@ -184,10 +249,42 @@ func (m *mihomoController) request(ctx context.Context, method, path string, inp
 	return nil
 }
 
+func (m *mihomoController) closeConnection(ctx context.Context, id string) error {
+	if strings.TrimSpace(id) == "" || id == "." || strings.Contains(id, "..") ||
+		strings.ContainsAny(id, "/\\") || strings.ContainsFunc(id, unicode.IsControl) {
+		return errors.New("连接 ID 无效")
+	}
+	return m.deleteConnections(ctx, "/connections/"+url.PathEscape(id))
+}
+
+func (m *mihomoController) closeAllConnections(ctx context.Context) error {
+	return m.deleteConnections(ctx, "/connections")
+}
+
+func (m *mihomoController) deleteConnections(ctx context.Context, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	res, err := m.open(ctx, http.MethodDelete, path, nil)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s 请求失败（HTTP %d）", m.engine, res.StatusCode)
+	}
+	return nil
+}
+
 type mihomoProxy struct {
-	Type string   `json:"type"`
-	Now  string   `json:"now,omitempty"`
-	All  []string `json:"all,omitempty"`
+	Type    string               `json:"type"`
+	Now     string               `json:"now,omitempty"`
+	All     []string             `json:"all,omitempty"`
+	History []mihomoDelayHistory `json:"history,omitempty"`
+}
+
+type mihomoDelayHistory struct {
+	Time  string `json:"time,omitempty"`
+	Delay int    `json:"delay"`
 }
 
 func (m *mihomoController) proxies(ctx context.Context) (map[string]mihomoProxy, error) {
@@ -213,9 +310,30 @@ func (m *mihomoController) selectProxy(ctx context.Context, group, name string) 
 	return m.request(ctx, http.MethodPut, path, map[string]string{"name": name}, nil)
 }
 
-const delayURL = "https://www.gstatic.com/generate_204"
+func (m *mihomoController) restoreSelections(ctx context.Context, selections map[string]string) error {
+	if len(selections) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	proxies, err := m.proxies(ctx)
+	if err != nil {
+		return err
+	}
+	var restoreErr error
+	for _, group := range slices.Sorted(maps.Keys(selections)) {
+		name, proxy := selections[group], proxies[group]
+		if policySelector(proxy.Type) && proxy.Now != name && slices.Contains(proxy.All, name) {
+			restoreErr = errors.Join(restoreErr, m.selectProxy(ctx, group, name))
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return restoreErr
+}
 
-func (m *mihomoController) delay(ctx context.Context, name string, group bool) (any, error) {
+func (m *mihomoController) delay(ctx context.Context, name string, group bool, rawURL string) (any, error) {
 	root := "/proxies/"
 	var single struct {
 		Delay int `json:"delay"`
@@ -229,7 +347,10 @@ func (m *mihomoController) delay(ctx context.Context, name string, group bool) (
 	if err != nil {
 		return nil, err
 	}
-	query := url.Values{"timeout": {"5000"}, "url": {delayURL}}
+	if _, err := resolveDelayHost(ctx, rawURL); err != nil {
+		return nil, err
+	}
+	query := url.Values{"timeout": {"5000"}, "url": {effectiveDelayURL(rawURL)}}
 	err = m.request(ctx, http.MethodGet, path+"/delay?"+query.Encode(), nil, result)
 	return result, err
 }
@@ -245,6 +366,10 @@ func (m *mihomoController) rules(ctx context.Context) ([]mihomoRule, error) {
 		Rules []mihomoRule `json:"rules"`
 	}
 	err := m.request(ctx, http.MethodGet, "/rules", nil, &result)
+	for i := range result.Rules {
+		rule := &result.Rules[i]
+		rule.Payload = publicRulePayload(rule.Type, rule.Payload)
+	}
 	return result.Rules, err
 }
 
@@ -262,6 +387,8 @@ type mihomoConnection struct {
 		DestinationPort json.RawMessage `json:"destinationPort"`
 		SourcePort      json.RawMessage `json:"sourcePort"`
 		Network         string          `json:"network"`
+		Process         string          `json:"process"`
+		ProcessPath     string          `json:"processPath"`
 	} `json:"metadata"`
 	Chains      []string  `json:"chains"`
 	Rule        string    `json:"rule"`
@@ -269,6 +396,31 @@ type mihomoConnection struct {
 	Upload      int64     `json:"upload"`
 	Download    int64     `json:"download"`
 	Start       time.Time `json:"start"`
+}
+
+func processBasename(value string) string {
+	if i := strings.LastIndexAny(value, "/\\"); i >= 0 {
+		value = value[i+1:]
+	}
+	value = strings.TrimSpace(value)
+	if !validProcessName(value) {
+		return ""
+	}
+	return value
+}
+
+func (c mihomoConnection) processName() string {
+	return firstName(processBasename(c.Metadata.Process), processBasename(c.Metadata.ProcessPath))
+}
+
+func publicRulePayload(kind, payload string) string {
+	switch strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(kind)) {
+	case "processpath", "processpathregex":
+		return ""
+	case "processname":
+		return processBasename(payload)
+	}
+	return payload
 }
 
 func (m *mihomoController) connections(ctx context.Context) ([]mihomoConnection, error) {

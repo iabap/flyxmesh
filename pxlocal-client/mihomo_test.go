@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -243,6 +244,58 @@ proxy-providers:
 	}
 }
 
+func TestMihomoNetworkTakeover(t *testing.T) {
+	const controller = "127.0.0.1:60123"
+	setTestElevation(t, false)
+	cfg := defaults()
+	cfg.Engine = "mihomo"
+	generate := func() []byte {
+		t.Helper()
+		body, err := mihomoRuntimeYAML([]byte(testMihomoProfile), cfg, controller, "secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	baseline := generate()
+	cfg.Settings.TUN = true
+	if got := generate(); string(got) != string(baseline) {
+		t.Fatalf("non-elevated TUN changed desktop config: %s", got)
+	}
+	setTestElevation(t, true)
+	cfg.AllowLAN = true
+	body := generate()
+	var values struct {
+		AllowLAN   bool           `yaml:"allow-lan"`
+		Bind       string         `yaml:"bind-address"`
+		Controller string         `yaml:"external-controller"`
+		TUN        map[string]any `yaml:"tun"`
+		DNS        map[string]any `yaml:"dns"`
+	}
+	if err := yaml.Unmarshal(body, &values); err != nil {
+		t.Fatal(err)
+	}
+	if !values.AllowLAN || values.Bind != "*" || values.Controller != controller {
+		t.Fatalf("unexpected listener bindings: %s", body)
+	}
+	wantTUN := map[string]any{
+		"enable": true, "stack": "mixed", "auto-route": true, "auto-detect-interface": true,
+		"strict-route": false, "dns-hijack": []any{"any:53", "tcp://any:53"},
+	}
+	wantDNS := map[string]any{
+		"enable": true, "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
+		"fake-ip-filter":     []any{"*.lan", "*.local", "localhost.ptlogin2.qq.com", "+.msftconnecttest.com", "+.msftncsi.com"},
+		"default-nameserver": []any{"223.5.5.5", "119.29.29.29", "1.1.1.1"},
+		"nameserver":         []any{"https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "1.1.1.1"},
+	}
+	if !reflect.DeepEqual(values.TUN, wantTUN) || !reflect.DeepEqual(values.DNS, wantDNS) {
+		t.Fatalf("invalid TUN or DNS settings: %s", body)
+	}
+	if binary := os.Getenv("MIHOMO_TEST_BIN"); binary != "" {
+		checkCoreConfig(t, binary, body, "-t", "-f")
+	}
+}
+
 func TestMihomoControllerAndDiagnostics(t *testing.T) {
 	const secret = "controller-secret-for-tests"
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +310,7 @@ func TestMihomoControllerAndDiagnostics(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == "GET" && r.URL.Path == "/proxies":
-			fmt.Fprint(w, `{"proxies":{"Sample/group":{"type":"Selector","now":"DIRECT","all":["DIRECT","REJECT"],"extra":"controller-secret-for-tests"}}}`)
+			fmt.Fprint(w, `{"proxies":{"Sample/group":{"type":"Selector","now":"DIRECT","all":["DIRECT","REJECT"],"extra":"controller-secret-for-tests"},"Sample node":{"type":"AnyTLS","history":[{"time":"2025-01-02T03:04:05Z","delay":145},{"delay":0}]}}}`)
 		case r.Method == "PUT" && r.URL.EscapedPath() == "/proxies/Sample%2Fgroup":
 			var value map[string]string
 			if json.NewDecoder(r.Body).Decode(&value) != nil || value["name"] != "REJECT" {
@@ -290,6 +343,7 @@ func TestMihomoControllerAndDiagnostics(t *testing.T) {
 	}
 
 	a.logs.add("ERROR", "visit.example.test", "Controller log "+secret+" https://sub.example.test/token user:password")
+	a.logs.add("ERROR", "", "Controller log "+secret+" https://sub.example.test/token user:password")
 	handler := a.controlHandler("127.0.0.1:7892", "ui-token", func() {})
 	for _, test := range []struct{ method, path, input, want string }{
 		{"GET", "mihomo/proxies", "", "Sample/group"},
@@ -309,10 +363,78 @@ func TestMihomoControllerAndDiagnostics(t *testing.T) {
 		if w.Code != http.StatusOK || !strings.Contains(body, test.want) {
 			t.Errorf("%s: code %d, body %s", test.path, w.Code, body)
 		}
+		if test.path == "mihomo/proxies" &&
+			!strings.Contains(body, `"Sample node":{"type":"AnyTLS","history":[{"time":"2025-01-02T03:04:05Z","delay":145},{"delay":0}]}`) {
+			t.Errorf("proxy delay history was not passed through: %s", body)
+		}
 		for _, hidden := range []string{secret, "visit.example.test", "sub.example.test", "user:password"} {
 			if strings.Contains(body, hidden) {
 				t.Errorf("%s leaked %q", test.path, hidden)
 			}
 		}
+	}
+}
+
+func TestConnectionsCloseEndpoint(t *testing.T) {
+	calls := make(chan string, 10)
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete || r.Header.Get("Authorization") != "Bearer test-secret" {
+			t.Errorf("unexpected controller request: %s %s", r.Method, r.URL)
+		}
+		calls <- r.URL.EscapedPath()
+		if r.URL.Path == "/connections" {
+			w.WriteHeader(http.StatusOK)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer controller.Close()
+	const host, token = "127.0.0.1:9123", "control-token"
+	for _, tc := range []struct {
+		name, engine, id, path string
+		running, authenticated bool
+		code                   int
+	}{
+		{"single Mihomo", "mihomo", "id with?#", "/connections/id%20with%3F%23", true, true, http.StatusOK},
+		{"all sing-box", "singbox", "", "/connections", true, true, http.StatusOK},
+		{"slash", "mihomo", "a/b", "", true, true, http.StatusBadRequest},
+		{"traversal", "mihomo", "a..b", "", true, true, http.StatusBadRequest},
+		{"control character", "mihomo", "a\nb", "", true, true, http.StatusBadRequest},
+		{"whitespace ID", "mihomo", " ", "", true, true, http.StatusBadRequest},
+		{"missing token", "mihomo", "", "", true, false, http.StatusUnauthorized},
+		{"stopped", "singbox", "", "", false, true, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := defaults()
+			cfg.Engine = tc.engine
+			a := &app{cfg: cfg}
+			if tc.running {
+				a.run = &mihomoRuntime{controller: newMihomoController(controller.Listener.Addr().String(), "test-secret")}
+			}
+			payload, _ := json.Marshal(map[string]string{"id": tc.id})
+			req := httptest.NewRequest(http.MethodPost, "/api/connections-close", strings.NewReader(string(payload)))
+			req.Host = host
+			if tc.authenticated {
+				req.Header.Set("X-PxLocal-Token", token)
+			}
+			res := httptest.NewRecorder()
+			a.controlHandler(host, token, func() {}).ServeHTTP(res, req)
+			if res.Code != tc.code {
+				t.Errorf("status = %d, want %d: %s", res.Code, tc.code, res.Body.String())
+			}
+			if !tc.running && !strings.Contains(res.Body.String(), "需要运行中的") {
+				t.Errorf("missing stopped-state explanation: %s", res.Body.String())
+			}
+			select {
+			case got := <-calls:
+				if got != tc.path {
+					t.Errorf("controller path = %q, want %q", got, tc.path)
+				}
+			default:
+				if tc.path != "" {
+					t.Errorf("missing controller request for %q", tc.path)
+				}
+			}
+		})
 	}
 }

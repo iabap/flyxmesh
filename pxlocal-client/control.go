@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -19,6 +21,8 @@ var webFiles embed.FS
 type status struct {
 	State        string                 `json:"state"`
 	Running      bool                   `json:"running"`
+	Elevated     bool                   `json:"elevated"`
+	TUNActive    bool                   `json:"tun_active"`
 	Fault        string                 `json:"fault,omitempty"`
 	Revision     uint64                 `json:"revision"`
 	SiteChanging bool                   `json:"site_changing,omitempty"`
@@ -34,9 +38,12 @@ func (a *app) statusLockedSnapshot() status {
 	}
 	value := status{
 		State: a.statusLocked(), Running: a.run != nil, Fault: a.fault, Revision: a.revision,
+		Elevated:     processElevated(),
 		SiteChanging: a.siteChanging, SiteRevision: a.siteRevision, Probes: probes,
 	}
 	switch run := a.run.(type) {
+	case *mihomoRuntime:
+		value.TUNActive = run.tunActive
 	case *xrayRuntime:
 		value.Traffic = run.traffic.Load()
 	case *proxyRuntime:
@@ -46,22 +53,52 @@ func (a *app) statusLockedSnapshot() status {
 }
 
 func (a *app) controlHandler(host, token string, quit func()) http.Handler {
+	return a.controlHandlerWithMatrix(host, token, quit, a.matrixProbeEnv())
+}
+
+func (a *app) controlHandlerWithMatrix(host, token string, quit func(), env matrixProbeEnv) http.Handler {
 	files, _ := fs.Sub(webFiles, "web")
 	mux := http.NewServeMux()
 	mux.Handle("GET /", http.FileServerFS(files))
+	mux.HandleFunc("GET /popover", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, files, "popover.html")
+	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, _ *http.Request) {
 		value := struct {
-			Config     Config     `json:"config"`
-			Status     status     `json:"status"`
-			Windows    bool       `json:"windows"`
-			XrayNodes  []xrayNode `json:"xray_nodes"`
-			XrayActive string     `json:"xray_active"`
-		}{Windows: windowsIntegration}
+			Config               Config                   `json:"config"`
+			Status               status                   `json:"status"`
+			Windows              bool                     `json:"windows"`
+			Platform             string                   `json:"platform"`
+			SystemProxySupported bool                     `json:"system_proxy_supported"`
+			LANIPs               []string                 `json:"lan_ips"`
+			XrayNodes            []xrayNode               `json:"xray_nodes"`
+			XrayActive           string                   `json:"xray_active"`
+			XrayProxies          map[string]xrayProxyView `json:"xray_proxies"`
+			XrayMainGroup        string                   `json:"xray_main_group,omitempty"`
+			XrayGeoAssets        xrayGeoAssets            `json:"xray_geo_assets"`
+			ClashProxies         map[string]mihomoProxy   `json:"clash_proxies,omitempty"`
+		}{Windows: windowsIntegration, Platform: runtime.GOOS, SystemProxySupported: systemProxySupported, LANIPs: []string{}}
 		a.mu.Lock()
 		value.Config, value.Status = a.cfg, a.statusLockedSnapshot()
 		a.mu.Unlock()
+		if value.Config.AllowLAN {
+			value.LANIPs = lanIPs()
+		}
 		value.XrayNodes = a.xrayNodes(value.Config)
-		value.XrayActive = selectedXrayNode(value.Config.XrayActive, value.XrayNodes).ID
+		active := selectedXrayNode(value.Config.XrayActive, value.XrayNodes)
+		value.XrayActive = active.ID
+		value.XrayProxies = make(map[string]xrayProxyView)
+		if value.Config.Engine == "xray" {
+			feed, _ := a.xrayRuleFeed(value.Config)
+			policy, _ := a.readXrayPolicy(value.Config, feed, active, value.XrayNodes)
+			if len(policy.groups) != 0 {
+				value.XrayProxies, value.XrayMainGroup = policy.proxies, policy.main
+			}
+		}
+		if supportsTUN(value.Config.Engine) && !value.Status.Running {
+			value.ClashProxies, _ = a.offlineClashProxies(value.Config)
+		}
+		_, value.XrayGeoAssets.Geosite, value.XrayGeoAssets.Geoip = a.xrayAssets()
 		sendJSON(w, value)
 	})
 	mux.HandleFunc("GET /api/rules/feed", func(w http.ResponseWriter, r *http.Request) {
@@ -74,12 +111,79 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, _ *http.Request) {
 		a.mu.Lock()
-		value := a.statusLockedSnapshot()
+		value := struct {
+			status
+			LANIPs []string `json:"lan_ips"`
+		}{status: a.statusLockedSnapshot(), LANIPs: []string{}}
+		allowLAN := a.cfg.AllowLAN
 		a.mu.Unlock()
+		if allowLAN {
+			value.LANIPs = lanIPs()
+		}
 		sendJSON(w, value)
+	})
+	mux.HandleFunc("POST /api/backup-export", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			IncludeSecrets bool `json:"include_secrets"`
+		}
+		if err := readJSON(r.Body, &input); err != nil {
+			http.Error(w, "请求 JSON 无效或文件过大", http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, a.exportBackup(input.IncludeSecrets))
+	})
+	mux.HandleFunc("POST /api/backup-import", func(w http.ResponseWriter, r *http.Request) {
+		var backup configBackup
+		if err := readJSON(r.Body, &backup); err != nil {
+			http.Error(w, "备份 JSON 无效或文件过大", http.StatusBadRequest)
+			return
+		}
+		result, err := a.importBackup(backup)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, result)
 	})
 	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, _ *http.Request) {
 		sendJSON(w, a.logs.list())
+	})
+	mux.HandleFunc("POST /api/hotkeys", func(w http.ResponseWriter, r *http.Request) {
+		var input HotkeySettings
+		if err := readJSONLimit(r.Body, &input, 4096); err != nil {
+			http.Error(w, "请求 JSON 无效或文件过大", http.StatusBadRequest)
+			return
+		}
+		if err := a.storeHotkeys(input); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, true)
+	})
+	mux.HandleFunc("POST /api/node-matrix", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Nodes []string `json:"nodes"`
+		}
+		if err := readJSONLimit(r.Body, &input, 16<<10); err != nil {
+			http.Error(w, "请求 JSON 无效或文件过大", http.StatusBadRequest)
+			return
+		}
+		result, err := a.probeNodeMatrix(r.Context(), input.Nodes, env)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, result)
+	})
+	mux.HandleFunc("POST /api/speedtest", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			ID string `json:"id"`
+		}
+		if err := readJSONLimit(r.Body, &input, 16<<10); err != nil {
+			http.Error(w, "请求 JSON 无效或文件过大", http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, a.speedTest(r.Context(), input.ID, env))
 	})
 	mux.HandleFunc("POST /api/site-probe", func(w http.ResponseWriter, r *http.Request) {
 		var input siteProbeInput
@@ -102,11 +206,41 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 		}
 		sendJSON(w, result)
 	})
-	mux.HandleFunc("GET /api/diagnostics", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /api/flush-dns", func(w http.ResponseWriter, r *http.Request) {
+		result, err := a.mihomoAction(r.Context(), "flush-dns", actionInput{})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, result)
+	})
+	mux.HandleFunc("GET /api/core-versions", func(w http.ResponseWriter, r *http.Request) {
+		sendJSON(w, a.coreVersions(r.Context()))
+	})
+	mux.HandleFunc("POST /api/check-updates", func(w http.ResponseWriter, r *http.Request) {
+		sendJSON(w, a.checkUpdates(r.Context()))
+	})
+	mux.HandleFunc("POST /api/open-release", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			ID string `json:"id"`
+		}
+		if err := readJSONLimit(r.Body, &input, 4096); err != nil {
+			http.Error(w, "请求 JSON 无效或文件过大", http.StatusBadRequest)
+			return
+		}
+		page := releasePage(input.ID)
+		if page == "" {
+			http.Error(w, "未知的发布页", http.StatusBadRequest)
+			return
+		}
+		openBrowser(page)
+		sendJSON(w, true)
+	})
+	mux.HandleFunc("GET /api/diagnostics", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		status, mode, engine := a.statusLocked(), a.cfg.Mode, a.cfg.Engine
 		a.mu.Unlock()
-		sendJSON(w, a.logs.diagnostics(status, mode, engine))
+		sendJSON(w, a.logs.diagnostics(status, mode, engine, a.coreVersions(r.Context())))
 	})
 	for _, path := range []string{"mihomo/proxies", "mihomo/overview", "mihomo/rules"} {
 		mux.HandleFunc("GET /api/"+path, func(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +277,7 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 			}
 			sendJSON(w, result)
 			return
-		case "mihomo-select", "mihomo-delay":
+		case "mihomo-select", "mihomo-delay", "connections-close":
 			result, err := a.mihomoAction(r.Context(), action, input)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -159,7 +293,13 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 			}
 			sendJSON(w, result)
 			return
-		case "quit":
+		case "quit", "relaunch-admin":
+			if action == "relaunch-admin" {
+				if err := a.requestAdminRestart(); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
 			sendJSON(w, true)
 			_ = http.NewResponseController(w).Flush()
 			quit()
@@ -175,7 +315,7 @@ func (a *app) controlHandler(host, token string, quit func()) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		if r.Host != host || r.URL.IsAbs() {
 			http.Error(w, "无效的控制页地址", http.StatusForbidden)
 			return
@@ -194,7 +334,11 @@ func sendJSON(w http.ResponseWriter, value any) {
 }
 
 type actionInput struct {
+	expectedEngine  string
+	expectedRuntime *mihomoRuntime
+
 	ID           string       `json:"id"`
+	FeedID       *string      `json:"feed_id,omitempty"`
 	Engine       string       `json:"engine"`
 	Kind         string       `json:"kind"`
 	Name         string       `json:"name"`
@@ -213,6 +357,7 @@ type actionInput struct {
 	Text         string       `json:"text"`
 	Profile      Profile      `json:"profile"`
 	Link         string       `json:"link"`
+	URL          string       `json:"url"`
 	Texts        []string     `json:"texts"`
 }
 
@@ -242,6 +387,10 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 		cfg, _ := a.routing()
 		feed, _ := cfg.feed(input.ID)
 		err := a.updateConfig(func(c *Config) error {
+			if c.ActiveFeedID == input.ID {
+				c.switchSource("")
+			}
+			delete(c.SourceStates, input.ID)
 			c.Feeds = slices.DeleteFunc(c.Feeds, func(f Feed) bool { return f.ID == input.ID })
 			c.Profiles = slices.DeleteFunc(c.Profiles, func(p Profile) bool { return p.Feed == input.ID })
 			return nil
@@ -256,26 +405,35 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 		return err
 	}
 	return a.update(func(c *Config) error {
+		if input.expectedEngine != "" && c.Engine != input.expectedEngine {
+			return errors.New("代理内核已切换，请重新打开托盘菜单")
+		}
+		if input.FeedID != nil && *input.FeedID != c.ActiveFeedID {
+			return errors.New("节点来源已切换，请重新选择节点")
+		}
 		switch action {
 		case "mode":
 			c.Mode = input.Mode
 		case "engine":
 			c.Engine = input.Engine
-		case "mihomo-feed", "singbox-feed":
-			engine := strings.TrimSuffix(action, "-feed")
-			if feed, ok := c.feed(input.ID); !ok || feed.clashVersion(engine) == "" {
-				return errors.New("此订阅没有 " + engineName(engine) + " 配置")
+		case "active-feed", "mihomo-feed", "singbox-feed":
+			if input.ID != "" {
+				feed, ok := c.feed(input.ID)
+				if !ok {
+					return errors.New("未找到订阅")
+				}
+				if action != "active-feed" {
+					engine := strings.TrimSuffix(action, "-feed")
+					if feed.clashVersion(engine) == "" {
+						return errors.New("此订阅没有 " + engineName(engine) + " 配置")
+					}
+				}
 			}
-			if engine == "mihomo" {
-				c.MihomoFeed = input.ID
-			} else {
-				c.SingboxFeed = input.ID
-			}
+			c.switchSource(input.ID)
 		case "xray-select":
-			if input.ID == "" || selectedXrayNode(input.ID, a.xrayNodes(*c)).ID != input.ID {
-				return errors.New("未找到 Xray 节点")
-			}
-			c.XrayActive = input.ID
+			return a.selectXrayNode(c, input.ID)
+		case "xray-group-select":
+			return a.selectXrayGroup(c, input.Group, input.Name)
 		case "feed-auto":
 			feed, ok := c.feed(input.ID)
 			if !ok || feed.URL == "" {
@@ -290,19 +448,38 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 			c.Theme = input.Theme
 		case "ports":
 			c.HTTPPort, c.SOCKSPort = input.HTTPPort, input.SOCKSPort
+		case "allow-lan":
+			c.AllowLAN = input.Enabled
+		case "system-proxy":
+			if !systemProxySupported {
+				return errors.New("当前平台不支持系统代理")
+			}
+			c.Settings.SystemProxy = input.Enabled
 		case "settings":
-			if !windowsIntegration {
-				return errors.New("系统集成仅支持 Windows")
+			input.Settings.Hotkeys = c.Settings.Hotkeys
+			if !windowsIntegration && (c.Settings.EnvVars != input.Settings.EnvVars || c.Settings.AutoStart != input.Settings.AutoStart) {
+				return errors.New("用户环境变量与开机自启仅支持 Windows")
+			}
+			if !systemProxySupported && c.Settings.SystemProxy != input.Settings.SystemProxy {
+				return errors.New("当前平台不支持系统代理")
 			}
 			c.Settings = input.Settings
+		case "proxy-bypass":
+			c.Settings.ProxyBypass = input.Text
+		case "delay-test-url":
+			c.DelayTestURL = input.URL
+		case "auto-failover":
+			c.AutoFailover = input.Enabled
 		case "custom-rules":
 			c.CustomRules = input.CustomRules
 		case "rule-fallback":
 			c.RuleFallback = input.RuleFallback
 		case "select":
-			if _, ok := c.profile(input.ID); !ok {
+			p, ok := c.profile(input.ID)
+			if !ok {
 				return errors.New("未找到节点")
 			}
+			c.switchSource(p.Feed)
 			c.Active = input.ID
 		case "save-profile":
 			p := input.Profile
@@ -347,9 +524,21 @@ func (a *app) mihomoAction(ctx context.Context, action string, input actionInput
 	if switching {
 		return nil, errors.New("代理内核切换中")
 	}
+	if input.expectedRuntime != nil && input.expectedRuntime != run {
+		return nil, errors.New("代理内核已重新加载，请重新打开托盘菜单")
+	}
+	if action == "mihomo-select" {
+		return true, a.selectClashGroup(ctx, cfg, run, input)
+	}
+	if action == "flush-dns" && (!ok || !supportsTUN(cfg.Engine)) {
+		return nil, errors.New("清理 DNS 缓存需要运行中的 Mihomo 或 sing-box 内核")
+	}
 	if !ok {
 		if action == "mihomo/proxies" && (cfg.Engine == "mihomo" || cfg.Engine == "singbox") {
 			return a.offlineClashProxies(cfg)
+		}
+		if action == "connections-close" {
+			return nil, errors.New("断开连接需要运行中的 Mihomo 或 sing-box 内核")
 		}
 		return nil, errors.New("请先启动 " + engineName(cfg.Engine) + " 内核")
 	}
@@ -367,12 +556,74 @@ func (a *app) mihomoAction(ctx context.Context, action string, input actionInput
 		return run.overview(ctx)
 	case "mihomo/rules":
 		return run.controller.rules(ctx)
-	case "mihomo-select":
-		a.beginSiteRouteChange()
-		defer a.endSiteRouteChange()
-		return true, run.controller.selectProxy(ctx, input.Group, input.Name)
 	case "mihomo-delay":
-		return run.controller.delay(ctx, input.Name, input.GroupTest)
+		return run.controller.delay(ctx, input.Name, input.GroupTest, cfg.DelayTestURL)
+	case "flush-dns":
+		return run.controller.flushDNS(ctx)
+	case "connections-close":
+		if input.ID == "" {
+			return true, run.controller.closeAllConnections(ctx)
+		}
+		return true, run.controller.closeConnection(ctx, input.ID)
 	}
 	return nil, errors.New("未知的 Mihomo 操作")
+}
+
+// selectClashGroup requires opMu to keep the running selector and saved source
+// preferences in sync while other actions update the configuration.
+func (a *app) selectClashGroup(ctx context.Context, c Config, run *mihomoRuntime, input actionInput) error {
+	if !supportsTUN(c.Engine) || input.expectedEngine != "" && input.expectedEngine != c.Engine {
+		return errors.New("请先切换至 Mihomo 或 sing-box 内核")
+	}
+	if input.FeedID != nil && *input.FeedID != c.ActiveFeedID {
+		return errors.New("节点来源已切换，请重新选择节点")
+	}
+	if !validPolicyName(input.Group) || !validPolicyName(input.Name) {
+		return errors.New("策略组或成员名称无效")
+	}
+	var proxies map[string]mihomoProxy
+	var err error
+	if run == nil {
+		proxies, err = a.offlineClashProxies(c)
+	} else {
+		proxies, err = run.controller.proxies(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	group := proxies[input.Group]
+	if !policySelector(group.Type) || !slices.Contains(group.All, input.Name) {
+		return errors.New("未找到可手动切换的策略组或成员")
+	}
+	changed := run != nil && group.Now != input.Name
+	if !changed && c.XrayGroups[input.Group] == input.Name {
+		return nil
+	}
+	c.SourceStates = maps.Clone(c.SourceStates)
+	c.migrateSources("")
+	c.setGroupSelection(input.Group, input.Name)
+	c.rememberSource()
+	if changed {
+		a.beginSiteRouteChange()
+		defer a.endSiteRouteChange()
+	}
+	rollback := func(err error) error {
+		if changed && group.Now != "" {
+			return errors.Join(err, run.controller.selectProxy(context.Background(), input.Group, group.Now))
+		}
+		return err
+	}
+	if changed {
+		if err := run.controller.selectProxy(ctx, input.Group, input.Name); err != nil {
+			return rollback(err)
+		}
+	}
+	if err := writeJSON(a.path, c); err != nil {
+		return rollback(errors.New("保存配置失败"))
+	}
+	a.mu.Lock()
+	a.cfg = c
+	a.advanceRevisionLocked()
+	a.mu.Unlock()
+	return nil
 }

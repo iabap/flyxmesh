@@ -4,12 +4,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -42,6 +44,26 @@ func TestMihomoHelperProcess(t *testing.T) {
 			return
 		}
 		sendJSON(w, map[string]any{"port": cfg["port"], "socks-port": cfg["socks-port"]})
+	})
+	var mu sync.Mutex
+	selected := "DIRECT"
+	mux.HandleFunc("GET /proxies", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		sendJSON(w, map[string]any{"proxies": map[string]mihomoProxy{
+			"Sample group": {Type: "Selector", Now: selected, All: []string{"DIRECT", "REJECT"}},
+		}})
+	})
+	mux.HandleFunc("PUT /proxies/Sample%20group", func(w http.ResponseWriter, r *http.Request) {
+		var input struct{ Name string }
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			http.Error(w, "bad selection", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		selected = input.Name
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /traffic", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, `{"up":0,"down":0}`)
@@ -111,6 +133,25 @@ func TestEngineSwitchReleasesPortsAndFallback(t *testing.T) {
 	a.mu.Unlock()
 	if !ok || !listenerReady(context.Background(), cfg.HTTPPort) || !listenerReady(context.Background(), cfg.SOCKSPort) {
 		t.Fatal("Mihomo did not take over both listening ports")
+	}
+	if err := a.setRunning(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.mihomoAction(t.Context(), "mihomo-select", actionInput{Group: "Sample group", Name: "REJECT"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.setRunning(true); err != nil {
+		t.Fatal(err)
+	}
+	run = a.run.(*mihomoRuntime)
+	if proxies, err := run.controller.proxies(t.Context()); err != nil || proxies["Sample group"].Now != "REJECT" {
+		t.Fatalf("Mihomo startup did not restore the offline selection: %+v %v", proxies, err)
+	}
+	if _, err := a.mihomoAction(t.Context(), "mihomo-select", actionInput{Group: "Sample group", Name: "DIRECT"}); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := loadConfig(a.path); err != nil || saved.XrayGroups["Sample group"] != "DIRECT" || a.run != run {
+		t.Fatalf("live selection did not persist without restarting: %+v %v", saved.XrayGroups, err)
 	}
 	if binary != "" {
 		if err := a.action("mode", actionInput{Mode: "global"}); err != nil {

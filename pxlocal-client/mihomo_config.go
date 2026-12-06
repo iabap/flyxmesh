@@ -64,10 +64,33 @@ func mihomoRuntimeYAML(body []byte, c Config, controller, secret string) ([]byte
 	}
 	config["port"], config["socks-port"] = c.HTTPPort, c.SOCKSPort
 	config["bind-address"], config["allow-lan"] = "127.0.0.1", false
+	if c.AllowLAN {
+		config["bind-address"], config["allow-lan"] = "*", true
+	}
 	config["mode"], config["log-level"] = c.Mode, "info"
 	config["external-controller"], config["secret"] = controller, secret
 	config["tun"] = map[string]any{"enable": false}
+	if effectiveTUN(c) {
+		config["tun"] = map[string]any{
+			"enable": true, "stack": "mixed", "auto-route": true, "auto-detect-interface": true,
+			"strict-route": false, "dns-hijack": []string{"any:53", "tcp://any:53"},
+		}
+		config["dns"] = map[string]any{
+			"enable": true, "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
+			"fake-ip-filter":     []string{"*.lan", "*.local", "localhost.ptlogin2.qq.com", "+.msftconnecttest.com", "+.msftncsi.com"},
+			"default-nameserver": []string{"223.5.5.5", "119.29.29.29", "1.1.1.1"},
+			"nameserver":         []string{"https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "1.1.1.1"},
+		}
+	}
 	config["profile"] = map[string]any{"store-selected": true}
+	if _, exists := config["find-process-mode"]; !exists {
+		for _, rule := range c.CustomRules {
+			if rule.Enabled && normalizeRuleType(rule.Type) == "process_name" {
+				config["find-process-mode"] = "strict"
+				break
+			}
+		}
+	}
 	if custom := mihomoCustomRules(c.CustomRules, mihomoProxyTarget(imported)); len(custom) > 0 {
 		existing, _ := config["rules"].([]any)
 		merged := make([]any, 0, len(custom)+len(existing))
@@ -83,18 +106,18 @@ func mihomoRuntimeYAML(body []byte, c Config, controller, secret string) ([]byte
 func mihomoProxyTarget(imported map[string]any) string {
 	groups, _ := imported["proxy-groups"].([]any)
 	groupNames := make([]string, 0, len(groups))
-	hasGroup := make(map[string]bool, len(groups))
+	preferred, bestRank := "", len(primaryGroupNames)
 	for _, item := range groups {
 		m, _ := item.(map[string]any)
 		if name := stringField(m, "name"); name != "" {
 			groupNames = append(groupNames, name)
-			hasGroup[name] = true
+			if rank := primaryGroupRank(name); policySelector(stringField(m, "type")) && rank < bestRank {
+				preferred, bestRank = name, rank
+			}
 		}
 	}
-	for _, preferred := range []string{"节点选择", "PROXY", "Proxy"} {
-		if hasGroup[preferred] {
-			return preferred
-		}
+	if preferred != "" {
+		return preferred
 	}
 	if rows, ok := imported["rules"].([]any); ok {
 		for _, row := range rows {

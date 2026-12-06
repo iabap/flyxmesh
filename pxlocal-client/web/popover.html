@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlyxMesh</title>
+  <link rel="icon" href="/brand.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/popover.css">
+  <script type="module" src="/popover.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <img src="/brand.svg" width="24" height="24" alt="">
+    <h1>FlyxMesh</h1>
+    <span id="state" class="state" data-state="loading">载入中…</span>
+    <button id="run" class="action run" type="button" disabled>启动</button>
+    <button class="action" type="button" data-open="overview">主窗口 ↗</button>
+  </header>
+  <main>
+    <section class="card metrics" aria-label="实时状态">
+      <div class="readings">
+        <div class="reading"><small>↑ 上行</small><strong id="up">—</strong></div>
+        <div class="reading"><small>↓ 下行</small><strong id="down">—</strong></div>
+        <button id="current-delay" class="reading delay" type="button" aria-label="测试当前节点延迟" disabled>
+          <small>当前延迟</small><strong id="delay-value">—</strong>
+        </button>
+      </div>
+      <p id="runtime" class="muted"></p>
+      <p id="active-node" class="truncate" hidden></p>
+    </section>
+
+    <section class="routing" aria-label="代理设置">
+      <div class="segment-row">
+        <span id="mode-label">分流</span>
+        <div class="segments" role="group" aria-labelledby="mode-label">
+          <button type="button" data-mode="rule" aria-pressed="false" disabled>规则</button>
+          <button type="button" data-mode="global" aria-pressed="false" disabled>全局</button>
+          <button type="button" data-mode="direct" aria-pressed="false" disabled>直连</button>
+        </div>
+      </div>
+      <div class="segment-row">
+        <span id="engine-label">内核</span>
+        <div class="segments" role="group" aria-labelledby="engine-label">
+          <button type="button" data-engine="https" aria-pressed="false" disabled>HTTPS</button>
+          <button type="button" data-engine="mihomo" aria-pressed="false" disabled>Mihomo</button>
+          <button type="button" data-engine="singbox" aria-pressed="false" disabled>sing-box</button>
+          <button type="button" data-engine="xray" aria-pressed="false" disabled>Xray</button>
+        </div>
+      </div>
+      <div class="quick-row">
+        <button class="switch" id="system-proxy" type="button" role="switch" aria-checked="false" disabled>
+          <span class="track" aria-hidden="true"></span>系统代理
+        </button>
+        <button class="switch" id="allow-lan" type="button" role="switch" aria-checked="false" disabled>
+          <span class="track" aria-hidden="true"></span>局域网共享
+        </button>
+        <button id="copy" class="action" type="button" disabled>复制终端代理</button>
+      </div>
+    </section>
+
+    <section class="card subscription" aria-labelledby="subscription-label">
+      <div class="section-head">
+        <h2 id="subscription-label">订阅</h2>
+        <span id="feed-name" class="truncate" hidden></span>
+        <select id="feeds" aria-label="查看订阅配额" hidden></select>
+        <button id="sync" class="action icon" type="button" aria-label="同步订阅" title="同步订阅" hidden>↻</button>
+        <button id="import" class="link" type="button" data-open="subscriptions" hidden>导入订阅 →</button>
+      </div>
+      <div id="quota" hidden>
+        <div class="quota-line"><strong id="remaining"></strong><span id="usage"></span></div>
+        <progress id="quota-progress" aria-label="已用流量"></progress>
+        <div id="expiry" class="muted"></div>
+      </div>
+    </section>
+
+    <section class="nodes" aria-label="策略组与节点">
+      <div class="section-head">
+        <h2>节点</h2>
+        <div id="groups" role="group" aria-label="策略组" hidden></div>
+        <button id="test" class="action" type="button" disabled>测速</button>
+      </div>
+      <p id="node-message" class="muted">正在读取节点…</p>
+      <div id="nodes" aria-label="节点列表" hidden></div>
+    </section>
+  </main>
+  <footer>
+    <div id="notice" role="status" hidden></div>
+    <nav class="tools" aria-label="快捷工具">
+      <button class="link" type="button" data-open="site-probes">连通检测</button>
+      <button class="link" type="button" data-open="rules">分流规则</button>
+      <button class="link" id="theme" type="button" disabled>深色主题</button>
+      <button class="link quit" id="quit" type="button" disabled>退出</button>
+    </nav>
+  </footer>
+</body>
+</html>

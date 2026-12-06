@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -276,9 +277,9 @@ func xrayStream(q url.Values, host string, tlsDefault bool) (map[string]any, err
 	return transport, nil
 }
 
-func xrayInbound(proto string, port int) map[string]any {
+func xrayInbound(proto string, port int, allowLAN bool) map[string]any {
 	return map[string]any{
-		"tag": proto, "protocol": proto, "listen": "127.0.0.1", "port": port,
+		"tag": proto, "protocol": proto, "listen": proxyListenHost(allowLAN), "port": port,
 		"sniffing": map[string]any{
 			"enabled": true, "destOverride": []string{"http", "tls", "quic"}, "routeOnly": true,
 		},
@@ -286,7 +287,11 @@ func xrayInbound(proto string, port int) map[string]any {
 }
 
 func xrayRuntimeJSON(c Config, compiled rules, node xrayNode, metricsAddress string) ([]byte, error) {
-	if node.outbound == nil && c.Mode != "direct" {
+	return buildXrayRuntimeJSON(c, compiled, node, metricsAddress, nil)
+}
+
+func buildXrayRuntimeJSON(c Config, compiled rules, node xrayNode, metricsAddress string, policy *xrayRouting) ([]byte, error) {
+	if node.outbound == nil && c.Mode != "direct" && policy == nil {
 		return nil, noXrayNodes
 	}
 	direct := map[string]any{"protocol": "freedom", "tag": "direct"}
@@ -299,6 +304,22 @@ func xrayRuntimeJSON(c Config, compiled rules, node xrayNode, metricsAddress str
 		outbounds = append(outbounds, node.outbound)
 		routes = append(routes, xrayRoute("network", "tcp,udp", "proxy"))
 	case "rule":
+		if policy != nil {
+			outbounds = append(outbounds, policy.outbounds...)
+			// The standalone selection is also used in global mode and by the
+			// tray. Validate it during reload even if no rule currently uses it.
+			if node.outbound != nil && !slices.ContainsFunc(policy.outbounds, func(outbound map[string]any) bool {
+				return outbound["tag"] == xrayNodeTag(node)
+			}) {
+				outbounds = append(outbounds, xrayTaggedOutbound(node))
+			}
+			ruleRoutes, hasReject := xrayPolicyRules(policy)
+			routes = append(routes, ruleRoutes...)
+			if hasReject {
+				outbounds = append(outbounds, map[string]any{"protocol": "blackhole", "tag": "reject"})
+			}
+			break
+		}
 		outbounds = append(outbounds, node.outbound)
 		ordered := make([]compiledRule, 0, len(compiled.custom)+len(compiled.feed))
 		ordered = append(ordered, compiled.custom...)
@@ -314,8 +335,15 @@ func xrayRuntimeJSON(c Config, compiled rules, node xrayNode, metricsAddress str
 	}
 	config := map[string]any{
 		"log":       map[string]any{"loglevel": "warning", "access": "none"},
-		"inbounds":  []map[string]any{xrayInbound("http", c.HTTPPort), xrayInbound("socks", c.SOCKSPort)},
+		"inbounds":  []map[string]any{xrayInbound("http", c.HTTPPort, c.AllowLAN), xrayInbound("socks", c.SOCKSPort, c.AllowLAN)},
 		"outbounds": outbounds, "routing": map[string]any{"domainStrategy": "AsIs", "rules": routes},
+	}
+	if policy != nil && len(policy.balancers) != 0 {
+		config["routing"].(map[string]any)["balancers"] = policy.balancers
+		config["observatory"] = map[string]any{
+			"subjectSelector": policy.subjects, "probeURL": effectiveDelayURL(c.DelayTestURL),
+			"probeInterval": "3m", "enableConcurrency": true,
+		}
 	}
 	if metricsAddress != "" {
 		config["metrics"] = map[string]any{"listen": metricsAddress}
@@ -344,21 +372,12 @@ func xrayOrderedRules(items []compiledRule) ([]map[string]any, bool) {
 	}
 	for _, item := range items {
 		tag := item.action
+		key, val := xrayRuleCondition(item)
+		if key == "" {
+			continue
+		}
 		if tag == "reject" {
 			hasReject = true
-		}
-		var key, val string
-		switch item.kind {
-		case "domain":
-			key, val = "domain", "full:"+item.value
-		case "domain_suffix":
-			key, val = "domain", "domain:"+item.value
-		case "domain_keyword":
-			key, val = "domain", "keyword:"+item.value
-		case "ip_cidr":
-			key, val = "ip", item.prefix.String()
-		default:
-			continue
 		}
 		if key != curKey || tag != curTag {
 			flush()
@@ -367,6 +386,49 @@ func xrayOrderedRules(items []compiledRule) ([]map[string]any, bool) {
 		curValues = append(curValues, val)
 	}
 	flush()
+	return routes, hasReject
+}
+
+func xrayRuleCondition(item compiledRule) (key, value string) {
+	switch item.kind {
+	case "domain":
+		return "domain", "full:" + item.value
+	case "domain_suffix":
+		return "domain", "domain:" + item.value
+	case "domain_keyword":
+		return "domain", "keyword:" + item.value
+	case "ip_cidr":
+		return "ip", item.prefix.String()
+	case "geosite", "geoip":
+		if item.geo != nil {
+			if item.kind == "geosite" {
+				return "domain", item.value
+			}
+			return "ip", item.value
+		}
+	}
+	return "", ""
+}
+
+func xrayPolicyRules(policy *xrayRouting) ([]map[string]any, bool) {
+	var routes []map[string]any
+	hasReject := false
+	add := func(key string, value any, target xrayTarget) {
+		tagField := "outboundTag"
+		if target.balancer {
+			tagField = "balancerTag"
+		}
+		routes = append(routes, map[string]any{"type": "field", key: value, tagField: target.tag})
+		hasReject = hasReject || target.tag == "reject"
+	}
+	for _, list := range [][]compiledRule{policy.compiled.custom, policy.compiled.feed} {
+		for _, item := range list {
+			if key, value := xrayRuleCondition(item); key != "" {
+				add(key, []string{value}, policy.ruleTarget(item))
+			}
+		}
+	}
+	add("network", "tcp,udp", policy.fallback)
 	return routes, hasReject
 }
 

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -22,6 +23,51 @@ import (
 )
 
 const connectTimeout = 12 * time.Second
+
+func proxyListenHost(allowLAN bool) string {
+	if allowLAN {
+		return "0.0.0.0"
+	}
+	return "127.0.0.1"
+}
+
+func lanIPs() []string {
+	interfaces, _ := net.Interfaces()
+	seen := make(map[string]bool)
+	ips := []string{}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || virtualInterface(iface.Name) {
+			continue
+		}
+		addrs, _ := iface.Addrs()
+		for _, address := range addrs {
+			prefix, err := netip.ParsePrefix(address.String())
+			addr := prefix.Addr()
+			if err == nil && addr.Is4() && addr.IsPrivate() && !addr.IsLinkLocalUnicast() && !seen[addr.String()] {
+				ip := addr.String()
+				seen[ip] = true
+				ips = append(ips, ip)
+			}
+		}
+	}
+	slices.Sort(ips)
+	return ips
+}
+
+func virtualInterface(name string) bool {
+	name = strings.ToLower(name)
+	for _, prefix := range []string{"utun", "tun", "tap", "wg", "veth", "br-"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	for _, marker := range []string{"tailscale", "docker", "vmnet", "wsl", "wintun", "sing-tun", "mihomo", "vethernet"} {
+		if strings.Contains(name, marker) {
+			return true
+		}
+	}
+	return false
+}
 
 var errRuleRejected = errors.New("规则已拒绝连接")
 
@@ -175,9 +221,18 @@ func destination(address string, defaultPort int) (string, string, error) {
 }
 
 func (a *app) dial(ctx context.Context, address string, traffic *proxyTraffic) (net.Conn, error) {
+	return a.dialDestination(ctx, address, traffic, true)
+}
+
+func (a *app) dialDestination(ctx context.Context, address string, traffic *proxyTraffic, record bool) (net.Conn, error) {
 	host, port, err := destination(address, 0)
 	if err != nil {
 		return nil, err
+	}
+	log := func(level, message string, route siteRoute) {
+		if record {
+			a.logs.addEntry(logEntry{At: time.Now(), Level: level, Target: host, Message: message, route: route})
+		}
 	}
 	cfg, activeRules := a.routing()
 	addresses := []netip.Addr{}
@@ -191,24 +246,22 @@ func (a *app) dial(ctx context.Context, address string, traffic *proxyTraffic) (
 	decision := activeRules.decision(cfg.Mode, host, addresses)
 	target := net.JoinHostPort(host, port)
 	if decision.Action == "reject" {
-		a.logs.addEntry(logEntry{At: time.Now(), Level: "WARN", Target: host, Message: "规则已拒绝连接",
-			route: localSiteRoute(decision, "", "")})
+		log("WARN", "规则已拒绝连接", localSiteRoute(decision, "", ""))
 		return nil, errRuleRejected
 	}
 	if decision.Action == "proxy" {
 		p, ok := cfg.profile(cfg.Active)
 		if !ok {
-			a.logs.add("ERROR", host, "请选择上游节点")
+			log("ERROR", "请选择上游节点", siteRoute{})
 			return nil, errors.New("请选择上游节点")
 		}
 		conn, latency, err := upstreamConnect(ctx, p, target)
 		a.recordProbe(p, latency, err)
 		if err != nil {
-			a.logs.add("ERROR", host, err.Error())
+			log("ERROR", err.Error(), siteRoute{})
 			return nil, err
 		}
-		a.logs.addEntry(logEntry{At: time.Now(), Level: "PROXY", Target: host, Message: "已通过上游连接",
-			route: localSiteRoute(decision, p.Name, siteSource(cfg, p.Feed))})
+		log("PROXY", "已通过上游连接", localSiteRoute(decision, p.Name, siteSource(cfg, p.Feed)))
 		return trafficConn{conn, traffic}, nil
 	}
 	if decision.Private.IsValid() {
@@ -228,11 +281,10 @@ func (a *app) dial(ctx context.Context, address string, traffic *proxyTraffic) (
 	}
 	conn, err := dialer.DialContext(ctx, "tcp", target)
 	if err != nil {
-		a.logs.add("ERROR", host, "直连失败")
+		log("ERROR", "直连失败", siteRoute{})
 		return nil, errors.New("直连失败")
 	}
-	a.logs.addEntry(logEntry{At: time.Now(), Level: "DIRECT", Target: host, Message: "已直连",
-		route: localSiteRoute(decision, "", "")})
+	log("DIRECT", "已直连", localSiteRoute(decision, "", ""))
 	return trafficConn{conn, traffic}, nil
 }
 

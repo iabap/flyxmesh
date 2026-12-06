@@ -12,26 +12,30 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
 const appName = "FlyxMesh"
 
+var appVersion = "dev"
+
 func main() {
 	minimized := flag.Bool("minimized", false, "只驻留托盘")
+	waitRestart := flag.Bool("wait-restart", false, "等待旧进程退出后重启")
 	flag.Parse()
-	if err := run(*minimized); err != nil {
+	if err := run(*minimized, *waitRestart); err != nil {
 		reportError(err.Error())
 		os.Exit(1)
 	}
 }
 
-func run(minimized bool) error {
+func run(minimized, waitRestart bool) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	release, err := lockInstance(filepath.Dir(exe), minimized)
+	release, err := lockInstance(filepath.Dir(exe), minimized, waitRestart)
 	if err != nil {
 		return err
 	}
@@ -63,12 +67,13 @@ func run(minimized bool) error {
 		probes: make(map[string]probeResult), controlPort: listener.Addr().(*net.TCPAddr).Port,
 	}
 	a.rules = a.compileEffectiveRules(cfg)
+	a.startFailover(a.probeFailoverNode)
 	if cfg.Settings.AutoStart {
 		if err := platform.autoStart(true); err != nil {
 			a.logs.add("ERROR", "", fmt.Sprintf("更新开机自启失败: %v", err))
 		}
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	go a.syncFeeds(ctx)
 	token := uniqueID()

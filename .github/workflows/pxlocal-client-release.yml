@@ -1,0 +1,215 @@
+name: Build and Release FlyxMesh Client
+
+on:
+  push:
+    tags: ['client-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Client version, e.g. v1.0.0'
+        required: true
+        type: string
+      publish_release:
+        description: 'Publish a GitHub Release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache-dependency-path: pxlocal-client/go.sum
+
+      - name: Check JavaScript and shell syntax
+        run: |
+          node --check pxlocal-client/web/app.js
+          bash -n pxlocal-client/scripts/build-windows.sh
+          bash -n pxlocal-client/scripts/build-macos.sh
+
+      - name: Check Go formatting, vet and race tests
+        working-directory: pxlocal-client
+        run: |
+          unformatted=$(gofmt -l .)
+          if [[ -n "$unformatted" ]]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet ./...
+          go test -race -count=1 ./...
+
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Resolve release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/client-v* ]]; then
+            version="${GITHUB_REF_NAME#client-}"
+            if [[ -n "$INPUT_VERSION" && "$INPUT_VERSION" != "$version" ]]; then
+              echo "Input version must match the selected client tag" >&2
+              exit 1
+            fi
+          else
+            version="$INPUT_VERSION"
+          fi
+          if [[ ! "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "Expected vMAJOR.MINOR.PATCH with an optional prerelease suffix" >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: [verify, version]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pxlocal-client
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache-dependency-path: pxlocal-client/go.sum
+
+      - name: Build Windows packages
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+          APP_RELEASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          bash scripts/build-windows.sh
+          bash scripts/build-windows.sh --https-only
+
+      - name: Verify Windows packages
+        run: python3 scripts/verify-packages.py dist windows-amd64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlyxMesh-packages-windows
+          path: pxlocal-client/dist/FlyxMesh-windows-*.zip
+          if-no-files-found: error
+
+  build-macos:
+    needs: [verify, version]
+    runs-on: macos-14
+    defaults:
+      run:
+        working-directory: pxlocal-client
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache-dependency-path: pxlocal-client/go.sum
+
+      - name: Vet and test native macOS build
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Build native macOS packages
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+          APP_RELEASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          for arch in arm64 amd64; do
+            bash scripts/build-macos.sh --arch "$arch"
+            bash scripts/build-macos.sh --arch "$arch" --https-only
+          done
+
+      - name: Verify macOS packages
+        run: |
+          python3 scripts/verify-packages.py dist darwin-arm64 darwin-amd64
+          for package in dist/FlyxMesh-darwin-*.zip; do
+            unzip -p "$package" FlyxMesh.app/Contents/MacOS/FlyxMesh > "$RUNNER_TEMP/FlyxMesh"
+            dependencies=$(otool -L "$RUNNER_TEMP/FlyxMesh")
+            [[ "$dependencies" == *Cocoa.framework/* && "$dependencies" == *WebKit.framework/* ]]
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlyxMesh-packages-macos
+          path: pxlocal-client/dist/FlyxMesh-darwin-*.zip
+          if-no-files-found: error
+
+  release:
+    needs: [version, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: pxlocal-client-release-${{ needs.version.outputs.version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: FlyxMesh-packages-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Write release checksums
+        working-directory: release-assets
+        run: sha256sum FlyxMesh-*.zip > SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlyxMesh-client-${{ needs.version.outputs.version }}
+          path: |
+            release-assets/FlyxMesh-*.zip
+            release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish client release
+        if: startsWith(github.ref, 'refs/tags/client-v') || inputs.publish_release == true
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          tag="client-$APP_VERSION"
+          flags=(--latest=false)
+          if [[ "$APP_VERSION" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          # Resolve existing tags explicitly, so an API failure cannot be
+          # mistaken for permission to replace assets from a different commit.
+          ref="refs/tags/$tag"
+          exists=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" \
+            --jq "any(.[]; .ref == \"$ref\")")
+          if [[ "$exists" == true ]]; then
+            existing=$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)
+            if [[ "$existing" != "$GITHUB_SHA" ]]; then
+              echo "Existing client tag points to a different commit" >&2
+              exit 1
+            fi
+          elif [[ "$GITHUB_REF" == "$ref" ]]; then
+            echo "Client tag disappeared after build" >&2
+            exit 1
+          else
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="$ref" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" FlyxMesh-*.zip SHA256SUMS.txt --clobber
+          else
+            gh release create "$tag" FlyxMesh-*.zip SHA256SUMS.txt \
+              --title "FlyxMesh $APP_VERSION" --verify-tag --generate-notes "${flags[@]}"
+          fi

@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +22,8 @@ type xrayRuntime struct {
 	configPath string
 	nodeName   string
 	nodeFeed   string
+	routing    *xrayRouting
+	compiled   rules
 	traffic    atomic.Pointer[trafficRate]
 }
 
@@ -33,17 +38,54 @@ func (*xrayRuntime) setMode(string) error {
 }
 
 func (a *app) xrayNodes(c Config) []xrayNode {
-	nodes := []xrayNode{}
+	feed, _ := c.feed(c.sourceID())
+	if nodes := a.readXrayNodes(feed); nodes != nil {
+		return nodes
+	}
+	return []xrayNode{}
+}
+
+func (a *app) xrayFeedForNode(c Config, id string) string {
+	if id == "" {
+		return ""
+	}
 	for _, feed := range c.Feeds {
-		if !safeProfileID(feed.ID) || !safeProfileID(feed.Base64) {
-			continue
-		}
-		if body, err := readProfileFile(a.cachePath(feed.ID, feed.Base64, ".txt")); err == nil {
-			list, _ := parseXraySubscription(body, feed.ID)
-			nodes = append(nodes, list...)
+		for _, node := range a.readXrayNodes(feed) {
+			if node.ID == id {
+				return feed.ID
+			}
 		}
 	}
+	return ""
+}
+
+func (a *app) readXrayNodes(feed Feed) []xrayNode {
+	if !safeProfileID(feed.ID) || !safeProfileID(feed.Base64) {
+		return nil
+	}
+	body, err := readProfileFile(a.cachePath(feed.ID, feed.Base64, ".txt"))
+	if err != nil {
+		return nil
+	}
+	nodes, _ := parseXraySubscription(body, feed.ID)
 	return nodes
+}
+
+func (a *app) xrayAssets() (dir string, hasGeosite, hasGeoip bool) {
+	dir = filepath.Join(filepath.Dir(a.path), "cores")
+	if absolute, err := filepath.Abs(dir); err == nil {
+		dir = absolute
+	}
+	isFile := func(name string) bool {
+		info, err := os.Stat(filepath.Join(dir, name))
+		return err == nil && info.Mode().IsRegular()
+	}
+	return dir, isFile("geosite.dat"), isFile("geoip.dat")
+}
+
+func (a *app) startXrayProcess(exe, home string, args ...string) (*mihomoProcess, error) {
+	dir, _, _ := a.xrayAssets()
+	return startCoreProcessWithEnv(exe, home, []string{"XRAY_LOCATION_ASSET=" + dir, "xray.location.asset=" + dir}, args...)
 }
 
 func selectedXrayNode(id string, nodes []xrayNode) xrayNode {
@@ -59,7 +101,7 @@ func selectedXrayNode(id string, nodes []xrayNode) xrayNode {
 }
 
 func (a *app) engineNeedsRestart(old, next Config) bool {
-	if next.Engine != old.Engine {
+	if next.Engine != old.Engine || next.AllowLAN != old.AllowLAN || effectiveTUN(next) != effectiveTUN(old) {
 		return true
 	}
 	switch next.Engine {
@@ -68,13 +110,23 @@ func (a *app) engineNeedsRestart(old, next Config) bool {
 		return prev.ID != current.ID || prev.clashVersion(old.Engine) != current.clashVersion(next.Engine) ||
 			!slices.Equal(old.CustomRules, next.CustomRules)
 	case "xray":
-		if next.Mode != old.Mode || next.RuleFallback != old.RuleFallback ||
-			!slices.Equal(old.CustomRules, next.CustomRules) || next.XrayActive != old.XrayActive ||
+		if next.sourceID() != old.sourceID() || next.Mode != old.Mode || next.RuleFallback != old.RuleFallback ||
+			!maps.Equal(old.XrayGroups, next.XrayGroups) ||
+			!localCustomRulesEqual(old.CustomRules, next.CustomRules) || next.XrayActive != old.XrayActive ||
 			a.activeRuleFeedSignature(old) != a.activeRuleFeedSignature(next) {
 			return true
 		}
-		return !slices.EqualFunc(old.Feeds, next.Feeds, func(a, b Feed) bool { return a.ID == b.ID && a.Base64 == b.Base64 }) &&
-			selectedXrayNode(old.XrayActive, a.xrayNodes(old)).ID != selectedXrayNode(next.XrayActive, a.xrayNodes(next)).ID
+		prev, _ := old.feed(old.sourceID())
+		current, _ := next.feed(next.sourceID())
+		feedsChanged := prev.Base64 != current.Base64
+		if next.Mode == "rule" && (feedsChanged || next.DelayTestURL != old.DelayTestURL) {
+			for _, cfg := range []Config{old, next} {
+				if proxies, _ := a.xrayPolicyGroups(cfg); len(proxies) != 0 {
+					return true
+				}
+			}
+		}
+		return feedsChanged && selectedXrayNode(old.XrayActive, a.xrayNodes(old)).ID != selectedXrayNode(next.XrayActive, a.xrayNodes(next)).ID
 	}
 	return false
 }
@@ -84,14 +136,18 @@ func (a *app) startXray(c Config) (proxyEngine, error) {
 	if err != nil {
 		return nil, err
 	}
-	node := selectedXrayNode(c.XrayActive, a.xrayNodes(c))
-	listeners, err := reservePorts(c.HTTPPort, c.SOCKSPort, 0)
+	node, policy, compiled, _ := a.xrayRuleConfig(c)
+	var routing *xrayRouting
+	if c.Mode == "rule" && len(policy.groups) != 0 {
+		routing = newXrayRouting(c, policy, compiled)
+	}
+	listeners, err := reserveProxyPorts(c.AllowLAN, 2, c.HTTPPort, c.SOCKSPort, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer closeListeners(listeners)
 	metricsAddress := listeners[2].Addr().String()
-	body, err := xrayRuntimeJSON(c, a.compileEffectiveRules(c), node, metricsAddress)
+	body, err := buildXrayRuntimeJSON(c, compiled, node, metricsAddress, routing)
 	if err != nil {
 		return nil, err
 	}
@@ -104,12 +160,12 @@ func (a *app) startXray(c Config) (proxyEngine, error) {
 		return nil, errors.New("无法写入 Xray 运行配置")
 	}
 	closeListeners(listeners)
-	process, err := startCoreProcess(exe, home, "run", "-config", path)
+	process, err := a.startXrayProcess(exe, home, "run", "-config", path)
 	if err != nil {
 		_ = os.Remove(path)
 		return nil, errors.New("无法启动 Xray，请检查内核文件与 Windows 权限")
 	}
-	run := &xrayRuntime{process: process, configPath: path, nodeName: node.Name, nodeFeed: node.Feed}
+	run := &xrayRuntime{process: process, configPath: path, nodeName: node.Name, nodeFeed: node.Feed, routing: routing, compiled: compiled}
 	if err := awaitCore(context.Background(), "xray", process, func(ctx context.Context) bool {
 		return listenerReady(ctx, c.HTTPPort) && listenerReady(ctx, c.SOCKSPort)
 	}); err != nil {
@@ -202,13 +258,10 @@ func (a *app) testXray(ctx context.Context, id string) (probeResult, error) {
 	if id == "" || node.ID != id {
 		return probeResult{}, errors.New("未找到 Xray 节点")
 	}
-	select {
-	case xrayProbeSlots <- struct{}{}:
-		defer func() { <-xrayProbeSlots }()
-	case <-ctx.Done():
+	elapsed, err := a.measureXray(ctx, node, cfg.DelayTestURL)
+	if ctx.Err() != nil {
 		return probeResult{}, ctx.Err()
 	}
-	elapsed, err := a.measureXray(ctx, node)
 	result := probeResult{At: time.Now(), LatencyMS: elapsed.Milliseconds()}
 	if err != nil {
 		result.Error = err.Error()
@@ -216,7 +269,17 @@ func (a *app) testXray(ctx context.Context, id string) (probeResult, error) {
 	return result, nil
 }
 
-func (a *app) measureXray(ctx context.Context, node xrayNode) (time.Duration, error) {
+func (a *app) measureXray(ctx context.Context, node xrayNode, rawURL string) (time.Duration, error) {
+	address, err := resolveDelayHost(ctx, rawURL)
+	if err != nil {
+		return 0, err
+	}
+	select {
+	case xrayProbeSlots <- struct{}{}:
+		defer func() { <-xrayProbeSlots }()
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
 	exe, err := a.coreBinary("xray")
 	if err != nil {
 		return 0, err
@@ -243,7 +306,7 @@ func (a *app) measureXray(ctx context.Context, node xrayNode) (time.Duration, er
 		return 0, errors.New("无法写入 Xray 测速配置")
 	}
 	closeListeners(listeners)
-	process, err := startCoreProcess(exe, home, "run", "-config", path)
+	process, err := a.startXrayProcess(exe, home, "run", "-config", path)
 	if err != nil {
 		return 0, errors.New("无法启动 Xray 测速实例")
 	}
@@ -257,9 +320,24 @@ func (a *app) measureXray(ctx context.Context, node xrayNode) (time.Duration, er
 		Transport: transport, Timeout: 5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, delayURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, effectiveDelayURL(rawURL), nil)
 	if err != nil {
 		return 0, errors.New("无法生成测速请求")
+	}
+	if address.IsValid() {
+		// Send the checked IP through SOCKS while preserving the HTTP host and TLS identity.
+		proxy := testProxyURL(c.SOCKSPort)
+		proxy.Scheme = "socks5"
+		transport.Proxy = http.ProxyURL(proxy)
+		transport.TLSClientConfig = &tls.Config{ServerName: req.URL.Hostname(), MinVersion: tls.VersionTLS12}
+		port := req.URL.Port()
+		if port == "" {
+			port = "80"
+			if req.URL.Scheme == "https" {
+				port = "443"
+			}
+		}
+		req.URL.Host = net.JoinHostPort(address.String(), port)
 	}
 	start := time.Now()
 	response, err := client.Do(req)
@@ -267,7 +345,8 @@ func (a *app) measureXray(ctx context.Context, node xrayNode) (time.Duration, er
 		return 0, coreProbeError("Xray", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
+	if response.StatusCode < 200 || response.StatusCode >= 300 ||
+		effectiveDelayURL(rawURL) == defaultDelayURL && response.StatusCode != http.StatusNoContent {
 		return 0, fmt.Errorf("测速请求失败（HTTP %d）", response.StatusCode)
 	}
 	return time.Since(start), nil

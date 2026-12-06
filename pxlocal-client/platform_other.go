@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package main
 
@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"syscall"
 )
 
@@ -17,9 +15,25 @@ type platform struct {
 	exe, backupPath string
 }
 
-const windowsIntegration = false
+const (
+	windowsIntegration   = false
+	systemProxySupported = false
+	browserCommand       = "xdg-open"
+)
 
-func lockInstance(dir string, _ bool) (func(), error) {
+func isElevated() bool { return os.Geteuid() == 0 }
+
+func relaunchElevated() error { return errors.New("管理员提权重启仅支持 Windows") }
+
+func (platform) apply(_ Settings, _ string) error { return nil }
+func (platform) autoStart(enabled bool) error {
+	if enabled {
+		return errors.New("开机自启仅支持 Windows")
+	}
+	return nil
+}
+
+func lockInstance(dir string, _, _ bool) (func(), error) {
 	f, err := os.OpenFile(filepath.Join(dir, ".pxlocal.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -31,14 +45,6 @@ func lockInstance(dir string, _ bool) (func(), error) {
 	return func() { _ = f.Close() }, nil
 }
 
-func (platform) apply(_ Settings, _ string) error { return nil }
-func (platform) autoStart(enabled bool) error {
-	if enabled {
-		return errors.New("开机自启仅支持 Windows")
-	}
-	return nil
-}
-
 func runDesktop(ctx context.Context, _ *app, url string, minimized bool, _ func()) error {
 	if !minimized {
 		openBrowser(url)
@@ -46,17 +52,3 @@ func runDesktop(ctx context.Context, _ *app, url string, minimized bool, _ func(
 	<-ctx.Done()
 	return nil
 }
-
-func openBrowser(url string) {
-	browser := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		browser = "open"
-	}
-	go func() {
-		if err := exec.Command(browser, url).Run(); err != nil {
-			fmt.Fprintln(os.Stderr, url)
-		}
-	}()
-}
-
-func reportError(message string) { fmt.Fprintln(os.Stderr, message) }

@@ -14,11 +14,12 @@ import (
 
 const (
 	// Retain the window class for compatibility with previous builds.
-	desktopClass        = "PxLocalDesktopWindow"
-	appIconResource     = "APP"
-	showDesktopMessage  = 0x8002 // WM_APP + 2
-	stopDesktopMessage  = 0x8003
-	webViewErrorMessage = 0x8004
+	desktopClass         = "PxLocalDesktopWindow"
+	appIconResource      = "APP"
+	showDesktopMessage   = 0x8002 // WM_APP + 2
+	stopDesktopMessage   = 0x8003
+	webViewErrorMessage  = 0x8004
+	trayMenuReadyMessage = 0x8005
 )
 
 type point struct{ X, Y int32 }
@@ -52,7 +53,12 @@ type desktop struct {
 	ctx                  context.Context
 	url                  string
 	tray                 trayIcon
+	trayMenuReady        chan trayMenuSnapshot
+	trayMenuPending      bool
 	view                 desktopWebView
+	hotkeyRequests       chan hotkeyReload
+	hotkeyDone           chan struct{}
+	registeredHotkeys    HotkeySettings
 }
 
 func runDesktop(ctx context.Context, a *app, url string, minimized bool, quit func()) error {
@@ -61,7 +67,7 @@ func runDesktop(ctx context.Context, a *app, url string, minimized bool, quit fu
 	enableWindowDPI()
 	win32.SetCurrentProcessExplicitAppUserModelID(windows.StringToUTF16Ptr("FlyxMesh.Desktop"))
 
-	d := &desktop{app: a, quit: quit, ctx: ctx, url: url}
+	d := &desktop{app: a, quit: quit, ctx: ctx, url: url, trayMenuReady: make(chan trayMenuSnapshot, 1)}
 	className := windows.StringToUTF16Ptr(desktopClass)
 	title := windows.StringToUTF16Ptr(appName)
 	instance, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
@@ -87,6 +93,10 @@ func runDesktop(ctx context.Context, a *app, url string, minimized bool, quit fu
 		return fmt.Errorf("无法创建 %s 窗口: %w", appName, err)
 	}
 	d.hwnd = hwnd
+	if isElevated() {
+		// Allow an ordinary launch to show the existing elevated instance.
+		user32.NewProc("ChangeWindowMessageFilterEx").Call(hwnd, showDesktopMessage, 1, 0) // MSGFLT_ALLOW
+	}
 	defer user32.NewProc("DestroyWindow").Call(hwnd)
 	defer d.view.close()
 	sendMessage := user32.NewProc("SendMessageW")
@@ -106,6 +116,23 @@ func runDesktop(ctx context.Context, a *app, url string, minimized bool, quit fu
 		return err
 	}
 	defer d.tray.remove()
+
+	d.hotkeyRequests = make(chan hotkeyReload, 1)
+	d.hotkeyDone = make(chan struct{})
+	a.hotkeyMu.Lock()
+	a.mu.Lock()
+	a.hotkeyReload = d.requestHotkeyReload
+	hotkeys := a.cfg.Settings.Hotkeys
+	a.mu.Unlock()
+	a.hotkeyMu.Unlock()
+	_ = d.registerHotkeys(hotkeys, false)
+	defer func() {
+		close(d.hotkeyDone)
+		a.mu.Lock()
+		a.hotkeyReload = nil
+		a.mu.Unlock()
+		_ = d.registerHotkeys(HotkeySettings{}, false)
+	}()
 
 	stop := context.AfterFunc(ctx, func() {
 		user32.NewProc("PostMessageW").Call(hwnd, stopDesktopMessage, 0, 0)
@@ -145,12 +172,32 @@ func loadAppIcon(instance uintptr, widthMetric, heightMetric win32.SYSTEM_METRIC
 
 func (d *desktop) windowProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	switch msg {
+	case wmHotkey:
+		d.handleHotkey(int(wParam), lParam)
+		return 0
+	case hotkeysReloadMessage:
+		select {
+		case request := <-d.hotkeyRequests:
+			request.result <- d.registerHotkeys(request.settings, request.strict)
+		default:
+		}
+		return 0
 	case trayMessage:
 		switch lParam {
 		case 0x202: // WM_LBUTTONUP
 			d.show()
 		case 0x205: // WM_RBUTTONUP
-			trayMenu(d.app, hwnd, d.show, d.quit)
+			d.prepareTrayMenu(hwnd)
+		}
+		return 0
+	case trayMenuReadyMessage:
+		select {
+		case snapshot := <-d.trayMenuReady:
+			if d.ctx.Err() == nil {
+				trayMenu(d.app, hwnd, snapshot, d.show, d.quit)
+			}
+			d.trayMenuPending = false
+		default:
 		}
 		return 0
 	case showDesktopMessage:

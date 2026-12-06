@@ -51,20 +51,24 @@ func (l *logBuffer) clear() {
 	l.entries = nil
 }
 
-func (l *logBuffer) diagnostics(status, mode, engine string) string {
+func (l *logBuffer) diagnostics(status, mode, engine string, versions map[string]string) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s\n状态 %s\n模式 %s\n内核 %s\n", appName, status, mode, engine)
+	for _, core := range []string{"https", "mihomo", "singbox", "xray"} {
+		if version := versions[core]; version != "" {
+			fmt.Fprintf(&out, "%s 版本 %s\n", engineName(core), version)
+		}
+	}
 	for _, e := range l.list() {
-		target := ""
-		if e.Target != "" {
-			target = " [目标已隐藏]"
+		if e.Target != "" || e.Level == "DIRECT" || e.Level == "PROXY" {
+			continue
 		}
 		level := "INFO"
 		switch e.Level {
-		case "DIRECT", "PROXY", "ERROR", "WARN":
+		case "ERROR", "WARN":
 			level = e.Level
 		}
-		fmt.Fprintf(&out, "%s %s%s %s\n", e.At.Format(time.RFC3339), level, target, diagnosticMessage(e.Message))
+		fmt.Fprintf(&out, "%s %s %s\n", e.At.Format(time.RFC3339), level, diagnosticMessage(e.Message))
 	}
 	return out.String()
 }

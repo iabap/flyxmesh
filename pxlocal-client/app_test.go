@@ -5,11 +5,110 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func setTestElevation(t *testing.T, elevated bool) {
+	t.Helper()
+	previous := processElevated
+	processElevated = func() bool { return elevated }
+	t.Cleanup(func() { processElevated = previous })
+}
+
+func TestTUNSettings(t *testing.T) {
+	setTestElevation(t, false)
+	cfg := defaults()
+	cfg.Engine, cfg.Settings.SystemProxy = "mihomo", true
+	a := &app{cfg: cfg, path: filepath.Join(t.TempDir(), "pxlocal.json")}
+	settings := cfg.Settings
+	settings.TUN = true
+	apply := func() error { return a.action("settings", actionInput{Settings: settings}) }
+	if err := apply(); err == nil || !strings.Contains(err.Error(), "TUN 模式需要管理员权限") {
+		t.Fatalf("expected elevation error, got %v", err)
+	}
+	if a.cfg.Settings != cfg.Settings {
+		t.Fatal("rejected action changed settings")
+	}
+	if _, err := os.Stat(a.path); !os.IsNotExist(err) {
+		t.Fatalf("rejected action wrote configuration: %v", err)
+	}
+
+	setTestElevation(t, true)
+	a.cfg.Engine = "https"
+	if err := apply(); err == nil || !strings.Contains(err.Error(), "TUN 模式仅支持 Mihomo 或 sing-box") {
+		t.Fatalf("expected unsupported core error, got %v", err)
+	}
+	a.cfg.Engine = "mihomo"
+	if err := apply(); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := loadConfig(a.path)
+	if err != nil || !saved.Settings.TUN || saved.Settings.SystemProxy || !a.engineNeedsRestart(cfg, saved) {
+		t.Fatalf("TUN activation did not disable system proxy or request restart: %+v, %v", saved.Settings, err)
+	}
+	if a.statusLockedSnapshot().TUNActive {
+		t.Fatal("TUN reported active while proxy is stopped")
+	}
+	if systemProxySupported {
+		if err := apply(); err != nil || !a.cfg.Settings.SystemProxy {
+			t.Fatalf("system proxy could not be re-enabled: %v", err)
+		}
+	}
+	if err := a.action("engine", actionInput{Engine: "https"}); err != nil || effectiveTUN(a.cfg) || !a.cfg.Settings.TUN {
+		t.Fatalf("switching to HTTPS did not retain the saved TUN preference: %v", err)
+	}
+	a.cfg.Engine = "singbox"
+	a.run = &mihomoRuntime{tunActive: effectiveTUN(a.cfg)}
+	if snapshot := a.statusLockedSnapshot(); !snapshot.Elevated || !snapshot.TUNActive {
+		t.Fatalf("saved TUN was not restored on a supported core: %+v", snapshot)
+	}
+}
+
+func TestAllowLANRestartsHTTPSListeners(t *testing.T) {
+	listeners, err := reservePorts(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaults()
+	cfg.HTTPPort, cfg.SOCKSPort = listenerPort(listeners[0]), listenerPort(listeners[1])
+	closeListeners(listeners)
+	control, err := listenControl(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	dir := t.TempDir()
+	a := &app{cfg: cfg, path: filepath.Join(dir, "pxlocal.json"), controlPort: listenerPort(control),
+		platform: platform{backupPath: filepath.Join(dir, "proxy-backup.json")}}
+	t.Cleanup(func() { _ = a.shutdown() })
+	if err := a.setRunning(true); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		enabled bool
+		address string
+	}{{false, "127.0.0.1"}, {true, "0.0.0.0"}, {false, "127.0.0.1"}} {
+		if err := a.action("allow-lan", actionInput{Enabled: tc.enabled}); err != nil {
+			t.Fatal(err)
+		}
+		a.mu.Lock()
+		run := a.run.(*proxyRuntime)
+		a.mu.Unlock()
+		for _, l := range []net.Listener{run.httpListener, run.socks} {
+			if got := l.Addr().(*net.TCPAddr).IP.String(); got != tc.address {
+				t.Fatalf("allow-lan %v: listener IP = %s, want %s", tc.enabled, got, tc.address)
+			}
+		}
+		if !control.Addr().(*net.TCPAddr).IP.Equal(net.IPv4(127, 0, 0, 1)) {
+			t.Fatal("control page is not on loopback")
+		}
+	}
+}
 
 type gatedRuntime struct {
 	stopping chan struct{}

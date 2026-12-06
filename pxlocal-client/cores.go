@@ -7,8 +7,12 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -50,6 +54,107 @@ func (a *app) coreBinary(engine string) (string, error) {
 	return path, nil
 }
 
+const versionToken = `(v?[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(?:-(?:alpha|beta|rc)[0-9.]{0,8})?)(?:[ \t\r]|$)`
+
+var coreVersionPatterns = map[string]*regexp.Regexp{
+	"mihomo":  regexp.MustCompile(`(?im)^[ \t]*(?:mihomo(?:[ \t]+meta)?|clash[ \t]+meta|meta)(?:[ \t]+version)?[ \t]+` + versionToken),
+	"singbox": regexp.MustCompile(`(?im)^[ \t]*sing-box[ \t]+version[ \t]+` + versionToken),
+	"xray":    regexp.MustCompile(`(?im)^[ \t]*xray(?:[ \t]+version)?[ \t]+` + versionToken),
+}
+
+func parseCoreVersion(engine, output string) string {
+	if pattern := coreVersionPatterns[engine]; pattern != nil {
+		if match := pattern.FindStringSubmatch(output); match != nil {
+			return match[1]
+		}
+	}
+	return ""
+}
+
+type coreVersionEntry struct {
+	path    string
+	size    int64
+	modTime time.Time
+	version string
+}
+
+func (e coreVersionEntry) matches(path string, info os.FileInfo) bool {
+	return e.path == path && e.size == info.Size() && e.modTime.Equal(info.ModTime())
+}
+
+func (a *app) coreVersions(ctx context.Context) map[string]string {
+	versions := map[string]string{"https": "内置"}
+	type result struct{ engine, version string }
+	results := make(chan result, 3)
+	for _, engine := range []string{"mihomo", "singbox", "xray"} {
+		go func() { results <- result{engine, a.probeCoreVersion(ctx, engine)} }()
+	}
+	for range cap(results) {
+		result := <-results
+		versions[result.engine] = result.version
+	}
+	return versions
+}
+
+func (a *app) probeCoreVersion(ctx context.Context, engine string) string {
+	path, err := a.coreBinary(engine)
+	if err != nil {
+		return ""
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	a.coreVersionMu.Lock()
+	cached := a.coreVersionCache[engine]
+	a.coreVersionMu.Unlock()
+	if cached.matches(path, info) {
+		return cached.version
+	}
+
+	versionCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	arg := "version"
+	if engine == "mihomo" {
+		arg = "-v"
+	}
+	cmd := exec.CommandContext(versionCtx, path, arg)
+	hideWindow(cmd)
+	cmd.WaitDelay = 100 * time.Millisecond
+	var output coreVersionOutput
+	cmd.Stdout, cmd.Stderr = &output, &output
+	var version string
+	if err := cmd.Run(); err == nil {
+		version = parseCoreVersion(engine, output.String())
+	}
+	if latest, err := os.Stat(path); ctx.Err() == nil && err == nil {
+		entry := coreVersionEntry{path: path, size: info.Size(), modTime: info.ModTime(), version: version}
+		if entry.matches(path, latest) {
+			a.coreVersionMu.Lock()
+			if a.coreVersionCache == nil {
+				a.coreVersionCache = make(map[string]coreVersionEntry)
+			}
+			a.coreVersionCache[engine] = entry
+			a.coreVersionMu.Unlock()
+		}
+	}
+	return version
+}
+
+type coreVersionOutput struct{ strings.Builder }
+
+func (w *coreVersionOutput) Write(p []byte) (int, error) {
+	// Keep only enough output for a version banner.
+	if space := 4096 - w.Len(); space > 0 {
+		_, _ = w.Builder.Write(p[:min(space, len(p))])
+	}
+	return len(p), nil
+}
+
 func (f Feed) clashVersion(engine string) string {
 	if engine == "singbox" {
 		return f.Singbox
@@ -58,17 +163,8 @@ func (f Feed) clashVersion(engine string) string {
 }
 
 func (c Config) clashFeed(engine string) Feed {
-	id := c.MihomoFeed
-	if engine == "singbox" {
-		id = c.SingboxFeed
-	}
-	if feed, ok := c.feed(id); ok && feed.clashVersion(engine) != "" {
+	if feed, ok := c.feed(c.sourceID()); ok && feed.clashVersion(engine) != "" {
 		return feed
-	}
-	for _, feed := range c.Feeds {
-		if feed.clashVersion(engine) != "" {
-			return feed
-		}
 	}
 	return Feed{}
 }
@@ -106,11 +202,17 @@ func readProfileFile(path string) ([]byte, error) {
 }
 
 func reservePorts(ports ...int) ([]net.Listener, error) {
+	return reserveProxyPorts(false, 0, ports...)
+}
+
+// Only the first proxyPortCount ports are data-plane listeners.
+func reserveProxyPorts(allowLAN bool, proxyPortCount int, ports ...int) ([]net.Listener, error) {
 	deadline := time.Now().Add(1500 * time.Millisecond)
 	listeners := make([]net.Listener, 0, len(ports))
-	for _, port := range ports {
+	for i, port := range ports {
+		address := net.JoinHostPort(proxyListenHost(allowLAN && i < proxyPortCount), strconv.Itoa(port))
 		for {
-			listener, err := net.Listen("tcp4", localAddress(port))
+			listener, err := net.Listen("tcp4", address)
 			if err == nil {
 				listeners = append(listeners, listener)
 				break
@@ -157,18 +259,22 @@ func awaitCore(ctx context.Context, engine string, process *mihomoProcess, ready
 
 func (a *app) offlineClashProxies(c Config) (map[string]mihomoProxy, error) {
 	result := make(map[string]mihomoProxy)
-	feed := c.clashFeed(c.Engine)
-	if feed.ID == "" {
+	feed, _ := c.feed(c.sourceID())
+	engine := c.Engine
+	if engine == "singbox" && feed.Singbox == "" {
+		engine = "mihomo"
+	}
+	if feed.clashVersion(engine) == "" {
 		return result, nil
 	}
-	body, err := a.readClashFeed(c.Engine, feed)
+	body, err := a.readClashFeed(engine, feed)
 	if err != nil {
 		return nil, err
 	}
 	var config map[string]any
 	nameKey, memberKey := "name", "proxies"
 	keys := []string{"proxies", "proxy-groups"}
-	if c.Engine == "singbox" {
+	if engine == "singbox" {
 		config, err = readSingboxJSON(body)
 		keys, nameKey, memberKey = []string{"outbounds", "endpoints"}, "tag", "outbounds"
 	} else {
@@ -177,6 +283,7 @@ func (a *app) offlineClashProxies(c Config) (map[string]mihomoProxy, error) {
 	if err != nil {
 		return nil, err
 	}
+	proxies := clashProxies(config)
 	for _, key := range keys {
 		list, _ := config[key].([]any)
 		for _, item := range list {
@@ -185,17 +292,28 @@ func (a *app) offlineClashProxies(c Config) (map[string]mihomoProxy, error) {
 			if name == "" {
 				continue
 			}
-			p := mihomoProxy{Type: stringField(entry, "type"), Now: stringField(entry, "default")}
-			if p.Type == "select" {
-				p.Type = "Selector"
+			p := mihomoProxy{Type: clashGroupType(stringField(entry, "type"))}
+			if key == "proxy-groups" {
+				p.All = clashGroupMembers(entry, proxies)
+			} else if engine == "singbox" {
+				p.All = singboxStringList(entry[memberKey])
 			}
-			members, _ := entry[memberKey].([]any)
-			for _, member := range members {
-				if value, ok := member.(string); ok {
-					p.All = append(p.All, value)
+			p.Now = groupCurrent(entry, p.All, c.XrayGroups[name])
+			result[name] = p
+		}
+	}
+	if engine == "mihomo" {
+		for _, group := range result {
+			for _, member := range group.All {
+				if _, exists := result[member]; !exists {
+					switch {
+					case clashDirect(member):
+						result[member] = mihomoProxy{Type: "Direct"}
+					case clashReject(member):
+						result[member] = mihomoProxy{Type: "Reject"}
+					}
 				}
 			}
-			result[name] = p
 		}
 	}
 	return result, nil

@@ -7,9 +7,12 @@ import (
 	"sync"
 )
 
-func startCoreProcess(exe, home string, args ...string) (*mihomoProcess, error) {
+func startCoreProcessWithEnv(exe, home string, env []string, args ...string) (*mihomoProcess, error) {
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = home
+	if len(env) != 0 {
+		cmd.Env = append(cmd.Environ(), env...)
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -27,3 +30,5 @@ func startCoreProcess(exe, home string, args ...string) (*mihomoProcess, error) 
 	}
 	return process, nil
 }
+
+func hideWindow(*exec.Cmd) {}

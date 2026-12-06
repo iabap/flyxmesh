@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // legacyRecommendedRules is kept only to detect untouched default configs from
@@ -95,6 +98,8 @@ type compiledRule struct {
 	value  string
 	prefix netip.Prefix
 	action string
+	target string // original Clash target, when Xray groups are enabled
+	geo    *xrayGeoMatch
 	source string // "custom" or "feed"
 }
 
@@ -103,6 +108,7 @@ type rules struct {
 	feed            []compiledRule
 	defaultProxy    bool
 	fallbackFromSub bool
+	feedTarget      string
 }
 
 type ruleDecision struct {
@@ -125,6 +131,8 @@ func normalizeRuleType(kind string) string {
 		return "domain_keyword"
 	case "ip_cidr", "ip-cidr", "ip-cidr6", "cidr", "ip":
 		return "ip_cidr"
+	case "process_name", "process-name", "process":
+		return "process_name"
 	}
 	return ""
 }
@@ -149,6 +157,8 @@ func clashRuleTypeName(kind string, value string) string {
 		return "DOMAIN"
 	case "domain_keyword":
 		return "DOMAIN-KEYWORD"
+	case "process_name":
+		return "PROCESS-NAME"
 	case "ip_cidr":
 		if p, err := netip.ParsePrefix(value); err == nil && p.Addr().Is6() {
 			return "IP-CIDR6"
@@ -174,10 +184,16 @@ func extractDomainInput(raw string) string {
 	return canonicalHost(text)
 }
 
+func validProcessName(name string) bool {
+	return name != "" && name != "." && name != ".." && utf8.ValidString(name) &&
+		utf8.RuneCountInString(name) <= 128 && !strings.ContainsAny(name, "/\\,:") &&
+		!strings.ContainsFunc(name, unicode.IsControl)
+}
+
 func (r *CustomRule) normalize() error {
 	r.Type = normalizeRuleType(r.Type)
 	if r.Type == "" {
-		return errors.New("规则类型无效（支持域名后缀、完整域名、域名关键词、IP/CIDR）")
+		return errors.New("规则类型无效（支持域名后缀、完整域名、域名关键词、IP/CIDR、应用进程）")
 	}
 	r.Action = normalizeRuleAction(r.Action)
 	if r.Action == "" {
@@ -214,6 +230,11 @@ func (r *CustomRule) normalize() error {
 			return fmt.Errorf("域名关键词不能包含空格、逗号或斜杠：%s", raw)
 		}
 		r.Value = kw
+	case "process_name":
+		if !validProcessName(raw) || strings.ContainsFunc(r.Value, unicode.IsControl) {
+			return errors.New("请输入 1–128 个字符的应用进程名，不含路径、逗号或控制字符")
+		}
+		r.Value = raw
 	case "ip_cidr":
 		text := strings.Trim(raw, "[]")
 		if prefix, err := netip.ParsePrefix(text); err == nil && prefix.Addr().Zone() == "" {
@@ -249,7 +270,7 @@ func compileRules(custom []CustomRule, feed []compiledRule, fallback, feedDefaul
 	}
 	compiledCustom := make([]compiledRule, 0, len(custom))
 	for i, rule := range custom {
-		if !rule.Enabled {
+		if !rule.Enabled || normalizeRuleType(rule.Type) == "process_name" {
 			continue
 		}
 		item, err := compileCustomRule(rule, "custom")
@@ -275,7 +296,18 @@ func compileRules(custom []CustomRule, feed []compiledRule, fallback, feedDefaul
 	return result, nil
 }
 
+func localCustomRulesEqual(a, b []CustomRule) bool {
+	if slices.Equal(a, b) {
+		return true
+	}
+	processRule := func(rule CustomRule) bool { return rule.Type == "process_name" }
+	return slices.Equal(slices.DeleteFunc(slices.Clone(a), processRule), slices.DeleteFunc(slices.Clone(b), processRule))
+}
+
 func (r compiledRule) matches(host string, addresses []netip.Addr) bool {
+	if r.geo != nil {
+		return r.geo.matches(host, addresses)
+	}
 	switch r.kind {
 	case "domain":
 		return host == r.value

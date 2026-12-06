@@ -7,9 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testSingboxProfile = `{
@@ -55,6 +58,87 @@ func TestSingboxRuntimeSafety(t *testing.T) {
 	valid := strings.Replace(testSingboxProfile, `"final":`, `"rule_set":[{"type":"remote","url":"https://example.test/set.srs"},{"type":"inline","rules":[]}],"final":`, 1)
 	if _, err := readSingboxJSON([]byte(valid)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSingboxNetworkTakeover(t *testing.T) {
+	const controller = "127.0.0.1:60123"
+	setTestElevation(t, false)
+	cfg := defaults()
+	cfg.Engine = "singbox"
+	generate := func() []byte {
+		t.Helper()
+		body, err := singboxRuntimeJSON([]byte(testSingboxProfile), cfg, controller, "secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	baseline := generate()
+	cfg.Settings.TUN = true
+	if got := generate(); string(got) != string(baseline) {
+		t.Fatalf("non-elevated TUN changed desktop config: %s", got)
+	}
+	setTestElevation(t, true)
+	cfg.AllowLAN = true
+	body := generate()
+	var values struct {
+		Inbounds     []map[string]any `json:"inbounds"`
+		Experimental struct {
+			ClashAPI struct {
+				Controller string `json:"external_controller"`
+			} `json:"clash_api"`
+		} `json:"experimental"`
+		Route struct {
+			AutoDetectInterface bool             `json:"auto_detect_interface"`
+			Rules               []map[string]any `json:"rules"`
+			Resolver            string           `json:"default_domain_resolver"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(body, &values); err != nil {
+		t.Fatal(err)
+	}
+	if len(values.Inbounds) != 3 || values.Inbounds[0]["listen"] != "0.0.0.0" || values.Inbounds[1]["listen"] != "0.0.0.0" ||
+		values.Experimental.ClashAPI.Controller != controller {
+		t.Fatalf("unexpected listener bindings: %s", body)
+	}
+	wantTUN := map[string]any{
+		"type": "tun", "tag": "tun-in", "address": []any{"172.19.0.1/30"},
+		"auto_route": true, "strict_route": false, "stack": "mixed",
+	}
+	wantDNSRule := map[string]any{"protocol": "dns", "action": "hijack-dns"}
+	if !reflect.DeepEqual(values.Inbounds[2], wantTUN) || !values.Route.AutoDetectInterface || values.Route.Resolver != "dns-local" ||
+		len(values.Route.Rules) == 0 || !reflect.DeepEqual(values.Route.Rules[0], wantDNSRule) {
+		t.Fatalf("invalid TUN or DNS settings: %s", body)
+	}
+	if binary := os.Getenv("SINGBOX_TEST_BIN"); binary != "" {
+		checkCoreConfig(t, binary, body, "check", "-c")
+	}
+}
+
+func TestXrayAllowLAN(t *testing.T) {
+	const metrics = "127.0.0.1:60123"
+	cfg := defaults()
+	cfg.Engine, cfg.Mode = "xray", "direct"
+	for _, tc := range []struct {
+		allowLAN bool
+		host     string
+	}{{false, "127.0.0.1"}, {true, "0.0.0.0"}} {
+		cfg.AllowLAN = tc.allowLAN
+		body, err := xrayRuntimeJSON(cfg, rules{}, xrayNode{}, metrics)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var values struct {
+			Inbounds []struct{ Listen string }
+			Metrics  struct{ Listen string }
+		}
+		if err := json.Unmarshal(body, &values); err != nil {
+			t.Fatal(err)
+		}
+		if len(values.Inbounds) != 2 || values.Inbounds[0].Listen != tc.host || values.Inbounds[1].Listen != tc.host || values.Metrics.Listen != metrics {
+			t.Fatalf("unexpected Xray listeners with allow-lan %v: %s", tc.allowLAN, body)
+		}
 	}
 }
 
@@ -204,9 +288,9 @@ func TestLocalCoreLogAndDiagnostics(t *testing.T) {
 			strings.Contains(summary, "target.example.test") || strings.Contains(summary, "token-secret") || strings.Contains(summary, "do-not-export") {
 			t.Fatalf("unsafe or missing failure summary: %s", summary)
 		}
-		logs.add("WARN", "target.example.test", summary)
+		logs.add("WARN", "", summary)
 	}
-	if diagnostic := logs.diagnostics("running", "rule", "mihomo"); strings.Contains(diagnostic, "示例节点") ||
+	if diagnostic := logs.diagnostics("running", "rule", "mihomo", nil); strings.Contains(diagnostic, "示例节点") ||
 		strings.Contains(diagnostic, "target.example.test") || !strings.Contains(diagnostic, "[详细信息已隐藏]") {
 		t.Fatalf("diagnostics bypassed its allowlist: %s", diagnostic)
 	}
@@ -289,4 +373,72 @@ func TestXrayRuleFallbackRouting(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseCoreVersion(t *testing.T) {
+	for _, tc := range []struct{ engine, output, want string }{
+		{"mihomo", "Mihomo v1.19.34 windows amd64 with go1.25\nUse tags: example", "v1.19.34"},
+		{"mihomo", "Clash Meta v1.18.3 linux amd64", "v1.18.3"},
+		{"mihomo", "Mihomo Meta v1.19.35-alpha.2", "v1.19.35-alpha.2"},
+		{"singbox", "sing-box version 1.14.7\r\n\r\nEnvironment: go1.25", "1.14.7"},
+		{"xray", "Xray 26.11.9 (Xray, Penetrates Everything.) hash (go1.25 windows/amd64)\n", "26.11.9"},
+		{"xray", "Version info: /fake/path/xray 26.11.9", ""},
+		{"xray", "Xray 26.11.9/private/path", ""},
+		{"singbox", "sing-box version 1.14.7-private-data", ""},
+		{"https", "Mihomo v1.19.34", ""},
+	} {
+		if got := parseCoreVersion(tc.engine, tc.output); got != tc.want {
+			t.Errorf("parseCoreVersion(%q, %q) = %q, want %q", tc.engine, tc.output, got, tc.want)
+		}
+	}
+}
+
+func TestCoreVersionsCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executable test fixture uses POSIX shell")
+	}
+	dir := t.TempDir()
+	cores := filepath.Join(dir, "cores")
+	if err := os.Mkdir(cores, 0700); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{path: filepath.Join(dir, "pxlocal.json")}
+	exe := filepath.Join(cores, "sing-box")
+	count := exe + ".hits"
+	writeBinary := func(version string) {
+		t.Helper()
+		body := "#!/bin/sh\n[ \"$1\" = version ] || exit 1\nprintf x >> \"$0.hits\"\nprintf 'sing-box version " + version + "\\n'\n"
+		if err := os.WriteFile(exe, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(wantVersion, wantCount string) {
+		t.Helper()
+		versions := a.coreVersions(t.Context())
+		if !reflect.DeepEqual(versions, map[string]string{"https": "内置", "mihomo": "", "singbox": wantVersion, "xray": ""}) {
+			t.Errorf("versions: %v", versions)
+		}
+		hits, err := os.ReadFile(count)
+		if err != nil || string(hits) != wantCount {
+			t.Fatalf("probe count: %q, %v", hits, err)
+		}
+	}
+	writeBinary("1.14.7")
+	check("1.14.7", "x")
+	check("1.14.7", "x")
+	writeBinary("1.14.8")
+	newTime := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(exe, newTime, newTime); err != nil {
+		t.Fatal(err)
+	}
+	check("1.14.8", "xx")
+	writeBinary("1.14.88")
+	if err := os.Chtimes(exe, newTime, newTime); err != nil {
+		t.Fatal(err)
+	}
+	check("1.14.88", "xxx")
+	if err := os.Remove(exe); err != nil {
+		t.Fatal(err)
+	}
+	check("", "xxx")
 }

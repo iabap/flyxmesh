@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +32,11 @@ const siteNonPublicDNS = "域名未解析为公网地址"
 // siteLookup is the local resolver used for the pre-dial address check; tests replace it.
 var siteLookup = net.DefaultResolver.LookupNetIP
 
+var (
+	siteTraceURL = "https://www.cloudflare.com/cdn-cgi/trace"
+	siteExitURL  = "https://ipwho.is/"
+)
+
 type siteTarget struct {
 	id, name, url string
 }
@@ -42,6 +49,8 @@ var siteTargets = []siteTarget{
 	{"claude", "Claude", "https://claude.ai/login"},
 	{"github", "GitHub", "https://github.com/"},
 	{"youtube", "YouTube", "https://www.youtube.com/generate_204"},
+	{"netflix", "Netflix", "https://www.netflix.com/title/81280792"},
+	{"disney", "Disney+", "https://www.disneyplus.com/"},
 }
 
 type siteRoute struct {
@@ -75,7 +84,16 @@ type siteProbeResponse struct {
 	Engine  string            `json:"engine"`
 	Mode    string            `json:"mode"`
 	Region  string            `json:"region,omitempty"`
+	Exit    *siteExitInfo     `json:"exit,omitempty"`
 	Results []siteProbeResult `json:"results"`
+}
+
+type siteExitInfo struct {
+	IP     string `json:"ip,omitempty"`
+	Region string `json:"region,omitempty"`
+	City   string `json:"city,omitempty"`
+	ISP    string `json:"isp,omitempty"`
+	ASN    string `json:"asn,omitempty"`
 }
 
 type siteRouting struct {
@@ -175,7 +193,7 @@ func customSiteTarget(raw string) (siteTarget, error) {
 		raw = "https://" + raw
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Opaque != "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.User != nil || u.Opaque != "" || strings.HasSuffix(u.Host, ":") || (u.Scheme != "http" && u.Scheme != "https") {
 		return siteTarget{}, invalid
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
@@ -239,11 +257,19 @@ func (a *app) probeSites(parent context.Context, input siteProbeInput) (siteProb
 	if !snapshot.active {
 		return siteProbeResponse{}, errSiteProxyStopped
 	}
-	targets, lookupRegion, err := selectSiteTargets(input)
+	targets, lookupExit, err := selectSiteTargets(input)
 	if err != nil {
 		return siteProbeResponse{}, err
 	}
 	client := siteProbeClient(snapshot.cfg.HTTPPort)
+	if run, ok := snapshot.run.(*proxyRuntime); ok {
+		// Reuse the built-in proxy's routing without publishing probe hosts in the connection log.
+		transport := client.Transport.(*http.Transport)
+		transport.Proxy = nil
+		transport.DialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
+			return a.dialDestination(ctx, address, &run.traffic, false)
+		}
+	}
 	defer client.CloseIdleConnections()
 	result := siteProbeResponse{Engine: snapshot.cfg.Engine, Mode: snapshot.cfg.Mode, Results: make([]siteProbeResult, len(targets))}
 	var work sync.WaitGroup
@@ -256,13 +282,18 @@ func (a *app) probeSites(parent context.Context, input siteProbeInput) (siteProb
 			result.Results[i] = snapshot.probe(ctx, client, target)
 		})
 	}
-	if lookupRegion {
+	if lookupExit {
 		work.Go(func() {
-			if snapshot.takeSlot(ctx) != nil {
+			exitCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			if snapshot.takeSlot(exitCtx) != nil {
 				return
 			}
 			defer func() { <-snapshot.slots }()
-			result.Region = probeRegion(ctx, client)
+			result.Exit = probeSiteExit(exitCtx, client)
+			if result.Exit != nil {
+				result.Region = result.Exit.Region
+			}
 		})
 	}
 	work.Wait()
@@ -332,7 +363,15 @@ func (s siteRouting) probe(parent context.Context, client *http.Client, target s
 		if _, err := netip.ParseAddr(host); s.cfg.Engine == "xray" && err != nil {
 			addresses = nil // AsIs applies address rules only to literal addresses.
 		}
-		result.siteRoute = localSiteRoute(s.compiled.decision(s.cfg.Mode, host, addresses), node, source)
+		if xray, ok := s.run.(*xrayRuntime); ok {
+			if xray.routing != nil {
+				result.siteRoute = xray.routing.siteRoute(s.cfg, host, addresses)
+			} else {
+				result.siteRoute = localSiteRoute(xray.compiled.decision(s.cfg.Mode, host, addresses), node, source)
+			}
+		} else {
+			result.siteRoute = localSiteRoute(s.compiled.decision(s.cfg.Mode, host, addresses), node, source)
+		}
 	}
 	var sourcePort string
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
@@ -364,6 +403,9 @@ func (s siteRouting) probe(parent context.Context, client *http.Client, target s
 	result.State, result.Reason = classifySiteResponse(target.id, res.StatusCode, res.Header, string(body))
 	return result
 }
+
+var disneyRegionPath = regexp.MustCompile(`^/(?:[a-z]{2}(?:-[a-z]{2})?|home)(?:/|$)`)
+var disneyGeoMarker = regexp.MustCompile(`\bgeo\b`)
 
 func classifySiteResponse(id string, status int, headers http.Header, body string) (string, string) {
 	location := strings.ToLower(headers.Get("Location"))
@@ -429,6 +471,33 @@ func classifySiteResponse(id string, status int, headers http.Header, body strin
 		if status == 200 || status == 301 || status == 302 {
 			return "ok", "可用"
 		}
+	case "netflix":
+		text := strings.ToLower(body)
+		if status == 404 {
+			return "restricted", "仅自制剧（非全解锁）"
+		}
+		if status == 403 || region || strings.Contains(location, "country") ||
+			strings.Contains(location+" "+text, "not available") ||
+			strings.Contains(location, "not%20available") || strings.Contains(text, "country restriction") ||
+			strings.Contains(text, "in your country") || strings.Contains(text, "in this country") ||
+			strings.TrimSpace(text) == "country" {
+			return "restricted", "地区受限"
+		}
+		if status == 200 || streamingRedirect(status, location, "netflix.com", func(path string) bool {
+			return strings.Contains(path, "/title/") || strings.Contains(path, "/watch/")
+		}) {
+			return "ok", "完整解锁"
+		}
+	case "disney":
+		text := strings.ToLower(body)
+		if status == 403 || status == 451 || strings.Contains(location, "geo") ||
+			disneyGeoMarker.MatchString(text) || slices.ContainsFunc([]string{"unavailable", "not available", "not%20available", "unsupported"},
+			func(marker string) bool { return strings.Contains(location, marker) || strings.Contains(text, marker) }) {
+			return "restricted", "地区受限"
+		}
+		if status == 200 || streamingRedirect(status, location, "disneyplus.com", disneyRegionPath.MatchString) {
+			return "ok", "可用"
+		}
 	case "custom":
 		// Only the redirect path and query can signal a block page; host names are arbitrary.
 		next := location
@@ -450,29 +519,83 @@ func classifySiteResponse(id string, status int, headers http.Header, body strin
 	return "error", fmt.Sprintf("连接异常（HTTP %d）", status)
 }
 
-func probeRegion(parent context.Context, client *http.Client) string {
-	ctx, cancel := context.WithTimeout(parent, siteProbeTimeout)
+func streamingRedirect(status int, location, domain string, matchPath func(string) bool) bool {
+	if status != 301 && status != 302 && status != 303 && status != 307 && status != 308 {
+		return false
+	}
+	next, err := url.Parse(location)
+	if err != nil || next.Scheme != "" && next.Scheme != "https" {
+		return false
+	}
+	host := next.Hostname()
+	return (host == "" || host == domain || strings.HasSuffix(host, "."+domain)) && matchPath(next.Path)
+}
+
+func siteExitBody(ctx context.Context, client *http.Client, endpoint string, timeout time.Duration) []byte {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.cloudflare.com/cdn-cgi/trace", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil
+	}
 	res, err := client.Do(req)
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return ""
+		return nil
 	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, siteProbeBody))
-	if err != nil {
-		return ""
+	body, err := io.ReadAll(io.LimitReader(res.Body, siteProbeBody+1))
+	if err != nil || len(body) > siteProbeBody {
+		return nil
 	}
+	return body
+}
+
+func probeSiteExit(ctx context.Context, client *http.Client) *siteExitInfo {
+	body := siteExitBody(ctx, client, siteTraceURL, 1500*time.Millisecond)
+	info := &siteExitInfo{}
 	for _, line := range strings.Split(string(body), "\n") {
-		code, ok := strings.CutPrefix(strings.TrimSpace(line), "loc=")
-		if ok && len(code) == 2 && code[0] >= 'A' && code[0] <= 'Z' && code[1] >= 'A' && code[1] <= 'Z' {
-			return code
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch key {
+		case "ip":
+			if addr, err := netip.ParseAddr(value); err == nil && addr.Zone() == "" {
+				info.IP = addr.Unmap().String()
+			}
+		case "loc":
+			if len(value) == 2 && value[0] >= 'A' && value[0] <= 'Z' && value[1] >= 'A' && value[1] <= 'Z' {
+				info.Region = value
+			}
 		}
 	}
-	return ""
+	if info.IP == "" {
+		if info.Region == "" {
+			return nil
+		}
+		return info
+	}
+	var detail struct {
+		Success    bool   `json:"success"`
+		IP         string `json:"ip"`
+		City       string `json:"city"`
+		Connection struct {
+			ISP string `json:"isp"`
+			ASN uint32 `json:"asn"`
+		} `json:"connection"`
+	}
+	body = siteExitBody(ctx, client, siteExitURL, 2500*time.Millisecond)
+	if json.Unmarshal(body, &detail) == nil && detail.Success {
+		// The two requests can follow different routing rules.
+		if addr, err := netip.ParseAddr(detail.IP); err == nil && addr.Unmap().String() == info.IP {
+			info.City = detail.City
+			info.ISP = detail.Connection.ISP
+			if detail.Connection.ASN != 0 {
+				info.ASN = "AS" + strconv.FormatUint(uint64(detail.Connection.ASN), 10)
+			}
+		}
+	}
+	return info
 }
 
 func siteSource(cfg Config, feedID string) string {
@@ -485,6 +608,11 @@ func siteSource(cfg Config, feedID string) string {
 func (s siteRouting) localExit() (string, string) {
 	if s.cfg.Engine == "xray" {
 		if run, ok := s.run.(*xrayRuntime); ok {
+			if run.routing != nil {
+				target := run.routing.resolve(run.routing.policy.main)
+				route := xraySiteRoute(s.cfg, target, "")
+				return route.ExitNode, route.Source
+			}
 			return run.nodeName, siteSource(s.cfg, run.nodeFeed)
 		}
 		return "", ""
@@ -515,6 +643,7 @@ func localSiteRoute(decision ruleDecision, node, source string) siteRoute {
 }
 
 func siteRuleLabel(rule, payload string) string {
+	payload = publicRulePayload(rule, payload)
 	if payload == "" {
 		return rule
 	}
@@ -656,6 +785,7 @@ type siteConnection struct {
 	Host            string    `json:"host"`
 	DestinationPort string    `json:"destination_port,omitempty"`
 	Network         string    `json:"network,omitempty"`
+	Process         string    `json:"process,omitempty"`
 	Upload          int64     `json:"upload"`
 	Download        int64     `json:"download"`
 	Start           time.Time `json:"start"`
@@ -691,7 +821,8 @@ func (a *app) siteConnections(parent context.Context) (siteConnectionsResponse, 
 			result.Connections = append(result.Connections, siteConnection{
 				ID: c.ID, Host: firstName(c.Metadata.Host, c.Metadata.DestinationIP),
 				DestinationPort: clashPort(c.Metadata.DestinationPort), Network: c.Metadata.Network,
-				Upload: c.Upload, Download: c.Download, Start: c.Start,
+				Process: c.processName(),
+				Upload:  c.Upload, Download: c.Download, Start: c.Start,
 				siteRoute: clashConnectionRoute(c, snapshot.clashSource()),
 			})
 		}
