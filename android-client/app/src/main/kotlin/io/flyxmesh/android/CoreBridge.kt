@@ -64,6 +64,27 @@ internal fun freePort(): Int = ServerSocket().use {
     it.localPort
 }
 
+internal fun resolveAvailablePort(preferred: Int, excluding: Set<Int> = emptySet()): Int {
+    if (preferred in 1..65535 && preferred !in excluding) {
+        val available = runCatching {
+            ServerSocket().use { socket ->
+                socket.reuseAddress = false
+                socket.bind(InetSocketAddress(preferred))
+            }
+            ServerSocket().use { socket ->
+                socket.reuseAddress = false
+                socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), preferred))
+            }
+            true
+        }.getOrDefault(false)
+        if (available) return preferred
+    }
+    while (true) {
+        val candidate = freePort()
+        if (candidate !in excluding) return candidate
+    }
+}
+
 internal class ClashClient(
     private val controllerPort: Int,
     private val secret: String,

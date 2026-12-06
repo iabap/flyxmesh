@@ -29,8 +29,11 @@ object FlavorCoreBridge : CoreBridge {
 
     private fun startMihomo(service: FlyxVpnService, config: AppConfig): EngineSession {
         val home = File(service.filesDir, "mihomo").apply { mkdirs() }.absolutePath
-        val port = config.settings.httpPort
-        val controller = freePort()
+        val port = resolveAvailablePort(config.settings.httpPort)
+        if (port != config.settings.httpPort) {
+            FlyxState.log("warn", "端口 ${config.settings.httpPort} 已被占用，Mihomo 已自动切换至端口 $port")
+        }
+        val controller = resolveAvailablePort(0, excluding = setOf(port))
         val secret = UUID.randomUUID().toString()
         var tun: ParcelFileDescriptor? = null
         var kernelStarted = false
@@ -60,15 +63,17 @@ object FlavorCoreBridge : CoreBridge {
             if (Build.VERSION.SDK_INT < 29) throw error
             FlyxState.log("warn", "Mihomo TUN 不可用，切换 HTTP 代理")
         }
-        val compiled = MihomoConfigCompiler.compile(config, port, controller, secret)
+        val fallbackPort = resolveAvailablePort(port)
+        val fallbackController = resolveAvailablePort(0, excluding = setOf(fallbackPort))
+        val compiled = MihomoConfigCompiler.compile(config, fallbackPort, fallbackController, secret)
         Flyxmihomo.start(home, compiled.configuration)
         var httpTun: ParcelFileDescriptor? = null
         try {
-            val api = readyClash(controller, secret, compiled)
-            api.verifyMihomo(port, requiresTun = false)
-            val descriptor = service.openHttpProxy(config, port)
+            val api = readyClash(fallbackController, secret, compiled)
+            api.verifyMihomo(fallbackPort, requiresTun = false)
+            val descriptor = service.openHttpProxy(config, fallbackPort)
             httpTun = descriptor
-            return clashSession(port, "HTTP 代理", api) { try { Flyxmihomo.stop() } finally { descriptor.close() } }
+            return clashSession(fallbackPort, "HTTP 代理", api) { try { Flyxmihomo.stop() } finally { descriptor.close() } }
         } catch (error: Exception) {
             Flyxmihomo.stop()
             httpTun?.close()
@@ -77,13 +82,16 @@ object FlavorCoreBridge : CoreBridge {
     }
 
     private fun startSingbox(service: FlyxVpnService, config: AppConfig): EngineSession {
-        val controller = freePort()
+        val port = resolveAvailablePort(config.settings.httpPort)
+        if (port != config.settings.httpPort) {
+            FlyxState.log("warn", "端口 ${config.settings.httpPort} 已被占用，sing-box 已自动切换至端口 $port")
+        }
+        val controller = resolveAvailablePort(0, excluding = setOf(port))
         val secret = UUID.randomUUID().toString()
-        val port = config.settings.httpPort
         val raw = FlyxState.singboxBody(config.activeFeedID).takeIf { config.activeProfiles.any { node -> node.source == "singbox" } }
         val compiled = SingboxConfigCompiler.compile(config, controller, secret, port, raw)
+        val home = File(service.filesDir, "singbox").apply { mkdirs() }
         if (!initialized) {
-            val home = File(service.filesDir, "singbox").apply { mkdirs() }
             val working = File(home, "working").apply { mkdirs() }
             val temp = File(service.cacheDir, "singbox").apply { mkdirs() }
             Libbox.setup(SetupOptions().apply {
@@ -95,6 +103,7 @@ object FlavorCoreBridge : CoreBridge {
             })
             initialized = true
         }
+        runCatching { File(home, "command.sock").delete() }
         val platform = SingboxPlatform(service, config)
         var server: CommandServer? = null
         try {
@@ -121,18 +130,22 @@ object FlavorCoreBridge : CoreBridge {
 
     private fun startXray(service: FlyxVpnService, config: AppConfig): EngineSession {
         service.requireHttpProxySupport()
-        val port = config.settings.httpPort
-        val compiled = XrayConfigCompiler.compile(config)
+        val httpPort = resolveAvailablePort(config.settings.httpPort)
+        val socksPort = resolveAvailablePort(config.settings.socksPort, excluding = setOf(httpPort))
+        if (httpPort != config.settings.httpPort || socksPort != config.settings.socksPort) {
+            FlyxState.log("warn", "本地端口已被占用，Xray 已自动切换至 HTTP $httpPort / SOCKS $socksPort")
+        }
+        val compiled = XrayConfigCompiler.compile(config, localPort = httpPort, socksPort = socksPort)
         check(config.mode == RoutingMode.DIRECT || compiled.proxyTags.isNotEmpty()) { "没有此内核支持的节点" }
         Flyxxray.start(compiled.configuration)
         val tunnel = try {
-            service.openHttpProxy(config, port)
+            service.openHttpProxy(config, httpPort)
         } catch (error: Exception) {
             Flyxxray.stop()
             throw error
         }
         return object : EngineSession {
-            override val port = config.settings.httpPort
+            override val port = httpPort
             override val transport = "HTTP 代理"
             override fun telemetry(): EngineTelemetry {
                 val counters = Flyxxray.readTraffic()

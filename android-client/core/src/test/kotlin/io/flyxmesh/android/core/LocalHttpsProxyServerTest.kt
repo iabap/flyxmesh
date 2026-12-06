@@ -108,6 +108,19 @@ class LocalHttpsProxyServerTest {
         }
     }
 
+    @Test fun fallsBackToAvailablePortWhenRequestedPortIsOccupied() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { blocker ->
+            val logs = mutableListOf<String>()
+            LocalHttpsProxyServer(AppConfig(mode = RoutingMode.DIRECT), blocker.localPort, logs::add).start().use { proxy ->
+                assertNotEquals(blocker.localPort, proxy.port)
+                assertTrue(proxy.port > 0)
+                assertTrue(logs.any { it.contains("${blocker.localPort}") && it.contains("${proxy.port}") })
+                assertTrue(request(proxy.port, "POST http://127.0.0.1/ HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .startsWith("HTTP/1.1 400"))
+            }
+        }
+    }
+
     private fun request(port: Int, request: String): String = Socket("127.0.0.1", port).use { client ->
         client.soTimeout = 4000
         client.getOutputStream().write(request.toByteArray())

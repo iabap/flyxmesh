@@ -63,18 +63,30 @@ class LocalHttpsProxyServer(
     private val active = ConcurrentHashMap<String, Tracking>()
     private val finished = ConcurrentLinkedDeque<ConnectionRecord>()
     private val rules = RuleEngine(config)
-    private val listener = ServerSocket()
+    @Volatile private var listener = ServerSocket()
     val trafficMeter = TrafficMeter()
     val port get() = listener.localPort
 
     fun start(): LocalHttpsProxyServer {
         check(!closed.get() && running.compareAndSet(false, true))
         try {
-            listener.reuseAddress = true
-            listener.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), requestedPort), 64)
+            val loopback = InetAddress.getByName("127.0.0.1")
+            try {
+                listener.reuseAddress = true
+                listener.bind(InetSocketAddress(loopback, requestedPort), 64)
+            } catch (error: java.net.BindException) {
+                if (requestedPort == 0) throw error
+                runCatching { listener.close() }
+                listener = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(loopback, 0), 64)
+                }
+                log("端口 $requestedPort 已被占用，已自动切换至可用端口 ${listener.localPort}")
+            }
+            val server = listener
             executor.execute {
                 while (running.get()) {
-                    val socket = try { listener.accept() } catch (_: java.net.SocketException) { break }
+                    val socket = try { server.accept() } catch (_: java.net.SocketException) { break }
                     if (slots.tryAcquire()) {
                         if (!register(socket)) {
                             slots.release()
