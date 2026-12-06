@@ -102,6 +102,22 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(try TunnelIPC.Response.decode(response.encoded()), response)
     }
 
+    func testSavingOtherSettingsPreservesAnExternalModeChange() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try SharedStore(directory: directory)
+        let external = try SharedStore(directory: directory)
+
+        var appConfig = try app.loadOrCreateConfig()
+        XCTAssertEqual(appConfig.mode, .rule)
+        try external.saveConfig(AppConfig(mode: .direct))
+        appConfig.theme = .dark
+        let saved = try app.saveConfig(appConfig, preservingMode: true)
+        XCTAssertEqual(saved.mode, .direct)
+        XCTAssertEqual(saved.theme, .dark)
+        XCTAssertEqual(try external.loadOrCreateConfig(), saved)
+    }
+
     func testBoundedLogsAndRedaction() {
         let logger = LogStore()
         for i in 0..<501 { logger.log(.debug, "entry-\(i)") }

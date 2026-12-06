@@ -156,6 +156,15 @@ public enum XrayRuntime {
         #endif
     }
 
+    public static func readTraffic() -> TrafficMeter.Totals? {
+        #if canImport(FlyxCore)
+        guard let counters = FlyxxrayReadTraffic() else { return nil }
+        return .init(uploadedBytes: counters.uploadedBytes, downloadedBytes: counters.downloadedBytes)
+        #else
+        return nil
+        #endif
+    }
+
     public static func testDelay(json: Data, testURL: String, timeoutMS: Int) throws -> Int {
         #if canImport(FlyxCore)
         var error: NSError?

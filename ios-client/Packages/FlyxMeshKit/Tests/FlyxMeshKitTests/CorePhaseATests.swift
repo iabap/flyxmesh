@@ -142,6 +142,10 @@ final class CorePhaseATests: XCTestCase {
         func compile() throws -> (routes: [[String: Any]], outbounds: [[String: Any]]) {
             let json = try jsonObject(XrayConfigCompiler.compile(config: config, feed: feed, httpPort: 6001, socksPort: 6002))
             let inbounds = try XCTUnwrap(json["inbounds"] as? [[String: Any]])
+            let policy = try XCTUnwrap(json["policy"] as? [String: [String: Bool]])
+            XCTAssertNotNil(json["stats"] as? [String: Any])
+            XCTAssertEqual(policy["system"], ["statsInboundUplink": true, "statsInboundDownlink": true])
+            XCTAssertEqual(inbounds.compactMap { $0["tag"] as? String }, ["http", "socks"])
             XCTAssertEqual(inbounds.compactMap { $0["port"] as? Int }, [6001, 6002])
             XCTAssertEqual(inbounds.compactMap { $0["listen"] as? String }, ["127.0.0.1", "127.0.0.1"])
             let routing = try XCTUnwrap(json["routing"] as? [String: Any])

@@ -64,6 +64,9 @@ def list_configs(name, common):
             if variant == "Debug":
                 settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = "DEBUG"
                 settings["ONLY_ACTIVE_ARCH"] = "YES"
+        if name == "FlyxMeshWidget":
+            settings["SWIFT_OPTIMIZATION_LEVEL"] = "-Osize"
+            settings["ENABLE_DEBUG_DYLIB"] = "NO"
         configs.append(add(f"{name}:{variant}", "XCBuildConfiguration", buildSettings=settings, name=variant))
     return add(f"{name}:configs", "XCConfigurationList", buildConfigurations=configs,
                defaultConfigurationIsVisible=0, defaultConfigurationName="Release")
@@ -104,7 +107,7 @@ def source_group(path, target):
 
 
 def release_versions():
-    version = os.environ.get("APP_VERSION", "1.1.0").removeprefix("v")
+    version = os.environ.get("APP_VERSION", "1.2.0").removeprefix("v")
     build_number = os.environ.get("APP_BUILD_NUMBER", "1")
     if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
         raise SystemExit("APP_VERSION must be X.Y.Z (optionally prefixed with v)")
@@ -127,7 +130,10 @@ def project(version, build_number):
                          includeInIndex=0, path="FlyxMeshWidget.appex", sourceTree="BUILT_PRODUCTS_DIR")
     products = add("group:Products", "PBXGroup", children=[app_product, tunnel_product, widget_product],
                    name="Products", sourceTree="<group>")
-    main = add("group:Main", "PBXGroup", children=[app_group, tunnel_group, widget_group, products],
+    shared_lock = add("file:SharedStateLock", "PBXFileReference", lastKnownFileType="sourcecode.swift",
+                      path="Packages/FlyxMeshKit/Sources/FlyxMeshKit/Storage/SharedStateLock.swift",
+                      sourceTree="SOURCE_ROOT")
+    main = add("group:Main", "PBXGroup", children=[app_group, tunnel_group, widget_group, shared_lock, products],
                sourceTree="<group>")
 
     def file_build(target, name, ref, **settings):
@@ -158,6 +164,7 @@ def project(version, build_number):
         if is_extension:
             settings["APPLICATION_EXTENSION_API_ONLY"] = "YES"
         else:
+            settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = "$(inherited) FLYXMESH_APP"
             settings["ASSETCATALOG_COMPILER_APPICON_NAME"] = "AppIcon"
             settings["ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME"] = "AccentColor"
         return add(f"target:{name}", "PBXNativeTarget", buildConfigurationList=list_configs(name, settings),
@@ -169,9 +176,14 @@ def project(version, build_number):
                    productType=f"com.apple.product-type.{'app-extension' if is_extension else 'application'}")
 
     project_id = Ref(hashlib.sha256(b"project").hexdigest()[:24].upper())
+    activity_attributes = widget_files["FlyxMeshActivityAttributes.swift"]
+    tunnel_sources = {**tunnel_files, "FlyxMeshActivityAttributes.swift": activity_attributes}
     tunnel = native_target("FlyxMeshTunnel", "TunnelExtension", "io.flyxmesh.ios.tunnel",
-                           tunnel_files, tunnel_product, True)
-    widget_sources = dict(widget_files, **{"FlyxBrandMark.swift": app_files["Theme/FlyxBrandMark.swift"]})
+                           tunnel_sources, tunnel_product, True)
+    widget_sources = {
+        **widget_files, "FlyxBrandMark.swift": app_files["Theme/FlyxBrandMark.swift"],
+        "SharedStateLock.swift": shared_lock,
+    }
     widget = native_target("FlyxMeshWidget", "WidgetExtension", "io.flyxmesh.ios.widget",
                            widget_sources, widget_product, True, link_kit=False)
     dependencies = []
@@ -183,7 +195,14 @@ def project(version, build_number):
         embed_files.append(file_build("App", f"Embed{key}", product, ATTRIBUTES=["RemoveHeadersOnCopy"]))
     embed = phase("EmbedTunnel", "PBXCopyFilesBuildPhase", embed_files, dstPath="", dstSubfolderSpec=13,
                   name="Embed App Extensions")
-    app_sources = dict(app_files, **{"ToggleProxyIntent.swift": widget_files["ToggleProxyIntent.swift"]})
+    app_sources = {
+        **app_files,
+        "ToggleProxyIntent.swift": widget_files["ToggleProxyIntent.swift"],
+        "WidgetStore.swift": widget_files["WidgetStore.swift"],
+        "SharedStateLock.swift": shared_lock,
+        "FlyxMeshActivityAttributes.swift": activity_attributes,
+        "TunnelActivityState.swift": tunnel_files["TunnelActivityState.swift"],
+    }
     app = native_target("FlyxMesh", "App", "io.flyxmesh.ios", app_sources, app_product, False, dependencies, [embed])
 
     settings = {

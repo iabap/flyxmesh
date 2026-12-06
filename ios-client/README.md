@@ -11,7 +11,14 @@ FlyxMesh 的 SwiftUI 客户端，支持 iOS 17 及以上版本。可在「概览
 
 节点列表、策略组和多节点对比随内核切换。运行中的 Mihomo 和 sing-box 可通过隧道内控制器直接测速，其他节点可使用独立的诊断代理进行延迟、带宽和可用性测试。
 
-主屏幕小组件可查看连接状态、当前节点、内核和模式，并快速连接或断开。中号小组件还会在系统刷新时读取最近的上下行速率和订阅剩余流量。锁定屏幕提供圆形状态和矩形节点摘要。安装后请先在 App 中完成首次 VPN 连接，再使用小组件开关。iOS 17 至 26 上，小组件会同时打开 App。
+## 主屏幕、控制中心与实时活动
+
+- 长按主屏幕即可添加 **FlyxMesh 小组件**。点按小号小组件的内核与模式标签，可依次切换「规则 → 全局 → 直连」。中号小组件可直接点按三个模式按钮。连接后显示连接时长和最新上下行速率，中号还显示本次会话的累计流量及订阅配额。点按速率可请求立即刷新，自动刷新由系统安排。锁定屏幕提供圆形状态和矩形节点摘要。
+- 在 **控制中心（iOS 18+）** 的编辑界面搜索 FlyxMesh，添加「连接」「分流」或「快捷入口」。在编辑模式点按已添加的控件，可选择循环或固定分流模式，也可设置快捷入口为概览、节点或连通检测。
+- 在「更多 → 连接与内核」可设置 **实时活动与灵动岛**（默认开启）。连接后，锁定屏幕实时活动和支持的 iPhone 灵动岛显示上下行速率，展开后可直接切换分流模式。隧道约每 2 秒提交速率，显示时机由 iOS 决定。
+- 首次打开 FlyxMesh 后，长按 **App 图标** 即可连接或断开代理，也可直接选择「规则分流」「全局代理」或「全局直连」。
+
+请先在 App 内完成首次 VPN 连接，再使用主屏幕小组件或控制中心开关。在 iOS 17 至 26 上，主屏幕小组件的连接开关会同时打开 App。
 
 ## 构建
 
@@ -52,8 +59,8 @@ xcodebuild -project ios-client/FlyxMesh.xcodeproj -scheme FlyxMesh \
 在仓库根目录运行以下命令。完整版会复用本地 `FlyxCore.xcframework`，缺失时调用 `scripts/build-flyxcore.sh` 构建。可用 `--skip-core-build` 要求使用现有 FlyxCore（旧参数 `--skip-libbox-build` 也可用），用 `--output-dir` 指定输出路径（默认 `ios-client/dist`）。
 
 ```sh
-bash ios-client/scripts/build-ipa.sh --version v1.1.0 --build-number 1
-bash ios-client/scripts/build-ipa.sh --version v1.1.0 --https-only
+bash ios-client/scripts/build-ipa.sh --version v1.2.0 --build-number 1
+bash ios-client/scripts/build-ipa.sh --version v1.2.0 --https-only
 ```
 
 GitHub Releases 中 `ios-v*` 版本提供完整版 `FlyxMesh-ios-vX.Y.Z.ipa`、内置 HTTPS 版 `FlyxMesh-ios-vX.Y.Z-https-only.ipa` 和 `SHA256SUMS.txt`。两个 IPA 都是 iOS 17 及以上 arm64 真机的未签名包。下载后可在文件所在目录运行 `shasum -a 256 -c SHA256SUMS.txt`。
@@ -72,7 +79,7 @@ GitHub Releases 中 `ios-v*` 版本提供完整版 `FlyxMesh-ios-vX.Y.Z.ipa`、�
 
 在桌面 FlyxMesh 导出 `flyxmesh-backup` v1 JSON，用 AirDrop 或「文件」传到 iPhone，然后在「订阅 → 备份与维护」导入。包含凭据的备份可迁移手动节点和在线订阅地址，导入后会拉取订阅节点。备份中的凭据为明文。离线订阅请在「离线导入」重新选择原始文件。备份会保留兼容的桌面内核偏好。
 
-也可使用 `flyxmesh://import?url=...` 打开「订阅」并预填已做 URL 编码的订阅地址。
+也可使用 `flyxmesh://import?url=...` 打开「订阅」并预填已做 URL 编码的订阅地址。使用 `flyxmesh://overview`、`flyxmesh://nodes` 或 `flyxmesh://diagnostics` 可直接打开对应页面，使用 `flyxmesh://mode?value=rule` 可切换模式（也支持 `global` 和 `direct`）。
 
 ## 构建 FlyxCore
 
@@ -82,4 +89,4 @@ GitHub Releases 中 `ios-v*` 版本提供完整版 `FlyxMesh-ios-vX.Y.Z.ipa`、�
 bash ios-client/scripts/build-flyxcore.sh
 ```
 
-脚本构建 iOS 真机和 iOS Simulator 切片，输出到 `ios-client/Packages/FlyxMeshKit/FlyxCore.xcframework`。Swift 包会优先使用该框架。已打开 Xcode 项目时，重新打开项目以刷新包图。完整版包含 Mihomo、sing-box 和 Xray 的隧道及独立诊断运行时。
+脚本构建 iOS 真机和 iOS Simulator 切片，输出到 `ios-client/Packages/FlyxMeshKit/FlyxCore.xcframework`。Swift 包会优先使用该框架。升级到 v1.2.0 时，请重新构建旧版 FlyxCore，以加入 Xray 上下行流量计数。已打开 Xcode 项目时，重新打开项目以刷新包图。完整版包含 Mihomo、sing-box 和 Xray 的隧道及独立诊断运行时。

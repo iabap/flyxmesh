@@ -1,8 +1,9 @@
+import CoreFoundation
 import Foundation
 
-/// Lightweight App Group reader for FlyxMeshWidget so the widget extension does not
-/// statically link FlyxCore (keeping binary size < 1 MB and memory well under iOS's 30 MB widget limit).
+/// Lightweight App Group state access for widgets and their intents.
 enum WidgetStore {
+    static let configChangedNotification = "io.flyxmesh.ios.configChanged"
     static let defaultAppGroup = "group.io.flyxmesh.ios"
 
     struct Snapshot: Decodable {
@@ -13,6 +14,13 @@ enum WidgetStore {
             let downloadedBytes: Int64
         }
 
+        struct Totals: Decodable {
+            let uploadedBytes: Int64
+            let downloadedBytes: Int64
+        }
+
+        let startedAt: Date?
+        let totals: Totals?
         let state: State
         let engine: String
         let mode: String
@@ -96,6 +104,57 @@ enum WidgetStore {
         let config = (try? Data(contentsOf: dir.appendingPathComponent("config.json")))
             .flatMap { try? decoder.decode(Config.self, from: $0) } ?? Config()
         return (snapshot, config)
+    }
+
+    @discardableResult
+    static func updateMode(_ mode: String) -> String? {
+        guard ["rule", "global", "direct"].contains(mode) else { return nil }
+        return changeMode { _ in mode }
+    }
+
+    @discardableResult
+    static func cycleMode() -> String {
+        changeMode { current in
+            switch current {
+            case "rule": "global"
+            case "global": "direct"
+            default: "rule"
+            }
+        } ?? load().1.mode
+    }
+
+    private static func changeMode(_ select: (String) -> String) -> String? {
+        guard let directory = sharedDirectory() else { return nil }
+        let configURL = directory.appendingPathComponent("config.json")
+        let snapshotURL = directory.appendingPathComponent("tunnel.json")
+        let mode = try? SharedStateLock.withLock(in: directory) {
+            var config = try readObject(configURL)
+            let mode = select(config["mode"] as? String ?? "rule")
+            config["mode"] = mode
+            try writeObject(config, to: configURL)
+            if var snapshot = try? readObject(snapshotURL) {
+                snapshot["mode"] = mode
+                try? writeObject(snapshot, to: snapshotURL)
+            }
+            return mode
+        }
+        if mode != nil {
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName(configChangedNotification as CFString), nil, nil, true)
+        }
+        return mode
+    }
+
+    private static func readObject(_ url: URL) throws -> [String: Any] {
+        guard let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return object
+    }
+
+    private static func writeObject(_ object: [String: Any], to url: URL) throws {
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     static func engineShortTitle(_ raw: String) -> String {

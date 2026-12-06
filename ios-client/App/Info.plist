@@ -42,6 +42,45 @@
 	<string>扫描节点分享链接或订阅二维码。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接局域网代理节点并检测本地服务。</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<!-- UIKit reserves the first slots for static shortcuts. Register all four
+	     dynamically so the connection item can keep the first slot. -->
+	<key>FlyxMeshShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>io.flyxmesh.shortcut.toggle</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>连接 / 断开代理</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>power</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>io.flyxmesh.shortcut.mode.rule</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>规则分流</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>arrow.triangle.branch</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>io.flyxmesh.shortcut.mode.global</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>全局代理</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>globe</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>io.flyxmesh.shortcut.mode.direct</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>全局直连</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>arrow.forward</string>
+		</dict>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

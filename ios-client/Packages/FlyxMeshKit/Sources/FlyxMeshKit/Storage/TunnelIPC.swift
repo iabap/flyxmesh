@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 public struct TunnelSnapshot: Codable, Equatable, Sendable {
@@ -36,6 +37,27 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
 }
 
 public enum TunnelIPC {
+    public static let configChangedNotification = "io.flyxmesh.ios.configChanged"
+
+    public final class ConfigObserver: @unchecked Sendable {
+        private let onChange: @Sendable () -> Void
+
+        public init(onChange: @escaping @Sendable () -> Void) {
+            self.onChange = onChange
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                Unmanaged.passUnretained(self).toOpaque(), { _, observer, _, _, _ in
+                    guard let observer else { return }
+                    Unmanaged<ConfigObserver>.fromOpaque(observer).takeUnretainedValue().onChange()
+                }, configChangedNotification as CFString, nil, .deliverImmediately)
+        }
+
+        deinit {
+            CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
+                Unmanaged.passUnretained(self).toOpaque(),
+                CFNotificationName(configChangedNotification as CFString), nil)
+        }
+    }
+
     public struct Request: Codable, Equatable, Sendable {
         public enum Command: String, Codable, Sendable {
             case status, reloadConfig, switchNode, setMode, recentConnections, logs, testDelay

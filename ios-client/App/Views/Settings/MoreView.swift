@@ -59,6 +59,9 @@ struct MoreView: View {
                 if store.tunnel.isSimulatorLocalMode {
                     Text("按需 VPN 仅在真机可用。").font(.caption).foregroundStyle(FlyxTheme.textMuted)
                 }
+                Toggle("实时活动与灵动岛", isOn: Binding(get: { store.liveActivityEnabled }, set: store.setLiveActivityEnabled))
+                    .font(.subheadline)
+                    .accessibilityIdentifier("more.liveActivity")
             }
             FlyxCard {
                 FlyxSectionTitle("外观主题")

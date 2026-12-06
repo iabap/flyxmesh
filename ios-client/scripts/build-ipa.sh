@@ -7,7 +7,7 @@ Usage: build-ipa.sh [--version vX.Y.Z] [--build-number N] [--https-only]
                     [--skip-core-build | --skip-libbox-build] [--output-dir DIR]
 
 Build an unsigned Release IPA for iOS devices. The default build includes FlyxCore (Mihomo, sing-box and Xray).
-Defaults: version v1.1.0, build number 1, output directory ios-client/dist.
+Defaults: version v1.2.0, build number 1, output directory ios-client/dist.
 EOF
 }
 
@@ -17,7 +17,7 @@ fail() {
 }
 
 ios_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-version=v1.1.0
+version=v1.2.0
 build_number=1
 https_only=false
 skip_core_build=false
@@ -51,13 +51,14 @@ if [[ "$https_only" == true ]]; then
     suffix="-https-only"
 else
     for candidate in "$package_dir/FlyxCore.xcframework" "$package_dir/build/FlyxCore.xcframework"; do
-        if [[ -f "$candidate/Info.plist" ]]; then
+        if [[ -f "$candidate/Info.plist" ]] &&
+            grep -Fq FlyxxrayReadTraffic "$candidate/ios-arm64/FlyxCore.framework/Headers/Flyxxray.objc.h" 2>/dev/null; then
             core_framework="$candidate"
             break
         fi
     done
     if [[ -z "$core_framework" ]]; then
-        [[ "$skip_core_build" == false ]] || fail 'FlyxCore.xcframework is missing. Run scripts/build-flyxcore.sh or use --https-only.'
+        [[ "$skip_core_build" == false ]] || fail 'FlyxCore.xcframework is missing or outdated. Run scripts/build-flyxcore.sh or use --https-only.'
         core_framework="$package_dir/FlyxCore.xcframework"
         bash "$ios_dir/scripts/build-flyxcore.sh" "$core_framework"
         [[ -f "$core_framework/Info.plist" ]] || fail 'FlyxCore build did not produce an XCFramework'

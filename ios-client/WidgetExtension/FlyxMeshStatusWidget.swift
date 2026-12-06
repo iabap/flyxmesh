@@ -7,7 +7,7 @@ struct FlyxMeshStatusWidget: Widget {
             StatusView(entry: entry)
         }
         .configurationDisplayName("FlyxMesh")
-        .description("查看代理状态、当前节点和订阅流量，在主屏幕快速连接。")
+        .description("查看连接和流量，在主屏幕连接代理或切换分流模式。")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular])
     }
 }
@@ -36,16 +36,19 @@ private struct StatusEntry: TimelineEntry {
         return config.activeProfile?.name ?? "未选择节点"
     }
 
-    var engineAndMode: String {
-        let engine = connected ? snapshot?.engine ?? config.engine : config.engine
-        let mode = connected ? snapshot?.mode ?? config.mode : config.mode
-        return "\(WidgetStore.engineShortTitle(engine)) · \(WidgetStore.modeTitle(mode))"
+    var engine: String {
+        WidgetStore.engineShortTitle(connected ? snapshot?.engine ?? config.engine : config.engine)
     }
 
-    var sample: WidgetStore.Snapshot.Sample? {
-        guard connected, let latest = snapshot?.samples.last, date.timeIntervalSince(latest.date) < 15 else { return nil }
-        return latest
+    var mode: WidgetRoutingMode {
+        let raw = connected ? snapshot?.mode ?? config.mode : config.mode
+        return WidgetRoutingMode(rawValue: raw) ?? .rule
     }
+    var modeTitle: String { WidgetStore.modeTitle(mode.rawValue) }
+
+    var startedAt: Date? { connected ? snapshot?.startedAt : nil }
+    var sample: WidgetStore.Snapshot.Sample? { connected ? snapshot?.samples.last : nil }
+    var totals: WidgetStore.Snapshot.Totals? { connected ? snapshot?.totals : nil }
 
     var quota: (usedFraction: Double, remainingGB: Double)? {
         let feed = connected ? snapshot?.activeFeedID.flatMap { id in config.feeds.first { $0.id == id } } : config.activeFeed
@@ -67,7 +70,7 @@ private struct StatusProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<StatusEntry>) -> Void) {
         let entry = current()
-        completion(Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(5 * 60))))
+        completion(Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(15 * 60))))
     }
 
     private func current() -> StatusEntry {
@@ -82,46 +85,60 @@ private struct StatusView: View {
 
     let entry: StatusEntry
 
-    private var accent: Color { adaptive(0x2855B3, 0xA6BCFF) }
-    private var green: Color { adaptive(0x18714A, 0x84D7AC) }
-    private var surface: Color { adaptive(0xFCFCFD, 0x232831) }
+    private var accent: Color { colorScheme == .dark ? Color(red: 0.65, green: 0.74, blue: 1) : .widgetCobalt }
+    private var green: Color { colorScheme == .dark ? .widgetMint : Color(red: 0.09, green: 0.44, blue: 0.29) }
     private var statusColor: Color { entry.connected ? green : .secondary }
 
     var body: some View {
         Group {
             switch family {
-            case .accessoryCircular:
-                circular
-            case .accessoryRectangular:
-                rectangular
-            case .systemMedium:
-                medium
-            default:
-                small
+            case .accessoryCircular: circular
+            case .accessoryRectangular: rectangular
+            case .systemMedium: medium
+            default: small
             }
         }
         .containerBackground(for: .widget) {
-            if family == .accessoryCircular || family == .accessoryRectangular { Color.clear }
-            else { surface }
+            if family == .accessoryCircular || family == .accessoryRectangular {
+                Color.clear
+            } else {
+                colorScheme == .dark ? Color(red: 0.14, green: 0.16, blue: 0.19) : Color(red: 0.99, green: 0.99, blue: 1)
+            }
         }
     }
 
     private var small: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
-                FlyxBrandMark(color: accent).frame(width: 26, height: 26)
+                FlyxBrandMark(color: accent).frame(width: 23, height: 23)
                 Spacer(minLength: 0)
-                statusPill
+                statusPill(withTimer: true)
             }
             Spacer(minLength: 0)
             nodeName
-            engineCapsule
+            Button(intent: CycleRoutingModeIntent()) {
+                badge("\(entry.engine) · \(entry.modeTitle)", symbol: entry.mode.symbol)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("循环切换规则、全局、直连")
             Spacer(minLength: 0)
-            #if targetEnvironment(simulator)
-            toggleLabel
-            #else
-            toggleButton
-            #endif
+            HStack(spacing: 6) {
+                toggleButton(compact: entry.connected)
+                if entry.connected {
+                    Button(intent: RefreshWidgetIntent()) {
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text("↑ \(WidgetTraffic.rate(entry.sample?.uploadedBytes))")
+                            Text("↓ \(WidgetTraffic.rate(entry.sample?.downloadedBytes))")
+                        }
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("刷新流量")
+                }
+            }
         }
         #if targetEnvironment(simulator)
         .widgetURL(ToggleProxyIntent.simulatorURL)
@@ -129,62 +146,68 @@ private struct StatusView: View {
     }
 
     private var medium: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 4) {
-                    FlyxBrandMark(color: accent).frame(width: 24, height: 24)
-                    Text("FlyxMesh").font(.subheadline.weight(.bold))
-                }
-                statusPill
-                nodeName
-                engineCapsule
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                FlyxBrandMark(color: accent).frame(width: 23, height: 23)
+                Text("FlyxMesh").font(.subheadline.weight(.bold))
                 Spacer(minLength: 0)
-                #if targetEnvironment(simulator)
-                Link(destination: ToggleProxyIntent.simulatorURL) { toggleLabel }
-                    .buttonStyle(.plain)
-                #else
-                toggleButton
-                #endif
+                connectionTimer
+                statusPill()
+                toggleButton(compact: true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Divider()
-            VStack(alignment: .leading, spacing: 7) {
-                rate("arrow.up", bytes: entry.sample?.uploadedBytes, tone: green)
-                rate("arrow.down", bytes: entry.sample?.downloadedBytes, tone: accent)
-                Spacer(minLength: 1)
-                if let quota = entry.quota {
-                    Text("剩余 \(quota.remainingGB, format: .number.precision(.fractionLength(0...1))) GB")
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    ProgressView(value: quota.usedFraction)
-                        .progressViewStyle(.linear)
-                        .tint(accent)
-                        .accessibilityLabel("已用订阅流量")
-                } else {
-                    Label("规则分流 · LAN 保护", systemImage: "checkmark.shield")
-                        .font(.caption2).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    nodeName
+                    badge(entry.engine)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                VStack(spacing: 3) {
+                    if entry.connected {
+                        Button(intent: RefreshWidgetIntent()) {
+                            WidgetTraffic(
+                                upload: entry.sample?.uploadedBytes, download: entry.sample?.downloadedBytes,
+                                totalUp: entry.totals?.uploadedBytes, totalDown: entry.totals?.downloadedBytes,
+                                accent: accent
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("刷新流量")
+                    }
+                    if let quota = entry.quota {
+                        HStack(spacing: 4) {
+                            Text("剩余 \(quota.remainingGB, format: .number.precision(.fractionLength(0...1))) GB")
+                                .font(.system(size: 9, weight: .medium))
+                                .lineLimit(1)
+                            ProgressView(value: quota.usedFraction)
+                                .tint(accent)
+                                .accessibilityLabel("已用订阅流量")
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 4)
+            .frame(maxHeight: .infinity)
+            WidgetModePicker(selected: entry.mode, accent: accent)
         }
     }
 
     private var circular: some View {
         ZStack {
             AccessoryWidgetBackground()
-            Circle().trim(from: 0, to: entry.connected ? 1 : 0.25)
-                .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .padding(3)
-                .widgetAccentable()
-            Image(systemName: entry.connected ? "checkmark.shield" : "shield")
-                .font(.system(size: 23, weight: .medium))
-            FlyxBrandMark(color: .primary).frame(width: 10, height: 10)
-                .offset(y: entry.connected ? 13 : 0)
+            VStack(spacing: 1) {
+                Image(systemName: entry.connected ? "checkmark.shield" : "shield")
+                    .font(.system(size: 15, weight: .medium))
+                    .widgetAccentable()
+                Text(entry.modeTitle).font(.system(size: 10, weight: .semibold))
+                Text(entry.nodeName)
+                    .font(.system(size: 8))
+                    .lineLimit(1)
+            }
+            .padding(6)
         }
-        .accessibilityLabel("FlyxMesh · \(entry.status)")
+        .accessibilityLabel("FlyxMesh · \(entry.status) · \(entry.nodeName) · \(entry.modeTitle)")
     }
 
     private var rectangular: some View {
@@ -193,19 +216,33 @@ private struct StatusView: View {
                 .font(.caption.weight(.bold))
                 .widgetAccentable()
             nodeName
-            Text(entry.engineAndMode).font(.caption2)
+            Text("\(entry.engine) · \(entry.modeTitle)").font(.caption2)
         }
         .lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var statusPill: some View {
-        HStack(spacing: 4) {
-            Circle().fill(statusColor).frame(width: 5, height: 5)
-            Text(entry.status).font(.caption2.weight(.semibold))
+    @ViewBuilder
+    private var connectionTimer: some View {
+        if let startedAt = entry.startedAt {
+            Text(startedAt, style: .timer)
+                .font(.caption2.monospacedDigit())
+                .multilineTextAlignment(.center)
+                .frame(minWidth: 28, idealWidth: 34, maxWidth: 42)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .accessibilityLabel("连接时长")
+        }
+    }
+
+    private func statusPill(withTimer: Bool = false) -> some View {
+        HStack(spacing: 3) {
+            Circle().fill(statusColor).frame(width: 4, height: 4)
+            Text(entry.status).font(.caption2.weight(.semibold)).fixedSize()
+            if withTimer { connectionTimer }
         }
         .foregroundStyle(statusColor)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 5)
         .padding(.vertical, 3)
         .background(statusColor.opacity(0.12), in: Capsule())
     }
@@ -214,60 +251,122 @@ private struct StatusView: View {
         Text(entry.nodeName)
             .font(.subheadline.weight(.semibold))
             .lineLimit(1)
-            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var engineCapsule: some View {
-        Text(entry.engineAndMode)
-            .font(.caption2.weight(.medium))
-            .lineLimit(1)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .foregroundStyle(accent)
-            .background(accent.opacity(0.10), in: Capsule())
+    private func badge(_ title: String, symbol: String? = nil) -> some View {
+        HStack(spacing: 3) {
+            if let symbol { Image(systemName: symbol) }
+            Text(title)
+        }
+        .font(.caption2.weight(.medium))
+        .lineLimit(1)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .foregroundStyle(accent)
+        .background(accent.opacity(0.10), in: Capsule())
     }
 
-    #if !targetEnvironment(simulator)
-    private var toggleButton: some View {
+    private func toggleButton(compact: Bool) -> some View {
         Group {
-            #if compiler(>=6.4)
-            if #available(iOS 27, *) {
-                Button(intent: BackgroundToggleProxyIntent()) { toggleLabel }
+            #if targetEnvironment(simulator)
+            if family == .systemSmall {
+                toggleLabel(compact: compact)
             } else {
-                Button(intent: ToggleProxyIntent()) { toggleLabel }
+                Link(destination: ToggleProxyIntent.simulatorURL) { toggleLabel(compact: compact) }
+            }
+            #elseif compiler(>=6.4)
+            if #available(iOS 27, *) {
+                Button(intent: BackgroundToggleProxyIntent()) { toggleLabel(compact: compact) }
+            } else {
+                Button(intent: ToggleProxyIntent()) { toggleLabel(compact: compact) }
             }
             #else
-            Button(intent: ToggleProxyIntent()) { toggleLabel }
+            Button(intent: ToggleProxyIntent()) { toggleLabel(compact: compact) }
             #endif
         }
         .buttonStyle(.plain)
         .disabled(entry.busy)
+        .accessibilityLabel(entry.connected ? "断开代理" : "连接代理")
     }
-    #endif
 
-    private var toggleLabel: some View {
+    private func toggleLabel(compact: Bool) -> some View {
         let tone = entry.connected ? green : accent
-        return Label(entry.connected ? "断开" : "连接", systemImage: "power")
-            .font(.caption.weight(.semibold))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 5)
-            .foregroundStyle(tone)
-            .background(tone.opacity(0.14), in: Capsule())
+        return HStack(spacing: 4) {
+            Image(systemName: "power")
+            if !compact { Text(entry.connected ? "断开" : "连接") }
+        }
+        .font(.caption.weight(.semibold))
+        .frame(minWidth: 24, maxWidth: compact ? 28 : .infinity)
+        .padding(.vertical, 4)
+        .foregroundStyle(tone)
+        .background(tone.opacity(0.14), in: Capsule())
     }
+}
 
-    private func rate(_ symbol: String, bytes: Int64?, tone: Color) -> some View {
-        let value = bytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) + "/s" } ?? "—"
-        return Label {
-            Text(value).font(.caption.monospacedDigit().weight(.semibold)).lineLimit(1)
-        } icon: {
-            Image(systemName: symbol).font(.caption2.weight(.bold)).foregroundStyle(tone)
+extension Color {
+    static var widgetCobalt: Self { Color(red: 0.157, green: 0.333, blue: 0.702) }
+    static var widgetMint: Self { Color(red: 0.518, green: 0.843, blue: 0.675) }
+}
+
+struct WidgetModePicker: View {
+    let selected: WidgetRoutingMode
+    let accent: Color
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(WidgetRoutingMode.allCases, id: \.self) { mode in
+                Button(intent: SetRoutingModeIntent(mode: mode)) {
+                    Label(WidgetStore.modeTitle(mode.rawValue), systemImage: mode.symbol)
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                        .foregroundStyle(selected == mode ? Color.white : .primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .background(selected == mode ? Color.widgetCobalt : accent.opacity(0.08), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected == mode ? .isSelected : [])
+            }
+        }
+    }
+}
+
+struct WidgetTraffic: View {
+    let upload: Int64?
+    let download: Int64?
+    let totalUp: Int64?
+    let totalDown: Int64?
+    let accent: Color
+
+    var body: some View {
+        HStack(spacing: 6) {
+            metric("↑", rate: upload, total: totalUp)
+            metric("↓", rate: download, total: totalDown)
         }
     }
 
-    private func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
-        let value = colorScheme == .dark ? dark : light
-        return Color(red: Double(value >> 16) / 255,
-                     green: Double((value >> 8) & 255) / 255,
-                     blue: Double(value & 255) / 255)
+    private func metric(_ arrow: String, rate: Int64?, total: Int64?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text("\(arrow) \(Self.rate(rate))")
+                .font(.caption2.monospacedDigit().weight(.bold))
+                .foregroundStyle(accent)
+            Text("\(arrow) \(Self.amount(total))")
+                .font(.system(size: 9, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    static func rate(_ bytes: Int64?) -> String {
+        guard let bytes, bytes > 0 else { return "0 KB/s" }
+        return amount(bytes) + "/s"
+    }
+
+    private static func amount(_ bytes: Int64?) -> String {
+        guard let bytes else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
     }
 }

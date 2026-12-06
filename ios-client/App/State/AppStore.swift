@@ -2,9 +2,6 @@ import FlyxMeshKit
 import Foundation
 import Network
 import Observation
-#if canImport(WidgetKit)
-import WidgetKit
-#endif
 
 enum FlyxTab: String {
     case overview, nodes, diagnostics, subscriptions, more
@@ -23,6 +20,7 @@ enum NodeFeedFilter: Hashable {
 @MainActor @Observable
 final class AppStore {
     private(set) var config = AppConfig()
+    private(set) var liveActivityEnabled = UserDefaults.standard.object(forKey: LiveActivityManager.preferenceKey) as? Bool ?? true
     let tunnel: TunnelController
     let logStore: LogStore
 
@@ -55,6 +53,9 @@ final class AppStore {
     private var logsClearedAt = UserDefaults.standard.object(forKey: "logsClearedAt") as? Date ?? .distantPast
 
     @ObservationIgnored private let shared: SharedStore?
+    @ObservationIgnored private let liveActivity = LiveActivityManager()
+    @ObservationIgnored private var configObserver: TunnelIPC.ConfigObserver?
+    @ObservationIgnored private var isForeground = false
     @ObservationIgnored private let subscriptions = SubscriptionService()
     @ObservationIgnored private let diagnostics = DiagnosticsService()
     @ObservationIgnored private let nodeDiagnostics: NodeDiagnosticCore
@@ -92,7 +93,7 @@ final class AppStore {
         do {
             let store = try SharedStore()
             shared = store
-            do { config = try store.loadConfig() }
+            do { config = try store.loadOrCreateConfig() }
             catch { logStore.log(.error, "读取配置失败 · \(error.localizedDescription)") }
         } catch {
             shared = nil
@@ -101,9 +102,13 @@ final class AppStore {
         tunnel = TunnelController(shared: shared, logs: logStore)
         nodeDiagnostics = NodeDiagnosticCore(shared: shared)
         localLogs = logStore.entries
+        configObserver = TunnelIPC.ConfigObserver { [weak self] in
+            Task { @MainActor [weak self] in self?.refreshSharedConfig() }
+        }
     }
 
     func run() async {
+        await tunnel.refreshConnectionState()
         async let updates: Void = tunnel.runUpdates()
         async let scheduledWork: Void = runScheduledWork()
         var widgetState: (TunnelSnapshot.State, ProxyEngine, RoutingMode, String?, String?, String?)?
@@ -112,13 +117,46 @@ final class AppStore {
             let next = (snapshot.state, snapshot.engine, snapshot.mode, snapshot.activeNodeID, snapshot.activeNodeName, snapshot.activeFeedID)
             if widgetState.map({ $0 == next }) != true {
                 widgetState = next
-                reloadWidgets()
+                QuickActionBridge.updateMenu(connected: snapshot.state == .running)
+                reloadProxyWidgets()
+            }
+            if isForeground {
+                await liveActivity.synchronize(snapshot, enabled: liveActivityEnabled)
             }
             localLogs = logStore.entries
             do { try await Task.sleep(for: .seconds(1)) }
             catch { break }
         }
         _ = await (updates, scheduledWork)
+    }
+
+    func setForeground(_ active: Bool) {
+        isForeground = active
+        if active { refreshSharedConfig() }
+    }
+
+    func setLiveActivityEnabled(_ enabled: Bool) {
+        liveActivityEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: LiveActivityManager.preferenceKey)
+        Task {
+            await liveActivity.synchronize(tunnel.snapshot, enabled: liveActivityEnabled)
+        }
+    }
+
+    private func refreshSharedConfig() {
+        do {
+            guard let next = try shared?.loadConfig(), next != config else { return }
+            adoptConfig(next)
+            #if targetEnvironment(simulator)
+            Task { await tunnel.updateConfig(config) }
+            #endif
+        } catch { logStore.log(.warning, "读取配置失败 · \(error.localizedDescription)") }
+    }
+
+    func toggleShortcutConnection(to enabled: Bool? = nil) async {
+        await tunnel.refreshConnectionState()
+        guard enabled != tunnel.isRunning else { return }
+        await toggleConnection()
     }
 
     func report(_ error: Error, title: String = "操作失败") {
@@ -133,6 +171,7 @@ final class AppStore {
         if tunnel.isRunning {
             await tunnel.disconnect()
         } else if !tunnel.isBusy {
+            refreshSharedConfig()
             let before = config
             await tunnel.connect(before)
             if tunnel.isRunning, config != before {
@@ -155,7 +194,8 @@ final class AppStore {
 
     func setMode(_ mode: RoutingMode) {
         FlyxFeedback.tap()
-        updateConfig(request: .init(command: .setMode, mode: mode)) { $0.mode = mode }
+        refreshSharedConfig()
+        updateConfig { $0.mode = mode }
     }
 
     func setTheme(_ theme: ThemePreference) {
@@ -473,20 +513,33 @@ final class AppStore {
 
     func handleDeepLink(_ url: URL) {
         guard url.scheme?.lowercased() == "flyxmesh" else { return }
-        if url.host?.lowercased() == "toggle" {
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        switch url.host?.lowercased() {
+        case "toggle":
             tab = .overview
-            Task { await toggleConnection() }
-            return
+            Task { await toggleShortcutConnection() }
+        case "overview":
+            tab = .overview
+        case "nodes":
+            showNodes()
+        case "diagnostics":
+            tab = .diagnostics
+        case "mode":
+            if let value = query?.first(where: { $0.name == "value" })?.value,
+               let mode = RoutingMode(rawValue: value) {
+                setMode(mode)
+            }
+        case "import":
+            guard let address = query?.first(where: { $0.name == "url" })?.value,
+                  FlyxFormat.webURL(address) != nil else {
+                notice = AppNotice(title: "订阅链接无效", message: "请检查导入链接中的订阅地址。")
+                return
+            }
+            incomingSubscription = address
+            tab = .subscriptions
+        default:
+            break
         }
-        guard url.host?.lowercased() == "import",
-              let address = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "url" })?.value,
-              FlyxFormat.webURL(address) != nil else {
-            notice = AppNotice(title: "订阅链接无效", message: "请检查导入链接中的订阅地址。")
-            return
-        }
-        incomingSubscription = address
-        tab = .subscriptions
     }
 
     func saveRule(_ rule: CustomRule) throws {
@@ -730,7 +783,22 @@ final class AppStore {
     private func commit(_ next: AppConfig, reload: Bool = true,
                         request: TunnelIPC.Request = .init(command: .reloadConfig)) throws {
         guard let shared else { throw FlyxMeshError.unavailable("无法打开配置目录。") }
-        try shared.saveConfig(next)
+        let saved = try shared.saveConfig(next, preservingMode: next.mode == config.mode)
+        adoptConfig(saved)
+        reloadProxyWidgets()
+        guard reload else { return }
+        pendingReload = pendingReload == nil ? request : .init(command: .reloadConfig)
+        guard reloadTask == nil else { return }
+        reloadTask = Task {
+            defer { reloadTask = nil }
+            while let request = pendingReload {
+                pendingReload = nil
+                await tunnel.updateConfig(config, request: request)
+            }
+        }
+    }
+
+    private func adoptConfig(_ next: AppConfig) {
         if next.engine != config.engine || next.activeProfile != config.activeProfile ||
             next.activeFeedID != config.activeFeedID || next.selectedGroup != config.selectedGroup ||
             next.groupSelections != config.groupSelections || next.mode != config.mode ||
@@ -747,23 +815,6 @@ final class AppStore {
         }
         if next.delayTestURL != config.delayTestURL { latencies = [:] }
         config = next
-        reloadWidgets()
-        guard reload else { return }
-        pendingReload = pendingReload == nil ? request : .init(command: .reloadConfig)
-        guard reloadTask == nil else { return }
-        reloadTask = Task {
-            defer { reloadTask = nil }
-            while let request = pendingReload {
-                pendingReload = nil
-                await tunnel.updateConfig(config, request: request)
-            }
-        }
-    }
-
-    private func reloadWidgets() {
-        #if canImport(WidgetKit)
-        WidgetCenter.shared.reloadAllTimelines()
-        #endif
     }
 
     private func runScheduledWork() async {

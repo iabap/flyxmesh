@@ -58,10 +58,31 @@ public struct SharedStore: Sendable {
         }
     }
 
-    public func saveConfig(_ config: AppConfig) throws { try save(config, as: "config.json") }
+    @discardableResult
+    public func saveConfig(_ config: AppConfig, preservingMode: Bool = false) throws -> AppConfig {
+        try SharedStateLock.withLock(in: directory) {
+            var next = config
+            if preservingMode, let current = try load(AppConfig.self, from: "config.json") {
+                next.mode = current.mode
+            }
+            try save(next, as: "config.json")
+            return next
+        }
+    }
+
+    public func loadOrCreateConfig() throws -> AppConfig {
+        try SharedStateLock.withLock(in: directory) {
+            if let current = try load(AppConfig.self, from: "config.json") { return current }
+            let initial = AppConfig()
+            try save(initial, as: "config.json")
+            return initial
+        }
+    }
     public func loadConfig() throws -> AppConfig { try load(AppConfig.self, from: "config.json") ?? AppConfig() }
 
-    public func saveSnapshot(_ snapshot: TunnelSnapshot) throws { try save(snapshot, as: "tunnel.json") }
+    public func saveSnapshot(_ snapshot: TunnelSnapshot) throws {
+        try SharedStateLock.withLock(in: directory) { try save(snapshot, as: "tunnel.json") }
+    }
     public func loadSnapshot() throws -> TunnelSnapshot? { try load(TunnelSnapshot.self, from: "tunnel.json") }
 
     public func saveFeedBody(_ data: Data, feedID: String, format: SubscriptionFormat) throws {

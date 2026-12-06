@@ -8,6 +8,7 @@ import (
 
 	"flyxcore/internal/diagnostics"
 	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/stats"
 	_ "github.com/xtls/xray-core/main/distro/all"
 )
 
@@ -43,6 +44,34 @@ func Stop() {
 		_ = runtimeState.instance.Close()
 		runtimeState.instance = nil
 	}
+}
+
+// TrafficCounters contains the byte counts for the current Xray instance.
+type TrafficCounters struct {
+	UploadedBytes   int64
+	DownloadedBytes int64
+}
+
+func ReadTraffic() *TrafficCounters {
+	runtimeState.Lock()
+	defer runtimeState.Unlock()
+	result := &TrafficCounters{}
+	if runtimeState.instance == nil {
+		return result
+	}
+	manager, ok := runtimeState.instance.GetFeature(stats.ManagerType()).(stats.Manager)
+	if !ok {
+		return result
+	}
+	for _, tag := range []string{"http", "socks"} {
+		if counter := manager.GetCounter("inbound>>>" + tag + ">>>traffic>>>uplink"); counter != nil {
+			result.UploadedBytes += counter.Value()
+		}
+		if counter := manager.GetCounter("inbound>>>" + tag + ">>>traffic>>>downlink"); counter != nil {
+			result.DownloadedBytes += counter.Value()
+		}
+	}
+	return result
 }
 
 func TestDelay(configJSON, testURL string, timeoutMS int) (int, error) {

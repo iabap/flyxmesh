@@ -1,6 +1,9 @@
 import FlyxMeshKit
 import Foundation
 import NetworkExtension
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
@@ -85,6 +88,17 @@ private actor PacketTunnelRuntime {
     private var snapshot = TunnelSnapshot()
     private let logs = LogStore()
     private var session: EngineSession?
+    private var configObserver: TunnelIPC.ConfigObserver?
+    private var lastWidgetReload = ContinuousClock.now
+    private var widgetTotals = TrafficMeter.Totals()
+    private var widgetRates = TrafficMeter.Totals()
+    private var lastEngineTotals = TrafficMeter.Totals()
+    private var lastEngineSample: ContinuousClock.Instant?
+    #if canImport(ActivityKit)
+    private var lastActivityUpdate = ContinuousClock.now
+    private var activityUpdate: Task<Void, Never>?
+    private var pendingActivitySnapshot: TunnelSnapshot?
+    #endif
     private var widgetState: (TunnelSnapshot.State, ProxyEngine, RoutingMode, String?, String?, String?)?
     private var connections: [ConnectionRecord] = []
     private var userNodeBeforeFailover: String?
@@ -108,7 +122,14 @@ private actor PacketTunnelRuntime {
             }
             let shared = try SharedStore()
             self.shared = shared
+            configObserver = TunnelIPC.ConfigObserver { [weak self] in
+                Task { [weak self] in
+                    await self?.enqueue { [weak self] in await self?.reloadExternalConfig() }
+                }
+            }
             config = try shared.loadConfig()
+            lastEngineTotals = .init()
+            lastEngineSample = nil
             userNodeBeforeFailover = nil
             snapshot = TunnelSnapshot(state: .starting, engine: config.engine, mode: config.mode)
             persist()
@@ -119,6 +140,7 @@ private actor PacketTunnelRuntime {
             logs.log(.info, "隧道已连接 · \(config.engine.rawValue)")
             startMonitoring()
         } catch {
+            configObserver = nil
             await deactivate()
             snapshot.state = .failed
             snapshot.lastError = LogStore.redact(error.localizedDescription)
@@ -129,6 +151,7 @@ private actor PacketTunnelRuntime {
     }
 
     func stop(reason: Int) async {
+        configObserver = nil
         samplingTask?.cancel()
         healthTask?.cancel()
         samplingTask = nil
@@ -138,6 +161,9 @@ private actor PacketTunnelRuntime {
         await deactivate()
         snapshot.state = .stopped
         persist()
+        #if canImport(ActivityKit)
+        await activityUpdate?.value
+        #endif
         logs.log(.info, "隧道已停止 · \(reason)")
     }
 
@@ -155,14 +181,7 @@ private actor PacketTunnelRuntime {
                 guard let shared, snapshot.state == .running else {
                     throw FlyxMeshError.unavailable("隧道尚未连接。")
                 }
-                var next = try shared.loadConfig()
-                if request.command != .switchNode, next.active == userNodeBeforeFailover, next.engine == config.engine,
-                   next.selectedGroup == nil, let chosen = next.profiles.first(where: { $0.id == config.active }) {
-                    next.active = chosen.id
-                    next.activeFeedID = chosen.feed.isEmpty ? nil : chosen.feed
-                } else {
-                    userNodeBeforeFailover = nil
-                }
+                var next = preferredConfig(try shared.loadConfig(), selectingNode: request.command == .switchNode)
                 switch request.command {
                 case .switchNode:
                     guard let node = next.profiles(for: next.engine).first(where: { $0.id == request.nodeID }) else {
@@ -183,6 +202,29 @@ private actor PacketTunnelRuntime {
         }
         response.snapshot = snapshot
         return try? response.encoded()
+    }
+
+    private func preferredConfig(_ saved: AppConfig, selectingNode: Bool = false) -> AppConfig {
+        var next = saved
+        if !selectingNode, next.active == userNodeBeforeFailover, next.engine == config.engine,
+           next.selectedGroup == nil, let chosen = next.profiles.first(where: { $0.id == config.active }) {
+            next.active = chosen.id
+            next.activeFeedID = chosen.feed.isEmpty ? nil : chosen.feed
+        } else {
+            userNodeBeforeFailover = nil
+        }
+        return next
+    }
+
+    private func reloadExternalConfig() async {
+        guard let shared, snapshot.state == .running else { return }
+        do {
+            let next = preferredConfig(try shared.loadConfig())
+            if next != config { try await apply(next) }
+        } catch {
+            persist(reloadWidgets: true)
+            logs.log(.warning, "隧道配置更新失败 · \(error.localizedDescription)")
+        }
     }
 
     #if canImport(FlyxCore) || canImport(Libbox)
@@ -230,7 +272,7 @@ private actor PacketTunnelRuntime {
         let previous = config
         guard let session else { throw FlyxMeshError.unavailable("隧道尚未连接。") }
         if next.engine != previous.engine || next.settings.httpPort != previous.settings.httpPort {
-            try await replaceSession(with: next, previous: session, resetTraffic: true)
+            try await replaceSession(with: next, previous: session)
         } else {
             switch session {
             case let .https(proxy):
@@ -272,11 +314,29 @@ private actor PacketTunnelRuntime {
                 self.session = .singbox(runtime, telemetry, compiled)
             case let .xray(current):
                 let compiled = try compileXray(next)
-                if current != compiled {
-                    try await replaceSession(with: next, previous: session, compiled: compiled, resetTraffic: false)
-                } else if next.settings.proxyBypass != previous.settings.proxyBypass, let port = snapshot.localProxyPort {
-                    try await updateProxySettings(port: port, config: next)
+                let bypassChanged = next.settings.proxyBypass != previous.settings.proxyBypass
+                do {
+                    if current != compiled {
+                        if let totals = XrayRuntime.readTraffic() { recordEngineTraffic(totals) }
+                        try XrayRuntime.start(json: compiled.data)
+                        lastEngineTotals = .init()
+                    }
+                    if bypassChanged, let port = snapshot.localProxyPort {
+                        try await updateProxySettings(port: port, config: next)
+                    }
+                } catch {
+                    do {
+                        if current != compiled {
+                            try XrayRuntime.start(json: current.data)
+                            lastEngineTotals = .init()
+                        }
+                        if bypassChanged, let port = snapshot.localProxyPort {
+                            try await updateProxySettings(port: port, config: previous)
+                        }
+                    } catch let recoveryError { fail(recoveryError) }
+                    throw error
                 }
+                self.session = .xray(compiled)
             }
         }
         config = next
@@ -286,23 +346,24 @@ private actor PacketTunnelRuntime {
         persist()
     }
 
-    private func replaceSession(with next: AppConfig, previous: EngineSession,
-                                compiled: CoreConfiguration? = nil, resetTraffic: Bool) async throws {
+    private func replaceSession(with next: AppConfig, previous: EngineSession) async throws {
         snapshot.state = .starting
         persist()
         await deactivate()
         do {
-            try await activate(next, compiled: compiled)
-            if resetTraffic {
-                snapshot.totals = .init()
-                snapshot.samples = []
-                connections = []
-                snapshot.startedAt = Date()
-            }
+            try await activate(next)
+            snapshot.totals = .init()
+            snapshot.samples = []
+            connections = []
+            snapshot.startedAt = Date()
+            lastEngineTotals = .init()
+            lastEngineSample = nil
         } catch {
             await deactivate()
             do {
                 try await activate(config, compiled: previous.compiled, telemetry: previous.telemetry)
+                lastEngineTotals = .init()
+                lastEngineSample = nil
                 snapshot.state = .running
                 persist()
             } catch let recoveryError { fail(recoveryError) }
@@ -474,19 +535,34 @@ private actor PacketTunnelRuntime {
             }
             connections = latest
         } else if let clash = session?.telemetry, let status = await clash.read(), session?.telemetry === clash, snapshot.state == .running {
-            let last = snapshot.totals
-            let next = TrafficMeter.Totals(uploadedBytes: status.uploadTotal, downloadedBytes: status.downloadTotal)
-            snapshot.samples.append(.init(date: Date(), uploadedBytes: max(0, next.uploadedBytes - last.uploadedBytes),
-                                          downloadedBytes: max(0, next.downloadedBytes - last.downloadedBytes)))
-            if snapshot.samples.count > 120 { snapshot.samples.removeFirst(snapshot.samples.count - 120) }
-            snapshot.totals = next
+            recordEngineTraffic(.init(uploadedBytes: status.uploadTotal, downloadedBytes: status.downloadTotal))
             let engine = RuleEngine(config: config)
             let live = status.records.compactMap { $0.record(engine: engine) }
             let open = Set(live.map(\.id))
             connections = Array((live + connections.filter { !open.contains($0.id) })
                 .sorted { $0.date > $1.date }.prefix(100))
+        } else if case .xray = session, let totals = XrayRuntime.readTraffic() {
+            recordEngineTraffic(totals)
         }
         persist()
+    }
+
+    private func recordEngineTraffic(_ current: TrafficMeter.Totals) {
+        let now = ContinuousClock.now
+        let elapsed = lastEngineSample.map { $0.duration(to: now).components }
+        let seconds = elapsed.map { max(1, Double($0.seconds) + Double($0.attoseconds) / 1e18) } ?? 1
+        // A controller can restart its counters on reload. The session total stays cumulative.
+        let up = current.uploadedBytes >= lastEngineTotals.uploadedBytes
+            ? current.uploadedBytes - lastEngineTotals.uploadedBytes : current.uploadedBytes
+        let down = current.downloadedBytes >= lastEngineTotals.downloadedBytes
+            ? current.downloadedBytes - lastEngineTotals.downloadedBytes : current.downloadedBytes
+        lastEngineSample = now
+        lastEngineTotals = current
+        snapshot.totals = .init(uploadedBytes: snapshot.totals.uploadedBytes + up,
+                                downloadedBytes: snapshot.totals.downloadedBytes + down)
+        snapshot.samples.append(.init(date: .now, uploadedBytes: Int64(Double(up) / seconds),
+                                      downloadedBytes: Int64(Double(down) / seconds)))
+        if snapshot.samples.count > 120 { snapshot.samples.removeFirst(snapshot.samples.count - 120) }
     }
 
     private func checkFailover(previousFailure: String?) async -> String? {
@@ -551,19 +627,65 @@ private actor PacketTunnelRuntime {
         } catch { logs.log(.warning, "故障转移失败 · \(error.localizedDescription)") }
     }
 
-    private func persist() {
+    private func persist(reloadWidgets: Bool = false) {
         snapshot.updatedAt = Date()
+        let next = (snapshot.state, snapshot.engine, snapshot.mode, snapshot.activeNodeID, snapshot.activeNodeName, snapshot.activeFeedID)
+        let stateChanged = widgetState.map { $0 != next } ?? true
+        let now = ContinuousClock.now
         do {
             try shared?.saveSnapshot(snapshot)
+            widgetState = next
             #if canImport(WidgetKit)
-            let next = (snapshot.state, snapshot.engine, snapshot.mode, snapshot.activeNodeID, snapshot.activeNodeName, snapshot.activeFeedID)
-            if widgetState.map({ $0 == next }) != true {
-                widgetState = next
+            let latest = snapshot.samples.last
+            let rates = TrafficMeter.Totals(uploadedBytes: latest?.uploadedBytes ?? 0, downloadedBytes: latest?.downloadedBytes ?? 0)
+            let trafficChanged = snapshot.state == .running && (snapshot.totals != widgetTotals || rates != widgetRates)
+            if reloadWidgets || stateChanged || (trafficChanged && lastWidgetReload.duration(to: now) >= .seconds(30)) {
+                lastWidgetReload = now
+                widgetTotals = snapshot.totals
+                widgetRates = rates
                 WidgetCenter.shared.reloadAllTimelines()
+            }
+            if #available(iOS 18.0, *), stateChanged || reloadWidgets {
+                ControlCenter.shared.reloadAllControls()
             }
             #endif
         } catch { logs.log(.warning, "无法保存隧道状态 · \(error.localizedDescription)") }
+
+        #if canImport(ActivityKit)
+        if snapshot.state == .running && (stateChanged || lastActivityUpdate.duration(to: now) >= .seconds(2)) {
+            lastActivityUpdate = now
+            queueActivityUpdate()
+        } else if stateChanged && (snapshot.state == .stopped || snapshot.state == .failed) {
+            queueActivityUpdate()
+        }
+        #endif
     }
+
+    #if canImport(ActivityKit)
+    private func queueActivityUpdate() {
+        pendingActivitySnapshot = snapshot
+        guard activityUpdate == nil else { return }
+        activityUpdate = Task { [weak self] in await self?.flushActivityUpdates() }
+    }
+
+    private func flushActivityUpdates() async {
+        while let pending = pendingActivitySnapshot {
+            pendingActivitySnapshot = nil
+            let activities = Activity<FlyxMeshActivityAttributes>.activities
+            if pending.state == .running {
+                let content = pending.activityContent
+                for activity in activities {
+                    await activity.updateTraffic(content, sampledAt: pending.updatedAt)
+                }
+            } else {
+                for activity in activities {
+                    await activity.end(nil, dismissalPolicy: .immediate)
+                }
+            }
+        }
+        activityUpdate = nil
+    }
+    #endif
 
     private static func proxySettings(port: UInt16, bypass: String) -> NEPacketTunnelNetworkSettings {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")

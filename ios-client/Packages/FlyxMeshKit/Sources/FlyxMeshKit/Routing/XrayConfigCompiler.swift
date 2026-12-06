@@ -95,7 +95,10 @@ public enum XrayConfigCompiler {
         if routes.contains(where: { $0["outboundTag"] as? String == "reject" }) {
             outbounds.append(["protocol": "blackhole", "tag": "reject"])
         }
-        return try jsonData(root(inbounds: [inbound("http", http), inbound("socks", socks)], outbounds: outbounds, routes: routes))
+        var settings = root(inbounds: [inbound("http", http), inbound("socks", socks)], outbounds: outbounds, routes: routes)
+        settings["stats"] = [:] as [String: Any]
+        settings["policy"] = ["system": ["statsInboundUplink": true, "statsInboundDownlink": true]]
+        return try jsonData(settings)
     }
 
     /// A port of zero lets the diagnostic runtime choose its own loopback port.

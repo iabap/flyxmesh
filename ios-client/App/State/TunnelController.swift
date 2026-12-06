@@ -24,7 +24,7 @@ final class TunnelController {
     #else
     let isSimulatorLocalMode = false
     @ObservationIgnored private var manager: NETunnelProviderManager?
-    @ObservationIgnored private var loadingManager = false
+    @ObservationIgnored private var managerLoad: Task<Void, Never>?
     #endif
 
     var isRunning: Bool { snapshot.state == .running }
@@ -61,8 +61,7 @@ final class TunnelController {
         minimumFailureDate = snapshot.updatedAt
         recentConnections = []
         do {
-            guard let shared else { throw FlyxMeshError.unavailable("无法写入本机配置。") }
-            try shared.saveConfig(config)
+            guard shared != nil else { throw FlyxMeshError.unavailable("无法读取本机配置。") }
             #if targetEnvironment(simulator)
             guard config.engine == .https else {
                 throw FlyxMeshError.unavailable("模拟器本地模式使用内置 HTTPS 内核，请先切换内核。")
@@ -171,6 +170,13 @@ final class TunnelController {
         }
     }
 
+    func refreshConnectionState() async {
+        #if !targetEnvironment(simulator)
+        if manager == nil { await restoreManager() }
+        #endif
+        await refresh(includeConnections: false)
+    }
+
     func refresh(includeConnections: Bool = true, includeLogs: Bool = false) async {
         #if targetEnvironment(simulator)
         if isRunning, let proxy, proxy.boundPort == nil {
@@ -239,9 +245,14 @@ final class TunnelController {
     }
     #else
     private func restoreManager() async {
-        guard !loadingManager else { return }
-        loadingManager = true
-        defer { loadingManager = false }
+        if let managerLoad { return await managerLoad.value }
+        let load = Task { await loadManager() }
+        managerLoad = load
+        await load.value
+        managerLoad = nil
+    }
+
+    private func loadManager() async {
         do {
             let providerID = TunnelBundle.providerIdentifier()
             manager = try await NETunnelProviderManager.loadAllFromPreferences().first {
