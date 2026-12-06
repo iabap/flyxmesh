@@ -1,0 +1,193 @@
+import Foundation
+
+public enum SubscriptionFormat: String, Codable, CaseIterable, Sendable {
+    case pxlocal, singbox, clash, base64
+
+    var userAgent: String {
+        switch self {
+        case .pxlocal: return "PxLocal/1"
+        case .singbox: return "FlyxMesh/1 sing-box/1.14.7"
+        case .clash, .base64: return "FlyxMesh/1 Mihomo"
+        }
+    }
+
+    var limit: Int { self == .pxlocal ? 2 << 20 : 8 << 20 }
+}
+
+public struct SubscriptionImport: Equatable, Sendable {
+    public var feed: SubscriptionFeed
+    public var profiles: [ProxyProfile]
+    public var bodies: [SubscriptionFormat: Data]
+    public var formatErrors: [SubscriptionFormat: String]
+
+    /// Applies a successful sync while retaining the feed's ID, custom rules, and user-set IP pins.
+    public func apply(to config: inout AppConfig, now: Date = Date()) {
+        let index = config.feeds.firstIndex { $0.id == feed.id }
+        var updated = feed
+        if let index { updated.autoSync = config.feeds[index].autoSync }
+        updated.syncedAt = now
+        updated.attemptedAt = now
+        updated.syncError = nil
+
+        let previous = config.profiles.filter { $0.feed == feed.id }
+        let previousActive = previous.first { $0.id == config.active }
+        let nodes = profiles.map { input in
+            var profile = input
+            let matches = previous.filter { $0.name == input.name && $0.host == input.host &&
+                $0.port == input.port && $0.sni == input.sni && $0.protocolName == input.protocolName }
+            let match = previous.first { $0.id == input.id } ?? (matches.count == 1 ? matches.first : nil)
+            if let match {
+                if !match.upstreamIP.isEmpty { profile.upstreamIP = match.upstreamIP }
+                if match.id == previousActive?.id { config.active = profile.id }
+            }
+            return profile
+        }
+        config.profiles.removeAll { $0.feed == feed.id }
+        config.profiles.append(contentsOf: nodes)
+        if let index { config.feeds[index] = updated }
+        else { config.feeds.append(updated) }
+        config.active = config.activeProfile?.id ?? ""
+    }
+}
+
+public struct SubscriptionService: Sendable {
+    public init() {}
+
+    public func pull(_ link: String, format: SubscriptionFormat? = nil, existingFeed: SubscriptionFeed? = nil) async throws -> SubscriptionImport {
+        let source = try subscriptionURL(link)
+        guard let url = source.url else { throw FlyxMeshError.invalid("Invalid subscription URL") }
+        if format == .pxlocal || format == nil && isFLYXURL(source) {
+            let canonical = flyxURL(source, format: "pxlocal")
+            let formats: [SubscriptionFormat] = [.pxlocal, .singbox, .base64]
+            let variants = try await withThrowingTaskGroup(of: Variant.self, returning: [Variant].self) { group in
+                for format in formats {
+                    group.addTask {
+                        do {
+                            guard let endpoint = flyxURL(source, format: format.rawValue).url else {
+                                throw FlyxMeshError.invalid("Invalid FLYX subscription URL")
+                            }
+                            let (body, headers) = try await download(endpoint, format: format, flyx: true)
+                            let parsed = try parse(body, format: format, headers: headers)
+                            return Variant(format: format, body: body, parsed: parsed, error: nil)
+                        } catch {
+                            try Task.checkCancellation()
+                            if format == .pxlocal { throw error }
+                            return Variant(format: format, body: nil, parsed: nil,
+                                           error: "Could not download or parse the \(format.rawValue) variant")
+                        }
+                    }
+                }
+                var result: [Variant] = []
+                for try await variant in group { result.append(variant) }
+                return result
+            }
+            guard let primary = variants.first(where: { $0.format == .pxlocal })?.parsed else {
+                throw FlyxMeshError.invalid("Missing FLYX pxlocal response")
+            }
+            let singbox = variants.first(where: { $0.format == .singbox })?.parsed
+            let share = variants.first(where: { $0.format == .base64 })?.parsed
+            var parsed = primary
+            // Keep each core's node identity, even when two formats describe the same upstream.
+            parsed.profiles += singbox?.profiles ?? share?.profiles ?? []
+            parsed.groups = singbox?.groups ?? []
+            if parsed.rules.isEmpty { parsed.rules = singbox?.rules ?? [] }
+            if parsed.defaultAction == nil {
+                parsed.defaultAction = singbox?.defaultAction
+                parsed.defaultTarget = singbox?.defaultTarget
+            }
+            if parsed.meta == nil { parsed.meta = singbox?.meta ?? share?.meta }
+            let bodies = Dictionary(uniqueKeysWithValues: variants.compactMap { item in item.body.map { (item.format, $0) } })
+            let errors = Dictionary(uniqueKeysWithValues: variants.compactMap { item in item.error.map { (item.format, $0) } })
+            return assemble(parsed, bodies: bodies, kind: "flyx", url: canonical.string, name: canonical.host ?? "",
+                            id: existingFeed?.id, autoSync: existingFeed?.autoSync ?? true, errors: errors)
+        }
+
+        let (body, headers) = try await download(url, format: format ?? .clash, flyx: false)
+        let detected = try format ?? detect(body)
+        let parsed = try parse(body, format: detected, headers: headers)
+        return assemble(parsed, bodies: [detected: body], kind: detected.rawValue, url: source.string,
+                        name: source.host ?? "", id: existingFeed?.id, autoSync: existingFeed?.autoSync ?? true)
+    }
+
+    public func importOffline(_ data: Data, format: SubscriptionFormat? = nil, name: String = "Imported subscription",
+                              existingFeed: SubscriptionFeed? = nil) throws -> SubscriptionImport {
+        let detected = try format ?? detect(data)
+        let parsed = try parse(data, format: detected, headers: [:])
+        return assemble(parsed, bodies: [detected: data], kind: detected == .pxlocal ? "flyx" : detected.rawValue,
+                        url: nil, name: name, id: existingFeed?.id, autoSync: false)
+    }
+
+    private struct Variant: Sendable {
+        let format: SubscriptionFormat
+        let body: Data?
+        let parsed: ParsedSubscription?
+        let error: String?
+    }
+
+    private func detect(_ data: Data) throws -> SubscriptionFormat {
+        guard data.count <= 8 << 20, let text = String(data: data, encoding: .utf8) else {
+            throw FlyxMeshError.invalid("Unsupported subscription format or size")
+        }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}"))).hasPrefix("{") {
+            let object = try jsonObject(data)
+            if object["outbounds"] != nil { return .singbox }
+            if object["nodes"] != nil || object["profiles"] != nil { return .pxlocal }
+            throw FlyxMeshError.invalid("Unrecognized JSON subscription")
+        }
+        if text.range(of: #"(?m)^\s*(?:proxies|proxy-groups)\s*:"#, options: .regularExpression) != nil { return .clash }
+        return .base64
+    }
+
+    private func parse(_ data: Data, format: SubscriptionFormat, headers: [String: String]) throws -> ParsedSubscription {
+        var parsed: ParsedSubscription
+        switch format {
+        case .pxlocal: return try FLYXSubscriptionParser.parse(data, headers: headers)
+        case .singbox: parsed = try SingboxParser.parse(data)
+        case .clash: parsed = try ClashYAMLParser.parse(data)
+        case .base64: parsed = try ShareURIParser.parseSubscription(data)
+        }
+        parsed.meta = FLYXSubscriptionParser.withHeaders(parsed.meta, headers: headers)
+        return parsed
+    }
+
+    private func assemble(_ parsed: ParsedSubscription, bodies: [SubscriptionFormat: Data], kind: String,
+                          url: String?, name: String, id: String?, autoSync: Bool,
+                          errors: [SubscriptionFormat: String] = [:]) -> SubscriptionImport {
+        let id = id ?? url.map { stableID("subscription\0" + $0) } ?? UUID().uuidString
+        let feed = SubscriptionFeed(id: id, name: parsed.name.trimmed.isEmpty ? name : parsed.name, url: url, kind: kind,
+                                    meta: parsed.meta, autoSync: autoSync, groups: parsed.groups, rules: parsed.rules,
+                                    defaultAction: parsed.defaultAction, defaultTarget: parsed.defaultTarget)
+        var seen = Set<String>()
+        let profiles: [ProxyProfile] = parsed.profiles.compactMap { node in
+            var node = node
+            node.feed = id
+            node.id = stableID([id, node.source, node.id].joined(separator: "\0"))
+            return seen.insert(node.id).inserted ? node : nil
+        }
+        return SubscriptionImport(feed: feed, profiles: profiles, bodies: bodies, formatErrors: errors)
+    }
+
+    private func download(_ url: URL, format: SubscriptionFormat, flyx: Bool) async throws -> (Data, [String: String]) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 15
+        configuration.urlCache = nil
+        configuration.httpShouldSetCookies = false
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue(format.userAgent, forHTTPHeaderField: "User-Agent")
+        if flyx { request.setValue("1", forHTTPHeaderField: "X-Flyxmesh-Subscription") }
+        let result = try await StreamingHTTP(limit: .reject(format.limit), redirectPolicy: { previous, next, count in
+            guard count < 5, let target = try? subscriptionURL(next.absoluteString),
+                  target.scheme == previous.scheme || target.scheme == "https" else { return false }
+            let sameAuthority = target.host?.lowercased() == previous.host?.lowercased() && target.port == previous.port
+            return sameAuthority || !flyx && target.scheme == "https"
+        }).run(request, configuration: configuration)
+        guard result.response.statusCode == 200 else {
+            throw FlyxMeshError.httpStatus(result.response.statusCode)
+        }
+        let headers = result.response.allHeaderFields.reduce(into: [String: String]()) { result, entry in
+            if let key = entry.key as? String { result[key] = String(describing: entry.value) }
+        }
+        return (result.body, headers)
+    }
+}

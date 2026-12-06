@@ -1,0 +1,273 @@
+import CryptoKit
+import Foundation
+
+public enum FlyxMeshError: LocalizedError, Equatable {
+    case invalid(String)
+    case unavailable(String)
+    case httpStatus(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .invalid(message), let .unavailable(message): return message
+        case let .httpStatus(status): return "HTTP \(status)"
+        }
+    }
+}
+
+public enum ProxyEngine: String, Codable, CaseIterable, Sendable { case https, singbox }
+public enum RoutingMode: String, Codable, CaseIterable, Sendable { case rule, global, direct }
+public enum RuleFallback: String, Codable, CaseIterable, Sendable { case followFeed = "", proxy, direct }
+public enum ThemePreference: String, Codable, CaseIterable, Sendable { case system, light, dark }
+public enum DelayTestPreset: String, Codable, CaseIterable, Sendable {
+    case gstatic, cloudflare, custom
+    public var url: URL? {
+        switch self {
+        case .gstatic: return URL(string: "https://www.gstatic.com/generate_204")
+        case .cloudflare: return URL(string: "https://cp.cloudflare.com/generate_204")
+        case .custom: return nil
+        }
+    }
+}
+
+public struct ProxyProfile: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var host: String
+    public var port: Int
+    public var sni: String
+    public var username: String
+    public var password: String
+    public var upstreamIP: String
+    public var insecure: Bool
+    public var source: String
+    public var feed: String
+    public var protocolName: String
+    public var lineType: String
+    public var rawURI: String?
+    public var outboundJSON: Data?
+
+    public init(id: String = UUID().uuidString, name: String = "", host: String, port: Int,
+                sni: String = "", username: String = "", password: String = "",
+                upstreamIP: String = "", insecure: Bool = false, source: String = "manual",
+                feed: String = "", protocolName: String = "https", lineType: String = "",
+                rawURI: String? = nil, outboundJSON: Data? = nil) {
+        self.id = id
+        self.name = name.isEmpty ? host : name
+        self.host = host
+        self.port = port
+        self.sni = sni
+        self.username = username
+        self.password = password
+        self.upstreamIP = upstreamIP
+        self.insecure = insecure
+        self.source = source
+        self.feed = feed
+        self.protocolName = protocolName
+        self.lineType = lineType
+        self.rawURI = rawURI
+        self.outboundJSON = outboundJSON
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, host, port, sni, username, password, insecure, source, feed
+        case upstreamIP = "upstream_ip", protocolName = "protocol", lineType = "line_type"
+        case rawURI = "raw_uri", outboundJSON = "outbound_json"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.value(.id, ""), name: try c.value(.name, ""), host: try c.decode(String.self, forKey: .host),
+                  port: try c.decode(Int.self, forKey: .port), sni: try c.value(.sni, ""),
+                  username: try c.value(.username, ""), password: try c.value(.password, ""),
+                  upstreamIP: try c.value(.upstreamIP, ""), insecure: try c.value(.insecure, false),
+                  source: try c.value(.source, "manual"), feed: try c.value(.feed, ""),
+                  protocolName: try c.value(.protocolName, "https"), lineType: try c.value(.lineType, ""),
+                  rawURI: try c.decodeIfPresent(String.self, forKey: .rawURI),
+                  outboundJSON: try c.decodeIfPresent(Data.self, forKey: .outboundJSON))
+    }
+
+    public func normalized() throws -> Self {
+        var value = self
+        value.host = canonicalHost(host.trimmed)
+        value.sni = canonicalHost(sni.trimmed)
+        value.upstreamIP = upstreamIP.trimmed
+        value.name = name.trimmed.isEmpty ? value.host : name.trimmed
+        value.protocolName = protocolName.isEmpty ? "https" : protocolName.lowercased()
+        guard validHost(value.host), validPort(port), value.sni.isEmpty || validHost(value.sni),
+              value.upstreamIP.isEmpty || IPAddress(value.upstreamIP) != nil else {
+            throw FlyxMeshError.invalid("Invalid proxy host, port, SNI, or upstream IP")
+        }
+        if ["https", "http", "socks5", "socks"].contains(value.protocolName),
+           username.contains(":") || username.isEmpty != password.isEmpty {
+            throw FlyxMeshError.invalid("Invalid proxy credentials")
+        }
+        return value
+    }
+}
+
+public struct SubscriptionMeta: Codable, Equatable, Sendable {
+    public var uploadBytes: Int64?
+    public var downloadBytes: Int64?
+    public var totalBytes: Int64?
+    public var expireTime: Int64?
+    public var updateIntervalHours: Double?
+    public var notices: [String]?
+
+    public init(uploadBytes: Int64? = nil, downloadBytes: Int64? = nil, totalBytes: Int64? = nil,
+                expireTime: Int64? = nil, updateIntervalHours: Double? = nil, notices: [String]? = nil) {
+        self.uploadBytes = uploadBytes
+        self.downloadBytes = downloadBytes
+        self.totalBytes = totalBytes
+        self.expireTime = expireTime
+        self.updateIntervalHours = updateIntervalHours
+        self.notices = notices
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case notices
+        case uploadBytes = "upload_bytes", downloadBytes = "download_bytes", totalBytes = "total_bytes"
+        case expireTime = "expire_time", updateIntervalHours = "update_interval_hours"
+    }
+}
+
+public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var url: String?
+    public var kind: String
+    public var meta: SubscriptionMeta?
+    public var autoSync: Bool
+    public var syncedAt: Date?
+    public var attemptedAt: Date?
+    public var syncError: String?
+    public var groups: [PolicyGroup]
+    public var rules: [FeedRule]
+    public var defaultAction: RuleAction?
+    public var defaultTarget: String?
+
+    public init(id: String = UUID().uuidString, name: String, url: String? = nil, kind: String = "",
+                meta: SubscriptionMeta? = nil, autoSync: Bool = false, syncedAt: Date? = nil,
+                attemptedAt: Date? = nil, syncError: String? = nil, groups: [PolicyGroup] = [],
+                rules: [FeedRule] = [], defaultAction: RuleAction? = nil, defaultTarget: String? = nil) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.kind = kind
+        self.meta = meta
+        self.autoSync = autoSync
+        self.syncedAt = syncedAt
+        self.attemptedAt = attemptedAt
+        self.syncError = syncError
+        self.groups = groups
+        self.rules = rules
+        self.defaultAction = defaultAction
+        self.defaultTarget = defaultTarget
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, url, kind, groups, rules
+        case meta = "subscription", autoSync = "auto_sync", syncedAt = "synced_at"
+        case attemptedAt = "attempted_at", syncError = "sync_error"
+        case defaultAction = "default_action", defaultTarget = "default_target"
+    }
+}
+
+public struct ProxySettings: Codable, Equatable, Sendable {
+    public var httpPort: Int
+    public var socksPort: Int
+    public var allowLAN: Bool
+    public var proxyBypass: String
+    public var hotkeys: [String: String]
+
+    public init(httpPort: Int = 7890, socksPort: Int = 7891, allowLAN: Bool = false,
+                proxyBypass: String = "", hotkeys: [String: String] = [:]) {
+        self.httpPort = httpPort
+        self.socksPort = socksPort
+        self.allowLAN = allowLAN
+        self.proxyBypass = proxyBypass
+        self.hotkeys = hotkeys
+    }
+}
+
+public struct AppConfig: Codable, Equatable, Sendable {
+    public var version: Int
+    public var engine: ProxyEngine
+    public var mode: RoutingMode
+    public var theme: ThemePreference
+    public var settings: ProxySettings
+    public var delayTestURL: String
+    public var autoFailover: Bool
+    public var active: String
+    public var activeFeedID: String?
+    public var selectedGroup: String?
+    public var groupSelections: [String: String]
+    public var profiles: [ProxyProfile]
+    public var feeds: [SubscriptionFeed]
+    public var customRules: [CustomRule]
+    public var ruleFallback: RuleFallback
+    public var desktopEngine: String?
+    public var xrayGroups: [String: String]
+
+    public init(version: Int = 1, engine: ProxyEngine = .https, mode: RoutingMode = .rule,
+                theme: ThemePreference = .system, settings: ProxySettings = .init(), delayTestURL: String = "",
+                autoFailover: Bool = false, active: String = "", activeFeedID: String? = nil,
+                selectedGroup: String? = nil, groupSelections: [String: String] = [:],
+                profiles: [ProxyProfile] = [], feeds: [SubscriptionFeed] = [], customRules: [CustomRule] = [],
+                ruleFallback: RuleFallback = .followFeed, desktopEngine: String? = nil,
+                xrayGroups: [String: String] = [:]) {
+        self.version = version
+        self.engine = engine
+        self.mode = mode
+        self.theme = theme
+        self.settings = settings
+        self.delayTestURL = delayTestURL
+        self.autoFailover = autoFailover
+        self.active = active
+        self.activeFeedID = activeFeedID
+        self.selectedGroup = selectedGroup
+        self.groupSelections = groupSelections
+        self.profiles = profiles
+        self.feeds = feeds
+        self.customRules = customRules
+        self.ruleFallback = ruleFallback
+        self.desktopEngine = desktopEngine
+        self.xrayGroups = xrayGroups
+    }
+
+    public var activeProfile: ProxyProfile? {
+        profiles.first { $0.id == active } ?? profiles.first
+    }
+
+    public var activeFeed: SubscriptionFeed? {
+        let id = activeFeedID ?? activeProfile?.feed
+        return feeds.first { $0.id == id }
+    }
+}
+
+extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+extension KeyedDecodingContainer {
+    func value<T: Decodable>(_ key: Key, _ fallback: T) throws -> T {
+        try decodeIfPresent(T.self, forKey: key) ?? fallback
+    }
+}
+
+func validPort(_ port: Int) -> Bool { (1...65535).contains(port) }
+
+func stableID(_ value: String) -> String {
+    SHA256.hash(data: Data(value.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+}
+
+func jsonObject(_ data: Data) throws -> [String: Any] {
+    let body = data.starts(with: [0xef, 0xbb, 0xbf]) ? Data(data.dropFirst(3)) : data
+    guard let result = try JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+        throw FlyxMeshError.invalid("Expected a JSON object")
+    }
+    return result
+}
+
+func jsonData(_ object: [String: Any]) throws -> Data {
+    try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+}

@@ -1,0 +1,139 @@
+name: Build and Release FlyxMesh iOS
+
+on:
+  push:
+    tags: ['ios-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'iOS version, e.g. v1.0.0'
+        required: true
+        type: string
+      publish_release:
+        description: 'Publish a GitHub Release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Resolve iOS version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/ios-v* ]]; then
+            version="${GITHUB_REF_NAME#ios-}"
+            if [[ -n "$INPUT_VERSION" && "$INPUT_VERSION" != "$version" ]]; then
+              echo "Input version must match the selected iOS tag" >&2
+              exit 1
+            fi
+          else
+            version="$INPUT_VERSION"
+          fi
+          if [[ ! "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected vX.Y.Z" >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Test Swift package
+        working-directory: ios-client/Packages/FlyxMeshKit
+        run: swift test
+
+      - name: Build unsigned device IPAs
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bash ios-client/scripts/build-ipa.sh --version "$VERSION"
+          bash ios-client/scripts/build-ipa.sh --version "$VERSION" --https-only
+          (cd ios-client/dist && shasum -a 256 -c SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlyxMesh-ios-${{ steps.version.outputs.version }}
+          path: |
+            ios-client/dist/FlyxMesh-ios-*.ipa
+            ios-client/dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/ios-v') || inputs.publish_release == true
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: ios-client-release-${{ needs.build.outputs.version }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: FlyxMesh-ios-${{ needs.build.outputs.version }}
+          path: release-assets
+
+      - name: Publish iOS release
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          full="FlyxMesh-ios-$VERSION.ipa"
+          https="FlyxMesh-ios-$VERSION-https-only.ipa"
+          [[ -f "$full" && -f "$https" ]]
+          sha256sum -c SHA256SUMS.txt
+
+          tag="ios-$VERSION"
+          ref="refs/tags/$tag"
+          exists=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" \
+            --jq "any(.[]; .ref == \"$ref\")")
+          if [[ "$exists" == true ]]; then
+            existing=$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)
+            if [[ "$existing" != "$GITHUB_SHA" ]]; then
+              echo "Existing iOS tag points to a different commit" >&2
+              exit 1
+            fi
+          elif [[ "$GITHUB_REF" == "$ref" ]]; then
+            echo "iOS tag disappeared after build" >&2
+            exit 1
+          else
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="$ref" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+
+          cat > "$RUNNER_TEMP/ios-release-notes.md" <<'NOTES'
+          ## 下载
+
+          - 完整版 IPA 集成 Libbox（sing-box v1.14.7）。带 `-https-only` 后缀的 IPA 使用内置 HTTPS 内核。
+          - 两个 IPA 均为 iOS 17 及以上 arm64 真机的未签名构建。可用 `SHA256SUMS.txt` 校验下载文件。
+
+          ## 签名与安装
+
+          - **全能签 / ESign / GBox / Sideloadly**：导入 IPA，使用支持 App Groups 和 Packet Tunnel Provider 的签名配置，保留隧道扩展，并为主应用和扩展配置同一个 App Group。重新签名后安装，首次连接时批准 VPN 提示。
+          - **TrollStore**：在支持 FlyxMesh 和 TrollStore 的设备上，先按下方指南用 `ldid` 为主应用及隧道扩展写入 entitlements，再将重新打包的 IPA 分享到 TrollStore 安装。
+          NOTES
+          printf '\n[签名权限模板与完整安装步骤](%s/%s/blob/%s/ios-client/README.md#打包-ipa-与全能签安装)\n' \
+            "$GITHUB_SERVER_URL" "$GH_REPO" "$tag" >> "$RUNNER_TEMP/ios-release-notes.md"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$full" "$https" SHA256SUMS.txt --clobber
+            gh release edit "$tag" --notes-file "$RUNNER_TEMP/ios-release-notes.md"
+          else
+            gh release create "$tag" "$full" "$https" SHA256SUMS.txt --verify-tag --latest=false \
+              --title "FlyxMesh iOS $VERSION" --notes-file "$RUNNER_TEMP/ios-release-notes.md"
+          fi

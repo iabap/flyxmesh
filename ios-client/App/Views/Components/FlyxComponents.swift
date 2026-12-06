@@ -1,0 +1,293 @@
+import FlyxMeshKit
+import SwiftUI
+import UniformTypeIdentifiers
+import UIKit
+
+struct FlyxPage<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) { content }
+                .frame(maxWidth: 700)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 26)
+                .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(FlyxTheme.canvas)
+    }
+}
+
+struct FlyxCard<Content: View>: View {
+    var spacing: CGFloat = 14
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) { content }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .flyxCardSurface()
+    }
+}
+
+extension View {
+    func flyxCardSurface() -> some View {
+        background(FlyxTheme.surface, in: RoundedRectangle(cornerRadius: FlyxTheme.radius))
+            .overlay(RoundedRectangle(cornerRadius: FlyxTheme.radius)
+                .strokeBorder(FlyxTheme.hairline, lineWidth: 1).allowsHitTesting(false))
+    }
+
+    func flyxInputSurface() -> some View {
+        padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(FlyxTheme.inset, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    func flyxListRow() -> some View {
+        listRowBackground(FlyxTheme.surface)
+            .listRowSeparatorTint(FlyxTheme.hairline)
+    }
+}
+
+struct FlyxSectionTitle: View {
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title).font(.system(.headline, weight: .semibold))
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct FlyxBadge: View {
+    let title: String
+    var tone = FlyxTheme.textMuted
+    var symbol: String?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .semibold)) }
+            Text(title).lineLimit(1)
+        }
+        .font(.caption2.weight(.semibold))
+        .monospacedDigit()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .foregroundStyle(tone)
+        .background(tone.opacity(0.10), in: Capsule())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct FlyxChip: View {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(selected ? .semibold : .medium))
+                .lineLimit(1)
+                .foregroundStyle(selected ? FlyxTheme.onAccent : FlyxTheme.textMuted)
+                .padding(.horizontal, 13)
+                .frame(minHeight: 34)
+                .background(selected ? FlyxTheme.accent : FlyxTheme.raised, in: Capsule())
+                .overlay(Capsule().strokeBorder(selected ? .clear : FlyxTheme.hairline, lineWidth: 1))
+                .padding(.vertical, 5)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct FlyxPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.subheadline.weight(.semibold))
+            .foregroundStyle(FlyxTheme.onAccent)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(FlyxTheme.accent.opacity(isEnabled ? 1 : 0.45), in: RoundedRectangle(cornerRadius: 10))
+            .opacity(configuration.isPressed ? 0.84 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
+struct FlyxSearch: View {
+    let prompt: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass").foregroundStyle(FlyxTheme.textMuted)
+            TextField(prompt, text: $text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(FlyxTheme.textMuted)
+                        .frame(minWidth: 28, minHeight: 24)
+                }.buttonStyle(.plain).accessibilityLabel("清除搜索")
+            }
+        }
+        .font(.subheadline)
+        .frame(minHeight: 24)
+        .flyxInputSurface()
+    }
+}
+
+struct FlyxEmpty: View {
+    let title: String
+    let message: String
+    let icon: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(FlyxTheme.accent)
+                .frame(width: 30)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(message).font(.footnote).foregroundStyle(FlyxTheme.textMuted)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct LatencyBadge: View {
+    var result: NodeLatencyResult?
+
+    var body: some View {
+        if let result, let milliseconds = result.latencyMS {
+            FlyxBadge(title: "\(milliseconds) ms", tone: result.error == nil ? FlyxTheme.latency(milliseconds) : FlyxTheme.amber)
+                .accessibilityHint(result.error ?? "")
+        } else if let result {
+            FlyxBadge(title: result.isTimeout ? "超时" : "失败", tone: FlyxTheme.bad)
+                .accessibilityHint(result.error ?? "")
+        } else {
+            FlyxBadge(title: "未测速")
+        }
+    }
+}
+
+extension NodeLatencyResult {
+    var isTimeout: Bool {
+        let message = error?.lowercased() ?? ""
+        return message.contains("timed out") || message.contains("timeout") || message.contains("超时") || message.contains("-1001")
+    }
+}
+
+struct FormatPicker: View {
+    @Binding var value: SubscriptionFormat?
+
+    var body: some View {
+        Picker("订阅格式", selection: $value) {
+            Text("自动识别").tag(SubscriptionFormat?.none)
+            ForEach(SubscriptionFormat.allCases, id: \.self) { item in
+                Text(item.title).tag(Optional(item))
+            }
+        }
+    }
+}
+
+struct QuotaDetails: View {
+    var meta: SubscriptionMeta?
+
+    private var used: Int64 {
+        let (total, overflow) = max(0, meta?.uploadBytes ?? 0)
+            .addingReportingOverflow(max(0, meta?.downloadBytes ?? 0))
+        return overflow ? Int64.max : total
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let limit = meta?.totalBytes, limit > 0 {
+                let fraction = min(1, Double(used) / Double(limit))
+                ProgressView(value: fraction)
+                    .tint(fraction >= 0.9 ? FlyxTheme.amber : FlyxTheme.accent)
+                    .accessibilityLabel("已用订阅流量")
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        usage(limit)
+                        Spacer()
+                        expiry
+                    }
+                    VStack(alignment: .leading, spacing: 4) { usage(limit); expiry }
+                }
+            } else {
+                Text("暂无流量配额").font(.footnote)
+                expiry
+            }
+        }
+        .font(.caption)
+        .monospacedDigit()
+        .foregroundStyle(FlyxTheme.textMuted)
+    }
+
+    private func usage(_ limit: Int64) -> some View {
+        Text("\(FlyxFormat.bytes(used)) / \(FlyxFormat.bytes(limit))")
+    }
+
+    private var expiry: some View {
+        Group {
+            if let timestamp = meta?.expireTime, timestamp > 0, timestamp < 253_402_300_800 {
+                Text("到期 \(Date(timeIntervalSince1970: TimeInterval(timestamp)).formatted(date: .abbreviated, time: .omitted))")
+            }
+        }
+    }
+}
+
+enum FlyxFormat {
+    static func bytes(_ count: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: count, countStyle: .binary)
+    }
+
+    static func rate(_ count: Int64) -> String { "\(bytes(count))/s" }
+
+    static func webURL(_ input: String) -> URL? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: value), let scheme = components.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), components.host?.isEmpty == false,
+              components.user == nil, components.password == nil else { return nil }
+        return components.url
+    }
+
+    static func readFile(_ url: URL, maxBytes: Int = 8 << 20) throws -> Data {
+        let secured = url.startAccessingSecurityScopedResource()
+        defer { if secured { url.stopAccessingSecurityScopedResource() } }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+        guard data.count <= maxBytes else { throw FlyxMeshError.invalid("文件超过大小限制。") }
+        return data
+    }
+}
+
+struct FlyxJSONDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    let data: Data
+
+    init(_ data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        self.data = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
