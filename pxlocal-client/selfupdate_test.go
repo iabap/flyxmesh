@@ -38,6 +38,8 @@ func TestCheckUpdatesUsesManifestAndSetsCanInstall(t *testing.T) {
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/updates.json":
+			http.Redirect(w, r, server.URL+"/cdn/updates.json", http.StatusFound)
+		case "/cdn/updates.json":
 			_ = json.NewEncoder(w).Encode(updateManifest{
 				Schema: 1,
 				Desktop: &manifestPlatform{
@@ -55,6 +57,10 @@ func TestCheckUpdatesUsesManifestAndSetsCanInstall(t *testing.T) {
 					},
 				},
 			})
+		case "/FlyxMesh.zip":
+			http.Redirect(w, r, server.URL+"/cdn/FlyxMesh.zip", http.StatusFound)
+		case "/cdn/FlyxMesh.zip":
+			_, _ = w.Write(payload)
 		default:
 			_, _ = w.Write([]byte(`{"tag_name":"v1.0.0"}`))
 		}
@@ -79,6 +85,15 @@ func TestCheckUpdatesUsesManifestAndSetsCanInstall(t *testing.T) {
 	}
 	if got.CanInstall != selfUpdateSupported() {
 		t.Fatalf("CanInstall = %v, want %v", got.CanInstall, selfUpdateSupported())
+	}
+
+	dest := filepath.Join(t.TempDir(), "downloaded.zip")
+	actualSHA, err := a.downloadUpdateArchive(updateHTTPClient(0, 5*1e9), got.DownloadURL, dest, got.Latest, got.Size)
+	if err != nil {
+		t.Fatalf("downloadUpdateArchive across redirect failed: %v", err)
+	}
+	if actualSHA != shaHex {
+		t.Fatalf("downloaded sha = %s, want %s", actualSHA, shaHex)
 	}
 }
 

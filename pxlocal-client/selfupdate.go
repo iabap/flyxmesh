@@ -110,6 +110,31 @@ func (a *app) startSelfUpdate(quit func()) error {
 	return nil
 }
 
+func updateHTTPClient(port int, timeout time.Duration) *http.Client {
+	transport := &http.Transport{
+		ResponseHeaderTimeout:  15 * time.Second,
+		MaxResponseHeaderBytes: siteProbeBody,
+		DisableCompression:     true,
+	}
+	if port > 0 {
+		transport.Proxy = http.ProxyURL(testProxyURL(port))
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 6 {
+				return errors.New("更新下载重定向次数过多")
+			}
+			if !allowedUpdateURL(req.URL.String()) {
+				return errors.New("更新重定向目标不受信任")
+			}
+			req.Header.Del("Referer")
+			return nil
+		},
+	}
+}
+
 func (a *app) updateHTTPClients() []*http.Client {
 	a.mu.Lock()
 	port := 0
@@ -120,14 +145,9 @@ func (a *app) updateHTTPClients() []*http.Client {
 
 	var clients []*http.Client
 	if port > 0 {
-		proxyClient := siteProbeClient(port)
-		proxyClient.Timeout = 10 * time.Minute
-		clients = append(clients, proxyClient)
+		clients = append(clients, updateHTTPClient(port, 10*time.Minute))
 	}
-	direct := siteProbeClient(0)
-	direct.Transport.(*http.Transport).Proxy = nil
-	direct.Timeout = 10 * time.Minute
-	clients = append(clients, direct)
+	clients = append(clients, updateHTTPClient(0, 10*time.Minute))
 	return clients
 }
 

@@ -150,6 +150,8 @@ func (a *app) checkUpdates(ctx context.Context) updateCheckResponse {
 		client.Transport.(*http.Transport).Proxy = nil
 	}
 	defer client.CloseIdleConnections()
+	manifestClient := updateHTTPClient(port, 8*time.Second)
+	defer manifestClient.CloseIdleConnections()
 	items := []updateItem{
 		{ID: "flyxmesh", Name: appName},
 		{ID: "mihomo", Name: engineName("mihomo")},
@@ -162,7 +164,13 @@ func (a *app) checkUpdates(ctx context.Context) updateCheckResponse {
 			item := &items[i]
 			item.URL = releasePage(item.ID)
 			if item.ID == "flyxmesh" {
-				if manifest, ok := fetchClientManifest(ctx, client); ok && manifest.Desktop != nil && releaseVersionPattern.MatchString(manifest.Desktop.Version) {
+				manifest, ok := fetchClientManifest(ctx, manifestClient)
+				if !ok && port > 0 {
+					direct := updateHTTPClient(0, 8*time.Second)
+					defer direct.CloseIdleConnections()
+					manifest, ok = fetchClientManifest(ctx, direct)
+				}
+				if ok && manifest.Desktop != nil && releaseVersionPattern.MatchString(manifest.Desktop.Version) {
 					item.Latest = manifest.Desktop.Version
 					item.Notes = manifest.Desktop.Notes
 					if manifest.Desktop.ReleaseURL != "" {
