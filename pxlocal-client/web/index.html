@@ -11,12 +11,10 @@
 </head>
 <body>
   <aside class="sidebar" aria-label="FlyxMesh">
-    <div class="sidebar-identity">
-      <a class="brand" href="/" data-tab="overview" aria-label="FlyxMesh 概览">
-        <img class="brand-icon" src="/brand.svg" alt="">FlyxMesh
-      </a>
+    <a class="sidebar-status-card" href="/" data-tab="overview" aria-label="代理状态与概览">
       <span class="status" id="status" role="status"><i aria-hidden="true"></i><span>正在连接</span></span>
-    </div>
+      <span class="sidebar-status-meta" id="sidebar-meta">正在读取…</span>
+    </a>
     <nav role="tablist" aria-label="主导航" aria-orientation="vertical">
       <button type="button" id="tab-overview" role="tab" aria-selected="true" aria-controls="overview" data-tab="overview">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>概览与连接
@@ -198,8 +196,8 @@
           <button type="button" id="add-profile" class="primary">＋ 新增节点</button>
         </div>
       </header>
-      <div id="node-feeds" class="node-feeds" role="group" aria-label="节点来源" hidden>
-        <span class="small">节点来源</span><div id="node-feed-options" class="node-feed-options"></div>
+      <div id="node-feeds" class="node-feeds" role="radiogroup" aria-label="当前启用订阅" hidden>
+        <span class="small">当前启用</span><div id="node-feed-options" class="node-feed-options"></div>
       </div>
       <p id="policy-group-notice" class="policy-group-notice" hidden>
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>
@@ -315,7 +313,7 @@
     </section>
     <section id="subscriptions" role="tabpanel" aria-labelledby="tab-subscriptions" tabindex="0" hidden>
       <header class="section-head">
-        <div><h1>订阅与导入</h1><p>拉取在线订阅，或导入本地配置和分享链接。</p></div>
+        <div><h1>订阅与导入</h1><p>拉取在线订阅，或导入本地配置和分享链接。同一时间仅启用一个订阅或手动节点。</p></div>
         <button type="button" id="open-import" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg><span>离线导入配置…</span></button>
       </header>
       <form id="feed-url" class="surface actions feed-pull">

@@ -99,7 +99,7 @@ func (a *app) statusLocked() string {
 	if a.switching {
 		return "switching"
 	}
-	if a.fault != "" || a.run != nil && a.cfg.Engine == "https" && a.cfg.Mode != "direct" && a.probes[a.cfg.Active].Error != "" {
+	if a.fault != "" {
 		return "error"
 	}
 	if a.run != nil {

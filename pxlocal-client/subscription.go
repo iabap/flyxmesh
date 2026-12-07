@@ -413,12 +413,12 @@ func (a *app) saveFeed(feed Feed, bodies feedBodies, nodes []Profile, replaceNod
 		}
 	}
 	err := a.updateConfig(func(c *Config) error {
-		firstSource := len(c.Feeds) == 0 && len(c.Profiles) == 0
+		activateNew := c.ActiveFeedID == "" && !exists
 		if replaceNodes {
 			c.replaceHTTPSNodes(feed.ID, nodes)
 		}
 		c.storeFeed(feed)
-		if firstSource {
+		if activateNew {
 			c.switchSource(feed.ID)
 		}
 		return nil

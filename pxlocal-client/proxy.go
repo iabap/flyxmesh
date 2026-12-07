@@ -256,11 +256,11 @@ func (a *app) dialDestination(ctx context.Context, address string, traffic *prox
 			return nil, errors.New("请选择上游节点")
 		}
 		conn, latency, err := upstreamConnect(ctx, p, target)
-		a.recordProbe(p, latency, err)
 		if err != nil {
 			log("ERROR", err.Error(), siteRoute{})
 			return nil, err
 		}
+		a.recordProbe(p, latency, nil)
 		log("PROXY", "已通过上游连接", localSiteRoute(decision, p.Name, siteSource(cfg, p.Feed)))
 		return trafficConn{conn, traffic}, nil
 	}

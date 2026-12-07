@@ -22,7 +22,15 @@ struct SubscriptionsView: View {
     var body: some View {
         FlyxPage {
             quickSubscribe
-            if store.config.profiles.contains(where: { $0.feed.isEmpty }) { manualNodesRow }
+            if !store.config.feeds.isEmpty || store.config.profiles.contains(where: { $0.feed.isEmpty }) {
+                HStack {
+                    Text("订阅来源").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text("同一时间仅启用一个").font(.caption).foregroundStyle(FlyxTheme.textMuted)
+                }
+                .padding(.horizontal, 4)
+                manualNodesRow
+            }
             if store.config.feeds.isEmpty {
                 FlyxCard {
                     FlyxEmpty(title: "暂无订阅", message: "添加链接，或从文件导入已有订阅。", icon: "tray")

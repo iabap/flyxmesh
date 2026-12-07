@@ -252,6 +252,12 @@ function renderStatus() {
   const label = statuses[el.dataset.state];
   const statusText = el.querySelector("span");
   if (statusText.textContent !== label) statusText.textContent = label;
+  const meta = $("#sidebar-meta");
+  if (meta) {
+    const modeShort = { rule: "规则", global: "全局", direct: "直连" }[config.mode] || config.mode;
+    const summary = [engines[config.engine], modeShort, status.tun_active ? "TUN" : ""].filter(Boolean).join(" · ");
+    if (meta.textContent !== summary) meta.textContent = summary;
+  }
   $("#fault-box").hidden = !status.fault;
   $("#fallback").hidden = switching || config.engine === "https" || status.running;
   $("#proxy-hint").hidden = !systemProxySupported || !status.running || config.settings.system_proxy || status.tun_active;
@@ -791,7 +797,7 @@ document.addEventListener("click", async (e) => {
         await api("active-feed", { id });
         resetNodeFilters();
         await refresh();
-        notify("已切换节点来源");
+        notify("已切换启用订阅");
       }
       if (action === "view-feed") {
         resetNodeFilters();
@@ -1735,8 +1741,9 @@ function renderPolicyGroups(groups, scope, mainGroup, canTest) {
       view.toggle.setAttribute("aria-expanded", String(expanded));
     }
     view.body.hidden = !expanded;
-    const type = policyTypes.get(group.type?.toLowerCase()) ?? protocolName(group.type);
-    const metadata = `${badge(type)} <span>${group.all.length} 个</span>`;
+    const rawType = group.type?.toLowerCase();
+    const typeLabel = rawType === "selector" || rawType === "select" ? "" : (policyTypes.get(rawType) ?? protocolName(group.type));
+    const metadata = `${typeLabel ? `${badge(typeLabel)} ` : ""}<span>${group.all.length} 个</span>`;
     if (view.metadata !== metadata) {
       replaceMarkup(view.type, metadata);
       view.metadata = metadata;

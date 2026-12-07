@@ -162,7 +162,9 @@ struct NodesView: View {
     }
 
     private func feedChip(_ feed: SubscriptionFeed?) -> some View {
-        FlyxChip(title: feed?.name ?? "手动节点", selected: store.config.activeFeedID == feed?.id) {
+        let active = store.config.activeFeedID == feed?.id
+        let label = feed?.name ?? "手动节点"
+        return FlyxChip(title: active ? "● \(label)" : label, selected: active) {
             store.activateFeed(feed)
         }
         .id(feed?.id ?? "")
@@ -237,7 +239,9 @@ struct NodesView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 5) {
                                 Text(group.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                FlyxBadge(title: group.type.title)
+                                if group.type != .selector {
+                                    FlyxBadge(title: group.type.title)
+                                }
                                 Text("\(group.members.count)").font(.caption2.monospacedDigit())
                                     .foregroundStyle(FlyxTheme.textMuted)
                             }

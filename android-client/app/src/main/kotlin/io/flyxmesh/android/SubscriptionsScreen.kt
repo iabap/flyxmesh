@@ -53,7 +53,18 @@ internal fun SubscriptionsScreen(config: AppConfig, model: FlyxViewModel, nodes:
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("订阅来源", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Muted(if (config.activeFeedID == null) "正在使用手动节点" else "${config.feeds.size} 个订阅")
+                Muted("同一时间仅启用一个")
+            }
+        }
+        if (config.feeds.isNotEmpty() || config.profiles.any { it.feed.isEmpty() }) {
+            item {
+                val manualActive = config.activeFeedID == null
+                Panel {
+                    PanelHeader("手动节点") {
+                        if (manualActive) Badge("使用中", MaterialTheme.colorScheme.secondary)
+                        else TextButton({ model.update { it.activateFeed(null) } }) { Text("启用") }
+                    }
+                }
             }
         }
         if (config.feeds.isEmpty()) item { Panel { Muted("暂无订阅") } }
@@ -87,7 +98,9 @@ internal fun SubscriptionsScreen(config: AppConfig, model: FlyxViewModel, nodes:
                         TextButton({ model.pull(url, null, feed) }, enabled = feed.id !in busy,
                             contentPadding = PaddingValues(horizontal = 6.dp)) { Text(if (feed.id in busy) "同步中" else "同步") }
                     }
-                    TextButton({ model.update { it.activateFeed(feed.id) }; nodes() }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("查看节点") }
+                    if (active) {
+                        TextButton({ nodes() }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("查看节点") }
+                    }
                     TextButton({ delete = feed }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                         Text("删除", color = MaterialTheme.colorScheme.error)
                     }

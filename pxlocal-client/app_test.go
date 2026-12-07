@@ -325,3 +325,29 @@ func TestStartAutoSwitchesOccupiedPorts(t *testing.T) {
 		t.Fatalf("switched ports %d/%d not listening", active.HTTPPort, active.SOCKSPort)
 	}
 }
+
+func TestHTTPSProbeErrorDoesNotFlipStatusToError(t *testing.T) {
+	cfg := defaults()
+	cfg.Engine = "https"
+	cfg.Mode = "rule"
+	cfg.Active = "node-1"
+	cfg.Profiles = []Profile{{ID: "node-1", Name: "US HTTPS", Host: "127.0.0.1", Port: 443}}
+	a := &app{
+		cfg:    cfg,
+		run:    &proxyRuntime{},
+		probes: map[string]probeResult{"node-1": {At: time.Now(), Error: "上游拒绝 CONNECT（HTTP 502）"}},
+	}
+	a.mu.Lock()
+	got := a.statusLocked()
+	a.mu.Unlock()
+	if got != "running" {
+		t.Fatalf("expected running status despite single probe error, got %q", got)
+	}
+	a.mu.Lock()
+	a.fault = "监听端口失败"
+	gotFault := a.statusLocked()
+	a.mu.Unlock()
+	if gotFault != "error" {
+		t.Fatalf("expected error status when fault is set, got %q", gotFault)
+	}
+}

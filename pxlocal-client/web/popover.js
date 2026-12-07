@@ -244,21 +244,20 @@ function renderSubscription() {
     activeFeed = selected;
     inspectedFeed = undefined;
   }
-  const feed = feeds.find(({ id }) => id === inspectedFeed) || feeds.find(({ id }) => id === selected) || feeds[0];
+  const feed = feeds.find(({ id }) => id === selected);
   inspectedFeed = feed?.id;
-  $("import").hidden = Boolean(feed);
-  $("feed-name").hidden = feeds.length !== 1;
-  $("feed-name").textContent = feed?.name || "";
-  $("feed-name").title = feed?.name || "";
+  $("import").hidden = feeds.length > 0;
+  $("feed-name").hidden = true;
   const selector = $("feeds");
-  selector.hidden = feeds.length < 2;
-  const options = feeds.map(({ id, name }) => [id, id === selected ? `${name}（使用中）` : name]);
+  selector.hidden = feeds.length === 0;
+  const options = [["", selected === "" ? "手动节点（使用中）" : "手动节点"],
+    ...feeds.map(({ id, name }) => [id, id === selected ? `${name}（使用中）` : name])];
   const signature = JSON.stringify(options);
   if (signature !== feedOptions) {
     selector.replaceChildren(...options.map(([id, name]) => new Option(name, id)));
     feedOptions = signature;
   }
-  if (feed) selector.value = feed.id;
+  selector.value = selected;
 
   const sync = $("sync");
   sync.hidden = !feed;
@@ -576,8 +575,8 @@ if (inPopover) {
   $("quit").addEventListener("click", () => mutate("quit", {}));
   $("sync").addEventListener("click", () => mutate("sync", { id: inspectedFeed }));
   $("feeds").addEventListener("change", (event) => {
-    inspectedFeed = event.currentTarget.value;
-    renderSubscription();
+    const id = event.currentTarget.value;
+    if (id !== feedID()) void mutate("active-feed", { id });
   });
   $("current-delay").addEventListener("click", () => testNodes([nodeModel().current]));
   $("test").addEventListener("click", () => testNodes(nodeModel().rows.map((row) => row.test)));

@@ -128,14 +128,34 @@ main button .icon { width: 15px; height: 15px; }
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 20px 12px 12px;
+  padding: 12px;
   overflow-y: auto;
   background: linear-gradient(165deg, color-mix(in srgb, var(--accent) 4%, var(--mica)), var(--mica) 55%);
   border-right: 1px solid var(--line);
 }
-.sidebar-identity { display: grid; justify-items: start; gap: 10px; padding-inline: 9px; }
-.brand { display: inline-flex; align-items: center; gap: 8px; color: var(--text); text-decoration: none; font-size: 20px; font-weight: 750; letter-spacing: -.035em; }
-.brand-icon { width: 25px; height: 25px; flex: none; }
+.sidebar-status-card {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  box-shadow: var(--surface-shadow);
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color .15s, background .15s;
+}
+.sidebar-status-card:hover { border-color: var(--accent-line); background: var(--wash); }
+.sidebar-status-meta {
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .status, .badge, .latency, .level {
   display: inline-flex;
   align-items: center;
@@ -161,7 +181,7 @@ main button .icon { width: 15px; height: 15px; }
   0%, 40%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent); }
   68% { box-shadow: 0 0 0 5px transparent; }
 }
-.sidebar nav { display: grid; gap: 3px; margin-block: 19px 14px; }
+.sidebar nav { display: grid; gap: 3px; margin-block: 12px 14px; }
 .sidebar nav button { position: relative; justify-content: flex-start; gap: 9px; padding: 7px 9px 7px 12px; background: transparent; border-color: transparent; text-align: left; }
 .sidebar nav button[aria-selected="true"] { background: var(--wash); color: var(--accent); font-weight: 650; }
 .sidebar nav button[aria-selected="true"]::before { content: ""; position: absolute; inset: 8px auto 8px 0; width: 3px; border-radius: 4px; background: var(--accent); }

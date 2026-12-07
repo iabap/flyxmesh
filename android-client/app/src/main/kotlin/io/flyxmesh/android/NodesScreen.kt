@@ -88,11 +88,16 @@ internal fun NodesScreen(config: AppConfig, status: TunnelSnapshot, model: FlyxV
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
-                    FilterChip(config.activeFeedID == null, { model.update { it.activateFeed(null) } }, { Text("手动节点") })
+                    val manualActive = config.activeFeedID == null
+                    FilterChip(manualActive, { model.update { it.activateFeed(null) } }, {
+                        Text(if (manualActive) "● 手动节点" else "手动节点")
+                    })
                 }
                 items(config.feeds, key = { it.id }) { feed ->
-                    FilterChip(config.activeFeedID == feed.id, { model.update { it.activateFeed(feed.id) } }, {
-                        Text(feed.name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
+                    val feedActive = config.activeFeedID == feed.id
+                    FilterChip(feedActive, { model.update { it.activateFeed(feed.id) } }, {
+                        Text(if (feedActive) "● ${feed.name}" else feed.name,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
                     })
                 }
             }
@@ -124,7 +129,7 @@ internal fun NodesScreen(config: AppConfig, status: TunnelSnapshot, model: FlyxV
                     { expanded = if (group.name in expanded) expanded - group.name else expanded + group.name }
                 ) {
                     currentNode?.let { Latency(delays[it.id], it.id in testing); Spacer(Modifier.width(7.dp)) }
-                    Badge(group.type.title)
+                    if (group.type != GroupKind.SELECTOR) Badge(group.type.title)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Muted("${group.members.size} 个成员", Modifier.weight(1f))
