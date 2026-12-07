@@ -36,6 +36,10 @@
       <button type="button" id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs" tabindex="-1">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>运行日志
       </button>
+      <button type="button" id="tab-settings" role="tab" aria-selected="false" aria-controls="settings" data-tab="settings" tabindex="-1">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>设置与更新
+        <span class="nav-count update-badge" id="nav-update-badge" hidden>新</span>
+      </button>
     </nav>
     <div class="sidebar-controls">
       <div id="engine-label" class="control-label">代理内核</div>
@@ -120,18 +124,6 @@
           <h2 id="integration-title">Windows 系统集成</h2>
           <div id="integration"></div>
           <p id="proxy-hint" class="integration-hint" hidden>系统代理未开启。开启后，支持系统代理的应用可自动接入。</p>
-          <details id="proxy-bypass">
-            <summary>系统代理绕过名单（Bypass）</summary>
-            <form id="proxy-bypass-form">
-              <label for="proxy-bypass-value">每行一项，也可用分号或逗号分隔</label>
-              <textarea id="proxy-bypass-value" rows="3" maxlength="4096" spellcheck="false" placeholder="*.corp.internal&#10;10.*&#10;&lt;local&gt;" aria-describedby="proxy-bypass-help"></textarea>
-              <p id="proxy-bypass-help" class="small">始终绕过 <code id="proxy-bypass-loopback">localhost;127.*;[::1]</code>。</p>
-              <div class="actions">
-                <button type="submit">保存绕过名单</button>
-                <button type="button" id="proxy-bypass-reset" class="quiet">恢复默认</button>
-              </div>
-            </form>
-          </details>
           <details id="global-hotkeys" hidden>
             <summary>全局快捷键（Global Hotkeys）</summary>
             <form id="hotkey-form">
@@ -337,45 +329,6 @@
         <button type="submit" class="primary">拉取订阅</button>
       </form>
       <div id="feeds" class="feed-list"></div>
-      <section class="surface backup-card" aria-labelledby="backup-title">
-        <h2 id="backup-title">配置备份与维护</h2>
-        <div class="actions">
-          <button type="button" id="backup-export">导出配置备份</button>
-          <button type="button" id="backup-import" aria-haspopup="dialog">导入配置备份</button>
-          <input type="file" id="backup-file" accept=".json,application/json" hidden>
-        </div>
-        <label class="backup-option">
-          <input type="checkbox" id="backup-secrets" aria-describedby="backup-warning">
-          <span>包含订阅链接与手动节点凭据（完整迁移）</span>
-        </label>
-        <p id="backup-warning" class="small backup-warning" role="status" hidden>完整备份含敏感凭据，请勿分享给他人</p>
-        <form id="delay-test-form" class="actions">
-          <label for="delay-test-preset">延迟测速地址</label>
-          <select id="delay-test-preset">
-            <option value="default">gstatic 204（默认）</option>
-            <option value="cloudflare">Cloudflare 204</option>
-            <option value="custom">自定义</option>
-          </select>
-          <div id="delay-test-custom" class="actions" hidden>
-            <input id="delay-test-url" type="url" aria-label="自定义延迟测速地址" placeholder="https://…" autocomplete="off" spellcheck="false" maxlength="2048">
-            <button type="submit">保存</button>
-          </div>
-        </form>
-        <div class="backup-versions">
-          <div class="version-header">
-            <strong>内核版本</strong>
-            <button type="button" id="check-updates" aria-controls="update-results">检查更新</button>
-          </div>
-          <div id="core-versions" class="label-line" aria-live="polite">
-            <span class="badge">内置 HTTPS · 内置</span>
-            <span class="badge">Mihomo · 检测中…</span>
-            <span class="badge">sing-box · 检测中…</span>
-            <span class="badge">Xray · 检测中…</span>
-          </div>
-          <p id="update-status" class="small" role="status" hidden></p>
-          <ul id="update-results" class="update-list" aria-label="在线版本检查结果" hidden></ul>
-        </div>
-      </section>
     </section>
     <section id="rules" role="tabpanel" aria-labelledby="tab-rules" tabindex="0" hidden>
       <header class="section-head">
@@ -475,6 +428,76 @@
         </div>
       </div>
       <div id="log-list" class="surface logs" aria-label="运行日志"></div>
+    </section>
+    <section id="settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
+      <header class="section-head">
+        <div><h1>设置与更新</h1><p>检查 FlyxMesh 客户端版本更新、管理内核版本、网络高级选项与配置备份。</p></div>
+      </header>
+      <div class="settings-stack">
+        <section class="surface settings-card" aria-labelledby="client-update-title">
+          <div class="version-header">
+            <div>
+              <h2 id="client-update-title">FlyxMesh 客户端更新</h2>
+              <p id="app-version-label" class="small">正在读取当前版本…</p>
+            </div>
+            <button type="button" id="check-updates" class="primary" aria-controls="app-update-result update-results">检查更新</button>
+          </div>
+          <p id="update-status" class="small" role="status" hidden></p>
+          <div id="app-update-result" class="app-update-result" hidden></div>
+        </section>
+        <section class="surface settings-card" aria-labelledby="core-versions-title">
+          <h2 id="core-versions-title">代理内核版本</h2>
+          <p class="small">内核随 FlyxMesh 客户端安装包一起分发；如需单独查看上游内核发布，可在下方检查。</p>
+          <div id="core-versions" class="label-line" aria-live="polite">
+            <span class="badge">内置 HTTPS · 内置</span>
+            <span class="badge">Mihomo · 检测中…</span>
+            <span class="badge">sing-box · 检测中…</span>
+            <span class="badge">Xray · 检测中…</span>
+          </div>
+          <ul id="update-results" class="update-list" aria-label="内核版本检查结果" hidden></ul>
+        </section>
+        <section class="surface settings-card" aria-labelledby="network-settings-title">
+          <h2 id="network-settings-title">网络与系统高级设置</h2>
+          <form id="delay-test-form" class="actions settings-inline-form">
+            <label for="delay-test-preset">延迟测速地址</label>
+            <select id="delay-test-preset">
+              <option value="default">gstatic 204（默认）</option>
+              <option value="cloudflare">Cloudflare 204</option>
+              <option value="custom">自定义</option>
+            </select>
+            <div id="delay-test-custom" class="actions" hidden>
+              <input id="delay-test-url" type="url" aria-label="自定义延迟测速地址" placeholder="https://…" autocomplete="off" spellcheck="false" maxlength="2048">
+              <button type="submit">保存</button>
+            </div>
+          </form>
+          <details id="proxy-bypass" class="settings-details">
+            <summary>系统代理绕过名单（OS 级 Bypass，仅影响系统代理）</summary>
+            <p class="small">由操作系统直接放行而不进入 FlyxMesh 代理进程，适合公司内网或本地地址。需要按域名/IP/进程精细分流或在 TUN 模式下生效，请使用「分流规则 → 自定义规则」。</p>
+            <form id="proxy-bypass-form">
+              <label for="proxy-bypass-value">每行一项，也可用分号或逗号分隔</label>
+              <textarea id="proxy-bypass-value" rows="3" maxlength="4096" spellcheck="false" placeholder="*.corp.internal&#10;10.*&#10;&lt;local&gt;" aria-describedby="proxy-bypass-help"></textarea>
+              <p id="proxy-bypass-help" class="small">始终绕过 <code id="proxy-bypass-loopback">localhost;127.*;[::1]</code>。</p>
+              <div class="actions">
+                <button type="submit">保存绕过名单</button>
+                <button type="button" id="proxy-bypass-reset" class="quiet">恢复默认</button>
+              </div>
+            </form>
+          </details>
+        </section>
+        <section class="surface settings-card" aria-labelledby="backup-title">
+          <h2 id="backup-title">配置备份与迁移</h2>
+          <div class="actions">
+            <button type="button" id="backup-export">导出配置备份</button>
+            <button type="button" id="backup-import" aria-haspopup="dialog">导入配置备份</button>
+            <input type="file" id="backup-file" accept=".json,application/json" hidden>
+          </div>
+          <label class="backup-option">
+            <input type="checkbox" id="backup-secrets" aria-describedby="backup-warning">
+            <span>包含订阅链接与手动节点凭据（完整迁移）</span>
+          </label>
+          <p id="backup-warning" class="small backup-warning" role="status" hidden>完整备份含敏感凭据，请勿分享给他人</p>
+        </section>
+      </div>
     </section>
   </main>
   <dialog id="import-dialog" aria-labelledby="import-title">

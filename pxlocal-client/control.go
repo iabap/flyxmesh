@@ -69,6 +69,8 @@ func (a *app) controlHandlerWithMatrix(host, token string, quit func(), env matr
 			Status               status                   `json:"status"`
 			Windows              bool                     `json:"windows"`
 			Platform             string                   `json:"platform"`
+			AppVersion           string                   `json:"app_version"`
+			AppVariant           string                   `json:"app_variant"`
 			SystemProxySupported bool                     `json:"system_proxy_supported"`
 			LANIPs               []string                 `json:"lan_ips"`
 			XrayNodes            []xrayNode               `json:"xray_nodes"`
@@ -77,7 +79,7 @@ func (a *app) controlHandlerWithMatrix(host, token string, quit func(), env matr
 			XrayMainGroup        string                   `json:"xray_main_group,omitempty"`
 			XrayGeoAssets        xrayGeoAssets            `json:"xray_geo_assets"`
 			ClashProxies         map[string]mihomoProxy   `json:"clash_proxies,omitempty"`
-		}{Windows: windowsIntegration, Platform: runtime.GOOS, SystemProxySupported: systemProxySupported, LANIPs: []string{}}
+		}{Windows: windowsIntegration, Platform: runtime.GOOS, AppVersion: appVersion, AppVariant: appVariant, SystemProxySupported: systemProxySupported, LANIPs: []string{}}
 		a.mu.Lock()
 		value.Config, value.Status = a.cfg, a.statusLockedSnapshot()
 		a.mu.Unlock()

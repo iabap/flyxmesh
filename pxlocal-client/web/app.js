@@ -32,7 +32,7 @@ document.addEventListener("contextmenu", (e) => {
   if (!e.target.closest("input, textarea, code, .logs")) e.preventDefault();
 });
 
-let config, status, isWindows, isMacOS, systemProxySupported;
+let config, status, isWindows, isMacOS, systemProxySupported, appVersion = "", appVariant = "";
 let lanIPs = [];
 let tab = "overview";
 let portsDirty = false;
@@ -152,7 +152,14 @@ async function refresh() {
   lanIPs = data.lan_ips || [];
   isWindows = data.windows;
   isMacOS = data.platform === "darwin";
+  appVersion = data.app_version || "";
+  appVariant = data.app_variant || "";
   systemProxySupported = data.system_proxy_supported ?? isWindows;
+  const versionLabel = $("#app-version-label");
+  if (versionLabel) {
+    const variantText = appVariant === "https-only" ? "轻量 HTTPS 版" : "全内核版";
+    versionLabel.textContent = appVersion ? `当前版本 ${appVersion} · ${variantText}` : variantText;
+  }
   render();
   void pollClash();
   if (tab === "rules") void pollFeedRules();
@@ -167,7 +174,7 @@ function activate(name) {
     control.tabIndex = control.dataset.tab === tab ? 0 : -1;
   });
   if (tab === "logs" && config) pollLogs()?.catch(() => {});
-  if (tab === "subscriptions" && token) void loadCoreVersions();
+  if (tab === "settings" && token) void loadCoreVersions();
   if (tab === "rules" && config) {
     renderCustomRules();
     renderFeedRules();
@@ -177,7 +184,7 @@ function activate(name) {
   syncSitePage();
 }
 
-const tabs = ["overview", "profiles", "site-probes", "subscriptions", "rules", "logs"];
+const tabs = ["overview", "profiles", "site-probes", "subscriptions", "rules", "logs", "settings"];
 window.__flyxActivateTab = (name) => { if (tabs.includes(name)) activate(name); };
 window.__flyxApplyTheme = setTheme;
 
@@ -222,7 +229,7 @@ $("nav").onkeydown = (event) => navigateTabs(event, all("nav [role=tab]"), "vert
 document.addEventListener("keydown", (event) => {
   if (event.defaultPrevented || event.isComposing || $("dialog[open]")) return;
   const { altKey, ctrlKey, metaKey, shiftKey } = event;
-  if (altKey && !ctrlKey && !metaKey && !shiftKey && /^Digit[1-6]$/.test(event.code)) {
+  if (altKey && !ctrlKey && !metaKey && !shiftKey && /^Digit[1-7]$/.test(event.code)) {
     event.preventDefault();
     const control = all("nav [role=tab]")[Number(event.code.at(-1)) - 1];
     activate(control.dataset.tab);
@@ -742,27 +749,48 @@ async function startSelfUpdate(buttonEl) {
 }
 
 function renderUpdateItems(items) {
+  const appBox = $("#app-update-result");
+  const navBadge = $("#nav-update-badge");
   const list = $("#update-results");
   const appItem = items.find((item) => item.id === "flyxmesh");
-  if (appItem?.has_update) {
-    latestAppUpdate = appItem;
-    renderUpdateBanner(appItem, null);
+  const coreItems = items.filter((item) => item.id !== "flyxmesh");
+  if (navBadge) navBadge.hidden = !appItem?.has_update;
+  if (appItem) {
+    if (appItem.has_update) {
+      latestAppUpdate = appItem;
+      renderUpdateBanner(appItem, null);
+    }
+    if (appBox) {
+      replaceMarkup(appBox, `
+        <div class="app-update-row">
+          <div class="update-detail">
+            <strong>FlyxMesh 客户端</strong>
+            <span class="small">当前 ${escape(appItem.current || appVersion || "—")} · 最新 ${escape(appItem.latest || "—")}${appItem.size ? ` · ${escape(bytes(appItem.size))}` : ""}</span>
+            ${appItem.error ? `<span class="small">${escape(appItem.error)}</span>` : ""}
+          </div>
+          <div class="update-actions">
+            ${updateBadge(appItem)}
+            ${appItem.can_install ? button("一键更新并重启", "install-update", appItem.id, "primary") : ""}
+            ${appItem.has_update || appItem.error ? button("打开发布页", "open-release", appItem.id, "quiet") : ""}
+          </div>
+        </div>
+        ${appItem.has_update && appItem.notes ? `<div class="update-notes">${escape(appItem.notes.slice(0, 600))}</div>` : ""}`);
+      appBox.hidden = false;
+    }
   }
-  replaceMarkup(list, items.map((item) => `
+  replaceMarkup(list, coreItems.map((item) => `
     <li>
       <div class="update-detail">
         <strong>${escape(item.name)}</strong>
-        <span class="small">当前 ${escape(item.current || "—")} · 最新 ${escape(item.latest || "—")}${item.size ? ` · ${escape(bytes(item.size))}` : ""}</span>
+        <span class="small">当前 ${escape(item.current || "—")} · 最新 ${escape(item.latest || "—")}</span>
         ${item.error ? `<span class="small">${escape(item.error)}</span>` : ""}
-        ${item.id === "flyxmesh" && item.has_update && item.notes ? `<div class="update-notes">${escape(item.notes.slice(0, 360))}</div>` : ""}
       </div>
       <div class="update-actions">
         ${updateBadge(item)}
-        ${item.can_install ? button("一键更新并重启", "install-update", item.id, "primary") : ""}
         ${item.has_update || !item.current || item.error ? button("打开发布页", "open-release", item.id, "quiet") : ""}
       </div>
     </li>`).join(""));
-  list.hidden = false;
+  list.hidden = !coreItems.length;
 }
 
 $("#update-banner-dismiss").onclick = () => { $("#update-banner").hidden = true; };

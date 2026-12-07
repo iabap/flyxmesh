@@ -187,6 +187,7 @@ main button .icon { width: 15px; height: 15px; }
 .sidebar nav button[aria-selected="true"]::before { content: ""; position: absolute; inset: 8px auto 8px 0; width: 3px; border-radius: 4px; background: var(--accent); }
 .sidebar nav circle { fill: var(--mica); }
 .nav-count { margin-inline-start: auto; min-width: 23px; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, currentColor 9%, transparent); color: inherit; text-align: center; font-size: 11px; font-variant-numeric: tabular-nums; }
+.nav-count.update-badge { color: #fff; background: var(--accent); font-weight: 700; }
 .sidebar-controls {
   display: grid;
   gap: 6px;
@@ -452,6 +453,20 @@ button.policy-test { min-width: 68px; }
 
 .feed-pull { align-items: flex-end; padding: 12px; margin-bottom: 12px; }
 .feed-list { display: grid; gap: 10px; }
+.settings-stack { display: grid; gap: 12px; }
+.settings-card { display: grid; gap: 10px; padding: 14px 16px; }
+.settings-inline-form { padding-top: 2px; }
+.settings-details { padding-top: 10px; border-top: 1px solid var(--line); }
+.settings-details > p.small { margin: 8px 0; }
+.app-update-result {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--inset);
+}
+.app-update-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .backup-card { display: grid; gap: 10px; margin-top: 12px; padding: 14px; }
 .backup-option { display: flex; align-items: flex-start; gap: 8px; }
 .backup-option input { flex: none; margin: 3px 0 0; }
