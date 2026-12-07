@@ -220,6 +220,16 @@ func (a *app) controlHandlerWithMatrix(host, token string, quit func(), env matr
 	mux.HandleFunc("POST /api/check-updates", func(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, a.checkUpdates(r.Context()))
 	})
+	mux.HandleFunc("GET /api/update-progress", func(w http.ResponseWriter, _ *http.Request) {
+		sendJSON(w, a.selfUpdateSnapshot())
+	})
+	mux.HandleFunc("POST /api/install-update", func(w http.ResponseWriter, _ *http.Request) {
+		if err := a.startSelfUpdate(quit); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, a.selfUpdateSnapshot())
+	})
 	mux.HandleFunc("POST /api/open-release", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			ID string `json:"id"`

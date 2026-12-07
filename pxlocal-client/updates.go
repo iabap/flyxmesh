@@ -12,7 +12,10 @@ import (
 )
 
 // Release builds can point update checks at the repository that published them.
-var releaseRepository = "iabap/flyxmesh"
+var (
+	releaseRepository = "iabap/flyxmesh"
+	updateManifestURL = "https://github.com/" + releaseRepository + "/releases/download/updates-manifest/updates.json"
+)
 
 var updateEndpoints = map[string]string{
 	"flyxmesh": "https://api.github.com/repos/" + releaseRepository + "/releases",
@@ -36,13 +39,38 @@ func releasePage(id string) string {
 }
 
 type updateItem struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Current   string `json:"current"`
-	Latest    string `json:"latest,omitempty"`
-	HasUpdate bool   `json:"has_update"`
-	URL       string `json:"url"`
-	Error     string `json:"error,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Current     string `json:"current"`
+	Latest      string `json:"latest,omitempty"`
+	HasUpdate   bool   `json:"has_update"`
+	URL         string `json:"url"`
+	Notes       string `json:"notes,omitempty"`
+	DownloadURL string `json:"download_url,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	Size        int64  `json:"size,omitempty"`
+	CanInstall  bool   `json:"can_install,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+type manifestAsset struct {
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+type manifestPlatform struct {
+	Version    string                   `json:"version"`
+	Tag        string                   `json:"tag"`
+	ReleaseURL string                   `json:"release_url"`
+	Notes      string                   `json:"notes"`
+	Assets     map[string]manifestAsset `json:"assets"`
+}
+
+type updateManifest struct {
+	Schema  int               `json:"schema"`
+	Desktop *manifestPlatform `json:"desktop,omitempty"`
 }
 
 type updateCheckResponse struct {
@@ -134,7 +162,20 @@ func (a *app) checkUpdates(ctx context.Context) updateCheckResponse {
 			item := &items[i]
 			item.URL = releasePage(item.ID)
 			if item.ID == "flyxmesh" {
-				item.Latest, item.Error = fetchLatestClientRelease(ctx, client, updateEndpoints[item.ID])
+				if manifest, ok := fetchClientManifest(ctx, client); ok && manifest.Desktop != nil && releaseVersionPattern.MatchString(manifest.Desktop.Version) {
+					item.Latest = manifest.Desktop.Version
+					item.Notes = manifest.Desktop.Notes
+					if manifest.Desktop.ReleaseURL != "" {
+						item.URL = manifest.Desktop.ReleaseURL
+					}
+					if asset, ok := manifest.Desktop.Assets[desktopAssetKey()]; ok {
+						item.DownloadURL = asset.URL
+						item.SHA256 = asset.SHA256
+						item.Size = asset.Size
+					}
+				} else {
+					item.Latest, item.Error = fetchLatestClientRelease(ctx, client, updateEndpoints[item.ID])
+				}
 			} else {
 				item.Latest, item.Error = fetchLatestRelease(ctx, client, updateEndpoints[item.ID])
 			}
@@ -153,6 +194,9 @@ func (a *app) checkUpdates(ctx context.Context) updateCheckResponse {
 			}
 		}
 		item.HasUpdate = compareVersion(item.Current, item.Latest) < 0
+		if item.ID == "flyxmesh" && item.HasUpdate && selfUpdateSupported() && item.DownloadURL != "" && len(item.SHA256) == 64 {
+			item.CanInstall = true
+		}
 	}
 	return updateCheckResponse{CheckedAt: time.Now(), Items: items}
 }

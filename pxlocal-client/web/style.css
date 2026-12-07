@@ -240,6 +240,22 @@ main > section:not([hidden]) { animation: enter .18s ease-out; }
 }
 #fault-box { --signal: var(--bad); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
 #fault { flex: 1 1 230px; }
+.update-banner {
+  max-width: 1200px;
+  margin: 0 auto 14px;
+  padding: 10px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  border-color: var(--accent-line);
+  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+}
+.update-banner-main { display: grid; gap: 3px; flex: 1 1 260px; min-width: 0; }
+.update-progress { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.update-progress progress { flex: 1 1 140px; min-width: 100px; }
+.update-notes { margin-top: 4px; color: var(--muted); font-size: 12px; white-space: pre-line; }
 
 .workspace { display: grid; grid-template-columns: minmax(0, 1.26fr) minmax(0, 1fr); gap: 12px; }
 .workspace > .surface { padding: clamp(12px, 1.6vw, 19px); }

@@ -18,7 +18,10 @@ import (
 
 const appName = "FlyxMesh"
 
-var appVersion = "dev"
+var (
+	appVersion = "dev"
+	appVariant = "full"
+)
 
 func main() {
 	minimized := flag.Bool("minimized", false, "只驻留托盘")

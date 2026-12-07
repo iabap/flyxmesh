@@ -18,6 +18,9 @@ android {
         targetSdk = 35
         versionName = providers.gradleProperty("flyxVersion").orElse("1.0.0").get()
         versionCode = providers.gradleProperty("flyxVersionCode").orElse("1").get().toInt()
+        val manifestUrl = providers.gradleProperty("flyxUpdateManifestUrl")
+            .orElse("https://github.com/iabap/flyxmesh/releases/download/updates-manifest/updates.json").get()
+        buildConfigField("String", "UPDATE_MANIFEST_URL", "\"$manifestUrl\"")
     }
     flavorDimensions += "engine"
     productFlavors {
@@ -25,11 +28,13 @@ android {
             dimension = "engine"
             buildConfigField("boolean", "HAS_FLYX_CORE", "true")
             val abi = providers.gradleProperty("flyxAbi").orNull
+            buildConfigField("String", "FLYX_ABI", "\"${abi ?: "universal"}\"")
             if (abi != null) ndk.abiFilters += abi
         }
         create("httpsOnly") {
             dimension = "engine"
             buildConfigField("boolean", "HAS_FLYX_CORE", "false")
+            buildConfigField("String", "FLYX_ABI", "\"https-only\"")
         }
     }
     val releasePath = providers.environmentVariable("FLYX_KEYSTORE_PATH").orNull

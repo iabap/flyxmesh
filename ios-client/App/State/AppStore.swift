@@ -47,6 +47,28 @@ final class AppStore {
     private(set) var localLogs: [LogEntry] = []
     private var logsClearedAt = UserDefaults.standard.object(forKey: "logsClearedAt") as? Date ?? .distantPast
 
+    private(set) var updateInfo: AppUpdateInfo?
+    private(set) var checkingUpdate = false
+    private(set) var updateError: String?
+    private(set) var updateChecked = false
+    var updateDismissed = false
+
+    @ObservationIgnored private let updates = UpdateService()
+
+    var appVersionString: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+    }
+
+    var appBuildNumber: Int {
+        Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
+    }
+
+    var hasAppUpdate: Bool {
+        guard let info = updateInfo else { return false }
+        return UpdateService.isNewer(currentVersion: appVersionString, currentBuild: appBuildNumber,
+                                     latestVersion: info.version, latestBuild: info.buildNumber)
+    }
+
     @ObservationIgnored private let shared: SharedStore?
     @ObservationIgnored private let liveActivity = LiveActivityManager()
     @ObservationIgnored private var configObserver: TunnelIPC.ConfigObserver?
@@ -122,6 +144,7 @@ final class AppStore {
 
     func run() async {
         await tunnel.refreshConnectionState()
+        Task { await checkForUpdates(silent: true) }
         async let updates: Void = tunnel.runUpdates()
         async let scheduledWork: Void = runScheduledWork()
         var widgetState: (TunnelSnapshot.State, ProxyEngine, RoutingMode, String?, String?, String?)?
@@ -165,6 +188,27 @@ final class AppStore {
         if changed {
             config = updated
             _ = try? store.saveConfig(updated, preservingMode: true)
+        }
+    }
+
+    func checkForUpdates(silent: Bool = false) async {
+        guard !checkingUpdate else { return }
+        if !silent {
+            checkingUpdate = true
+            updateError = nil
+            updateDismissed = false
+        }
+        defer { if !silent { checkingUpdate = false } }
+        do {
+            let hasCore = ProxyEngine.mihomo.isLinked || ProxyEngine.singbox.isLinked || ProxyEngine.xray.isLinked
+            let info = try await updates.checkForUpdates(hasCore: hasCore)
+            updateInfo = info
+            updateChecked = true
+            updateError = nil
+        } catch {
+            if !silent {
+                updateError = error.localizedDescription
+            }
         }
     }
 

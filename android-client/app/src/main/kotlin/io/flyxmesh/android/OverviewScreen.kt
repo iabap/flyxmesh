@@ -24,6 +24,7 @@ internal fun OverviewScreen(config: AppConfig, status: TunnelSnapshot, model: Fl
     val versions by model.versions.collectAsState()
     val delays by model.delays.collectAsState()
     val testing by model.testing.collectAsState()
+    val updateState by model.updateState.collectAsState()
     val context = LocalContext.current
     val color = MaterialTheme.colorScheme
     val connected = status.state == TunnelState.RUNNING
@@ -46,6 +47,50 @@ internal fun OverviewScreen(config: AppConfig, status: TunnelSnapshot, model: Fl
                 }
                 if (engines.size > 1) Picker(config.engine.title, engines, model::chooseEngine, ProxyEngine::title)
                 else Badge("HTTPS")
+            }
+        }
+        val updateInfo = updateState.info
+        if (!updateState.dismissed && updateInfo != null &&
+            updateState.phase in setOf(UpdatePhase.AVAILABLE, UpdatePhase.DOWNLOADING, UpdatePhase.VERIFYING, UpdatePhase.READY)) {
+            item {
+                Panel {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text("发现新版本 ${updateInfo.version}", fontWeight = FontWeight.SemiBold)
+                            Muted(when (updateState.phase) {
+                                UpdatePhase.DOWNLOADING -> if (updateState.totalBytes > 0) "正在下载 ${byteCount(updateState.downloadedBytes)} / ${byteCount(updateState.totalBytes)}" else "正在下载更新包…"
+                                UpdatePhase.VERIFYING -> "正在校验 SHA-256…"
+                                UpdatePhase.READY -> "已就绪，点击立即覆盖安装"
+                                else -> if (updateInfo.size > 0) "安装包约 ${byteCount(updateInfo.size)} · 保留现有订阅与配置" else "点击应用内下载安装"
+                            })
+                        }
+                        if (updateState.phase == UpdatePhase.AVAILABLE) {
+                            TextButton(model::dismissUpdateBanner) { Text("稍后") }
+                        }
+                    }
+                    if (updateState.phase == UpdatePhase.DOWNLOADING || updateState.phase == UpdatePhase.VERIFYING) {
+                        if (updateState.phase == UpdatePhase.DOWNLOADING && updateState.totalBytes > 0) {
+                            LinearProgressIndicator(
+                                progress = { (updateState.downloadedBytes.toFloat() / updateState.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when (updateState.phase) {
+                            UpdatePhase.AVAILABLE -> {
+                                if (updateInfo.downloadUrl != null) {
+                                    Button(model::downloadAndInstallUpdate) { Text("下载并安装") }
+                                }
+                                TextButton({ AppUpdater.openReleasePage(context, updateInfo.releaseUrl) }) { Text("发布页") }
+                            }
+                            UpdatePhase.READY -> Button(model::installDownloadedApk) { Text("立即安装") }
+                            else -> Unit
+                        }
+                    }
+                }
             }
         }
         item {

@@ -62,6 +62,9 @@ type app struct {
 	coreVersionMu    sync.Mutex
 	coreVersionCache map[string]coreVersionEntry
 
+	updateMu    sync.Mutex
+	updateState selfUpdateStatus
+
 	controlPort int
 	path        string
 	platform    platform

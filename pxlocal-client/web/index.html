@@ -67,6 +67,21 @@
       <span id="fault" role="alert"></span>
       <button id="fallback" type="button" hidden>切回内置 HTTPS 并启动</button>
     </div>
+    <div id="update-banner" class="surface update-banner" role="status" hidden>
+      <div class="update-banner-main">
+        <strong id="update-banner-title"></strong>
+        <span id="update-banner-desc" class="small"></span>
+        <div id="update-banner-progress" class="update-progress" hidden>
+          <progress value="0" max="1"></progress>
+          <span class="small" id="update-banner-progress-text"></span>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" id="update-banner-install" class="primary" data-action="install-update" hidden>立即更新并重启</button>
+        <button type="button" id="update-banner-open" class="quiet" data-action="open-release" data-id="flyxmesh">查看发布页</button>
+        <button type="button" id="update-banner-dismiss" class="quiet">稍后</button>
+      </div>
+    </div>
     <section id="overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
       <header class="section-head">
         <div><h1>概览与连接</h1><p>查看代理状态、系统集成和本机监听地址。</p></div>

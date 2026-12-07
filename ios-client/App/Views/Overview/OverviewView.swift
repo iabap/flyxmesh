@@ -12,12 +12,42 @@ struct OverviewView: View {
     var body: some View {
         FlyxPage {
             header
+            if store.hasAppUpdate, !store.updateDismissed, let info = store.updateInfo {
+                updateBanner(info)
+            }
             connectionCard
             subscriptionCard
             runtimeCard
         }
         .toolbar(.hidden, for: .navigationBar)
         .accessibilityIdentifier("overview")
+    }
+
+    private func updateBanner(_ info: AppUpdateInfo) -> some View {
+        FlyxCard(spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(FlyxTheme.accent)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("发现新版本 \(info.version)").font(.subheadline.weight(.semibold))
+                    Text(info.size > 0 ? "安装包约 \(FlyxFormat.bytes(info.size)) · 支持 AltStore / SideStore / TrollStore 升级" : "前往「关于 FlyxMesh」查看更新说明与安装方式")
+                        .font(.caption)
+                        .foregroundStyle(FlyxTheme.textMuted)
+                }
+                Spacer(minLength: 4)
+                Button("稍后") { store.updateDismissed = true }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(FlyxTheme.textMuted)
+            }
+            HStack(spacing: 10) {
+                Button("查看更新") { store.tab = .more }
+                    .buttonStyle(FlyxPrimaryButtonStyle())
+                Link("发布页", destination: info.releaseURL)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 12)
+            }
+        }
     }
 
     private var header: some View {

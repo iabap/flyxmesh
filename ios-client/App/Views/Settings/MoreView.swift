@@ -75,7 +75,18 @@ struct MoreView: View {
                 NavigationLink {
                     AboutView()
                 } label: {
-                    settingsLink("关于 FlyxMesh", icon: "info.circle")
+                    HStack(spacing: 11) {
+                        Image(systemName: "info.circle")
+                            .font(.body.weight(.medium)).foregroundStyle(FlyxTheme.accent).frame(width: 26)
+                        Text("关于 FlyxMesh 与更新").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        if store.hasAppUpdate, let latest = store.updateInfo?.version {
+                            FlyxBadge(title: "新版本 \(latest)", tone: FlyxTheme.accent)
+                        }
+                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(FlyxTheme.textMuted)
+                    }
+                    .frame(minHeight: 46)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("more.about")
@@ -117,9 +128,15 @@ struct MoreView: View {
 
 private struct AboutView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.openURL) private var openURL
+    @State private var copiedSource = false
 
     private var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+    }
+
+    private var altStoreSourceURL: URL {
+        store.updateInfo?.altStoreSourceURL ?? UpdateService.defaultAltStoreSourceURL
     }
 
     var body: some View {
@@ -134,11 +151,74 @@ private struct AboutView: View {
                         Text("版本 \(version)").font(.caption.monospacedDigit()).foregroundStyle(FlyxTheme.textMuted)
                     }
                     Spacer()
+                    Button(store.checkingUpdate ? "检查中…" : "检查更新") {
+                        Task { await store.checkForUpdates(silent: false) }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .disabled(store.checkingUpdate)
                 }
+                if let error = store.updateError {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(FlyxTheme.bad)
+                } else if store.hasAppUpdate, let info = store.updateInfo {
+                    Divider().overlay(FlyxTheme.hairline)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("发现新版本 \(info.version)").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if info.size > 0 {
+                                Text(FlyxFormat.bytes(info.size)).font(.caption.monospacedDigit()).foregroundStyle(FlyxTheme.textMuted)
+                            }
+                        }
+                        if !info.notes.isEmpty {
+                            Text(info.notes)
+                                .font(.caption)
+                                .foregroundStyle(FlyxTheme.textMuted)
+                                .lineLimit(8)
+                        }
+                        if let trollURL = info.trollStoreInstallURL {
+                            Button { openURL(trollURL) } label: {
+                                Label("TrollStore 一键安装", systemImage: "arrow.down.app")
+                            }
+                            .buttonStyle(FlyxPrimaryButtonStyle())
+                        }
+                        HStack(spacing: 10) {
+                            if let ipaURL = info.ipaURL {
+                                Link("下载 IPA", destination: ipaURL).font(.subheadline.weight(.semibold))
+                            }
+                            Link("打开发布页", destination: info.releaseURL).font(.subheadline.weight(.medium))
+                        }
+                    }
+                } else if store.updateChecked {
+                    Text("当前已是最新版本").font(.caption).foregroundStyle(FlyxTheme.good)
+                }
+                Divider().overlay(FlyxTheme.hairline)
                 LabeledContent("当前内核", value: store.config.engine.title)
                 CoreStatusBadges()
                 Text("在桌面 FlyxMesh 中导出配置备份，然后从 iOS 的「订阅」导入。")
                     .font(.footnote).foregroundStyle(FlyxTheme.textMuted)
+            }
+            FlyxCard {
+                FlyxSectionTitle("AltStore / SideStore 自动更新源")
+                Text("添加一次更新源后，即可在 SideStore 或 AltStore 内直接一键更新重签，无需手动下载 IPA。")
+                    .font(.footnote).foregroundStyle(FlyxTheme.textMuted)
+                HStack(spacing: 10) {
+                    if let sideStoreURL = (store.updateInfo ?? AppUpdateInfo(version: version, releaseURL: UpdateService.defaultReleasesPageURL)).sideStoreAddSourceURL {
+                        Button("添加 SideStore 源") { openURL(sideStoreURL) }
+                            .font(.caption.weight(.semibold))
+                    }
+                    if let altStoreURL = (store.updateInfo ?? AppUpdateInfo(version: version, releaseURL: UpdateService.defaultReleasesPageURL)).altStoreAddSourceURL {
+                        Button("添加 AltStore 源") { openURL(altStoreURL) }
+                            .font(.caption.weight(.semibold))
+                    }
+                    Spacer()
+                    Button(copiedSource ? "已复制" : "复制源地址") {
+                        UIPasteboard.general.string = altStoreSourceURL.absoluteString
+                        copiedSource = true
+                    }
+                    .font(.caption.weight(.medium))
+                }
             }
             FlyxCard {
                 FlyxSectionTitle("开源许可")

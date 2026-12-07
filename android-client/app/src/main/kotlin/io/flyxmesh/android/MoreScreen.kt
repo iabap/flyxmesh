@@ -31,6 +31,8 @@ import java.util.Date
 internal fun MoreScreen(config: AppConfig, model: FlyxViewModel, detail: (Detail) -> Unit, modifier: Modifier) {
     var editNetwork by rememberSaveable { mutableStateOf(false) }
     val versions by model.versions.collectAsState()
+    val updateState by model.updateState.collectAsState()
+    val context = LocalContext.current
     Page(modifier) {
         item { PageTitle("更多") }
         item {
@@ -55,8 +57,45 @@ internal fun MoreScreen(config: AppConfig, model: FlyxViewModel, detail: (Detail
         }
         item {
             Panel {
-                PanelHeader("版本与内核")
+                PanelHeader("版本与内核") {
+                    TextButton({ model.checkUpdates(silent = false) },
+                        enabled = updateState.phase != UpdatePhase.CHECKING && updateState.phase != UpdatePhase.DOWNLOADING && updateState.phase != UpdatePhase.VERIFYING) {
+                        Text(if (updateState.phase == UpdatePhase.CHECKING) "检查中…" else "检查更新")
+                    }
+                }
                 SettingRow("FlyxMesh v${BuildConfig.VERSION_NAME}", if (BuildConfig.HAS_FLYX_CORE) "Android · 全内核" else "Android · HTTPS 版")
+                val info = updateState.info
+                when (updateState.phase) {
+                    UpdatePhase.UP_TO_DATE -> Muted("已是最新版本")
+                    UpdatePhase.ERROR -> updateState.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    UpdatePhase.AVAILABLE, UpdatePhase.DOWNLOADING, UpdatePhase.VERIFYING, UpdatePhase.READY -> if (info != null) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text("最新版本 ${info.version}" + if (info.size > 0) " · ${byteCount(info.size)}" else "", fontWeight = FontWeight.SemiBold)
+                        if (info.notes.isNotBlank()) Muted(info.notes.take(280), maxLines = 6)
+                        if (updateState.phase == UpdatePhase.DOWNLOADING || updateState.phase == UpdatePhase.VERIFYING) {
+                            if (updateState.phase == UpdatePhase.DOWNLOADING && updateState.totalBytes > 0) {
+                                LinearProgressIndicator(
+                                    progress = { (updateState.downloadedBytes.toFloat() / updateState.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Muted("正在下载 ${byteCount(updateState.downloadedBytes)} / ${byteCount(updateState.totalBytes)}")
+                            } else {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                Muted(if (updateState.phase == UpdatePhase.VERIFYING) "正在校验 SHA-256…" else "正在准备下载…")
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (updateState.phase == UpdatePhase.READY) {
+                                Button(model::installDownloadedApk) { Text("立即安装") }
+                            } else if (updateState.phase == UpdatePhase.AVAILABLE && info.downloadUrl != null) {
+                                Button(model::downloadAndInstallUpdate) { Text("下载并安装") }
+                            }
+                            TextButton({ AppUpdater.openReleasePage(context, info.releaseUrl) }) { Text("打开发布页") }
+                        }
+                    }
+                    else -> Unit
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 versions.forEach { (engine, version) -> SettingRow(engine.title, version) }
             }
         }

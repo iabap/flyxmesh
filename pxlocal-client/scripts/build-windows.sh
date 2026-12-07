@@ -28,6 +28,11 @@ download=""
 trap 'rm -rf "$stage"; if [[ -n "$download" ]]; then rm -f "$download"; fi' EXIT
 
 ldflags='-s -w -H=windowsgui'
+if (( https_only )); then
+  ldflags+=' -X main.appVariant=https-only'
+else
+  ldflags+=' -X main.appVariant=full'
+fi
 if [[ -n "${APP_VERSION:-}" ]]; then
   if [[ ! "$APP_VERSION" =~ ^[A-Za-z0-9.+-]+$ ]]; then
     printf 'Invalid APP_VERSION: %s\n' "$APP_VERSION" >&2
@@ -41,6 +46,9 @@ if [[ -n "${APP_RELEASE_REPOSITORY:-}" ]]; then
     exit 2
   fi
   ldflags+=" -X main.releaseRepository=$APP_RELEASE_REPOSITORY"
+fi
+if [[ -n "${APP_UPDATE_MANIFEST_URL:-}" ]]; then
+  ldflags+=" -X main.updateManifestURL=$APP_UPDATE_MANIFEST_URL"
 fi
 
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \

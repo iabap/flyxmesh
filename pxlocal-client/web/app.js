@@ -646,29 +646,137 @@ function updateBadge(item) {
   return badge("已是最新", "good-chip");
 }
 
+let updatePollTimer;
+let latestAppUpdate = null;
+
+function renderUpdateBanner(item, progress) {
+  const banner = $("#update-banner");
+  if (!banner) return;
+  const activePhase = progress && progress.phase && progress.phase !== "idle";
+  if (!item?.has_update && !activePhase) {
+    banner.hidden = true;
+    return;
+  }
+  const version = progress?.version || item?.latest || "";
+  const title = $("#update-banner-title");
+  const desc = $("#update-banner-desc");
+  const barBox = $("#update-banner-progress");
+  const bar = barBox.querySelector("progress");
+  const barText = $("#update-banner-progress-text");
+  const installBtn = $("#update-banner-install");
+  const dismissBtn = $("#update-banner-dismiss");
+
+  if (activePhase) {
+    const phaseMap = {
+      downloading: "正在下载更新包…",
+      verifying: "正在校验 SHA-256…",
+      extracting: "正在解压更新包…",
+      installing: "正在准备替换程序…",
+      restarting: "校验通过，正在重启应用完成更新…",
+      error: "自动更新失败",
+    };
+    title.textContent = version ? `FlyxMesh ${version} · ${phaseMap[progress.phase] || progress.phase}` : (phaseMap[progress.phase] || "正在更新");
+    desc.textContent = progress.phase === "error" ? (progress.error || "请稍后重试或前往发布页下载") : "更新期间将自动保留订阅与配置。";
+    const showBar = ["downloading", "verifying", "extracting", "installing", "restarting"].includes(progress.phase);
+    barBox.hidden = !showBar;
+    if (showBar) {
+      if (progress.phase === "downloading" && progress.total > 0) {
+        bar.max = progress.total;
+        bar.value = Math.min(progress.downloaded || 0, progress.total);
+        barText.textContent = `${bytes(progress.downloaded || 0)} / ${bytes(progress.total)}`;
+      } else {
+        bar.removeAttribute("value");
+        barText.textContent = phaseMap[progress.phase] || "";
+      }
+    }
+    installBtn.hidden = progress.phase !== "error" || !item?.can_install;
+    installBtn.disabled = false;
+    dismissBtn.hidden = progress.phase !== "error";
+    banner.hidden = false;
+    return;
+  }
+
+  title.textContent = `发现新版本 FlyxMesh ${version}`;
+  desc.textContent = item.size ? `当前 ${item.current} · 安装包约 ${bytes(item.size)} · 支持 SHA-256 校验与无损覆盖升级` : `当前 ${item.current} · 可升级至 ${version}`;
+  barBox.hidden = true;
+  installBtn.hidden = !item.can_install;
+  installBtn.disabled = false;
+  dismissBtn.hidden = false;
+  banner.hidden = false;
+}
+
+async function pollSelfUpdate() {
+  try {
+    const progress = await api("update-progress");
+    renderUpdateBanner(latestAppUpdate, progress);
+    if (progress.phase === "restarting") {
+      exiting = true;
+      clearInterval(updatePollTimer);
+      updatePollTimer = undefined;
+      return;
+    }
+    if (progress.phase === "idle" || progress.phase === "error") {
+      clearInterval(updatePollTimer);
+      updatePollTimer = undefined;
+      if (progress.phase === "error") notify(progress.error || "自动更新失败", true);
+    }
+  } catch {
+    if (exiting) {
+      clearInterval(updatePollTimer);
+      updatePollTimer = undefined;
+    }
+  }
+}
+
+async function startSelfUpdate(buttonEl) {
+  if (buttonEl) buttonEl.disabled = true;
+  try {
+    const progress = await api("install-update", {});
+    renderUpdateBanner(latestAppUpdate, progress);
+    clearInterval(updatePollTimer);
+    updatePollTimer = setInterval(pollSelfUpdate, 400);
+  } catch (err) {
+    notify(err.message || "无法启动自动更新", true);
+    if (buttonEl) buttonEl.disabled = false;
+  }
+}
+
+function renderUpdateItems(items) {
+  const list = $("#update-results");
+  const appItem = items.find((item) => item.id === "flyxmesh");
+  if (appItem?.has_update) {
+    latestAppUpdate = appItem;
+    renderUpdateBanner(appItem, null);
+  }
+  replaceMarkup(list, items.map((item) => `
+    <li>
+      <div class="update-detail">
+        <strong>${escape(item.name)}</strong>
+        <span class="small">当前 ${escape(item.current || "—")} · 最新 ${escape(item.latest || "—")}${item.size ? ` · ${escape(bytes(item.size))}` : ""}</span>
+        ${item.error ? `<span class="small">${escape(item.error)}</span>` : ""}
+        ${item.id === "flyxmesh" && item.has_update && item.notes ? `<div class="update-notes">${escape(item.notes.slice(0, 360))}</div>` : ""}
+      </div>
+      <div class="update-actions">
+        ${updateBadge(item)}
+        ${item.can_install ? button("一键更新并重启", "install-update", item.id, "primary") : ""}
+        ${item.has_update || !item.current || item.error ? button("打开发布页", "open-release", item.id, "quiet") : ""}
+      </div>
+    </li>`).join(""));
+  list.hidden = false;
+}
+
+$("#update-banner-dismiss").onclick = () => { $("#update-banner").hidden = true; };
+
 $("#check-updates").onclick = async (event) => {
   const control = event.currentTarget;
   const state = $("#update-status");
-  const list = $("#update-results");
   control.disabled = true;
   control.textContent = "检查中…";
   state.hidden = false;
   state.textContent = "正在检查客户端和内核版本…";
   try {
     const { items } = await api("check-updates", {});
-    replaceMarkup(list, items.map((item) => `
-      <li>
-        <div class="update-detail">
-          <strong>${escape(item.name)}</strong>
-          <span class="small">当前 ${escape(item.current || "—")} · 最新 ${escape(item.latest || "—")}</span>
-          ${item.error ? `<span class="small">${escape(item.error)}</span>` : ""}
-        </div>
-        <div class="update-actions">
-          ${updateBadge(item)}
-          ${item.has_update || !item.current || item.error ? button("打开发布页", "open-release", item.id, "quiet") : ""}
-        </div>
-      </li>`).join(""));
-    list.hidden = false;
+    renderUpdateItems(items);
     state.textContent = "版本检查完成";
   } catch (err) {
     state.textContent = err.message || "版本检查失败";
@@ -677,6 +785,19 @@ $("#check-updates").onclick = async (event) => {
     control.textContent = "检查更新";
   }
 };
+
+async function silentStartupUpdateCheck() {
+  try {
+    const { items } = await api("check-updates", {});
+    const appItem = items?.find((item) => item.id === "flyxmesh");
+    if (appItem?.has_update) {
+      latestAppUpdate = appItem;
+      renderUpdateItems(items);
+    }
+  } catch {
+    // Silent background check never disturbs the user on offline startup.
+  }
+}
 
 const backupSecrets = $("#backup-secrets");
 backupSecrets.checked = false;
@@ -809,6 +930,10 @@ document.addEventListener("click", async (e) => {
   }
   if (action === "node-test") { testNodes([id]); return; }
   if (action === "node-speed") { void testBandwidth(id); return; }
+  if (action === "install-update") {
+    void startSelfUpdate(el);
+    return;
+  }
   if (action === "open-release") {
     el.disabled = true;
     try {
@@ -2743,7 +2868,9 @@ $("#live-pause").onclick = () => {
 document.addEventListener("visibilitychange", syncSitePage);
 
 activate("overview");
-refresh().catch((err) => {
+refresh().then(() => {
+  setTimeout(() => { if (!exiting) void silentStartupUpdateCheck(); }, 3000);
+}).catch((err) => {
   $("#fault-box").hidden = false;
   $("#fault").textContent = err.message;
 });

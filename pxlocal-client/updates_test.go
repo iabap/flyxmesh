@@ -50,9 +50,12 @@ func updateTestRequest(handler http.Handler, method, path, body string, authoriz
 }
 
 func TestCheckUpdatesHTTP(t *testing.T) {
-	originalEndpoints, originalVersion := updateEndpoints, appVersion
-	t.Cleanup(func() { updateEndpoints, appVersion = originalEndpoints, originalVersion })
+	originalEndpoints, originalVersion, originalManifest := updateEndpoints, appVersion, updateManifestURL
+	t.Cleanup(func() {
+		updateEndpoints, appVersion, updateManifestURL = originalEndpoints, originalVersion, originalManifest
+	})
 	appVersion = "v1.0.0"
+	updateManifestURL = ""
 
 	for _, proxied := range []bool{false, true} {
 		t.Run(fmt.Sprintf("proxied=%t", proxied), func(t *testing.T) {

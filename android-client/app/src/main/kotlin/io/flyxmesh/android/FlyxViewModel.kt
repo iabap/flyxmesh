@@ -39,11 +39,83 @@ class FlyxViewModel(application: Application) : AndroidViewModel(application) {
     val exitBusy = MutableStateFlow(false)
     val matrix = MutableStateFlow<Map<String, Map<String, ProbeResult?>>>(emptyMap())
     val matrixBusy = MutableStateFlow(false)
+    val updateState = MutableStateFlow(AppUpdateState())
     private val probes = Semaphore(6)
 
     init {
         runAction("内核信息") { versions.value = withContext(Dispatchers.IO) { FlavorCoreBridge.versions() } }
         runAction("订阅同步") { syncDueFeeds(app) }
+        checkUpdates(silent = true)
+    }
+
+    fun checkUpdates(silent: Boolean = false) {
+        val current = updateState.value
+        if (current.phase == UpdatePhase.CHECKING || current.phase == UpdatePhase.DOWNLOADING || current.phase == UpdatePhase.VERIFYING) return
+        if (!silent) updateState.value = current.copy(phase = UpdatePhase.CHECKING, error = null, dismissed = false)
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { AppUpdater.checkForUpdates() } }
+                .onSuccess { info ->
+                    if (info != null && AppUpdater.isUpdateAvailable(info)) {
+                        updateState.value = AppUpdateState(phase = UpdatePhase.AVAILABLE, info = info, totalBytes = info.size)
+                    } else if (!silent) {
+                        updateState.value = AppUpdateState(phase = UpdatePhase.UP_TO_DATE, info = info)
+                        notify("当前已是最新版本")
+                    }
+                }
+                .onFailure { error ->
+                    if (!silent) {
+                        val message = error.localizedMessage ?: "检查更新失败"
+                        updateState.value = current.copy(phase = UpdatePhase.ERROR, error = message)
+                        notify(message)
+                    }
+                }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val current = updateState.value
+        val info = current.info ?: return
+        if (current.phase == UpdatePhase.DOWNLOADING || current.phase == UpdatePhase.VERIFYING) return
+        updateState.value = current.copy(phase = UpdatePhase.DOWNLOADING, downloadedBytes = 0L, totalBytes = info.size, error = null, dismissed = false)
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AppUpdater.downloadAndVerify(app, info) { downloaded, total ->
+                        updateState.value = updateState.value.copy(
+                            phase = if (total > 0 && downloaded >= total) UpdatePhase.VERIFYING else UpdatePhase.DOWNLOADING,
+                            downloadedBytes = downloaded,
+                            totalBytes = total
+                        )
+                    }
+                }
+            }.onSuccess { apkFile ->
+                updateState.value = updateState.value.copy(phase = UpdatePhase.READY, apkPath = apkFile.absolutePath, error = null)
+                installDownloadedApk()
+            }.onFailure { error ->
+                val message = error.localizedMessage ?: "下载更新失败"
+                updateState.value = updateState.value.copy(phase = UpdatePhase.ERROR, error = message)
+                notify(message)
+            }
+        }
+    }
+
+    fun installDownloadedApk() {
+        val path = updateState.value.apkPath ?: return
+        val file = java.io.File(path)
+        if (!file.exists()) {
+            notify("安装包已失效，请重新下载")
+            updateState.value = updateState.value.copy(phase = UpdatePhase.AVAILABLE, apkPath = null)
+            return
+        }
+        runCatching { AppUpdater.launchInstaller(app, file) }
+            .onSuccess { launched ->
+                if (!launched) notify("请允许安装未知应用，返回后点击「立即安装」")
+            }
+            .onFailure { notify(it.localizedMessage ?: "无法启动安装器") }
+    }
+
+    fun dismissUpdateBanner() {
+        updateState.value = updateState.value.copy(dismissed = true)
     }
 
     fun notify(message: String) { messages.tryEmit(message) }
