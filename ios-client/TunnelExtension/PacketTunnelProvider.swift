@@ -97,6 +97,8 @@ private actor PacketTunnelRuntime {
     private var lastEngineSample: ContinuousClock.Instant?
     private var lastPolicyRefresh: ContinuousClock.Instant?
     private var liveGroupOverrides: [String: String] = [:]
+    private var activeHTTPPort: UInt16?
+    private var activeSOCKSPort: UInt16?
     #if canImport(ActivityKit)
     private var lastActivityUpdate = ContinuousClock.now
     private var activityUpdate: Task<Void, Never>?
@@ -434,17 +436,37 @@ private actor PacketTunnelRuntime {
         guard config.engine.isLinked else {
             throw FlyxMeshError.unavailable("未集成 \(config.engine.shortTitle)，请切换内核。")
         }
-        guard let port = UInt16(exactly: config.settings.httpPort), port > 0 else {
+        guard let requestedHTTP = UInt16(exactly: config.settings.httpPort), requestedHTTP > 0 else {
             throw FlyxMeshError.invalid("本地 HTTP 代理端口无效。")
         }
-        let controllerPort = port == 9090 ? 9190 : 9090
+        let requestedSOCKS = UInt16(exactly: config.settings.socksPort) ?? (requestedHTTP == 65535 ? 7891 : requestedHTTP + 1)
+        let httpPort = Self.resolveAvailablePort(preferred: requestedHTTP)
+        let socksPort = Self.resolveAvailablePort(preferred: requestedSOCKS, excluding: [httpPort])
+        if httpPort != requestedHTTP {
+            logs.log(.warning, "配置端口 \(requestedHTTP) 已被占用，已自动选用可用端口 \(httpPort)。")
+        }
+        if config.engine == .xray, socksPort != requestedSOCKS {
+            logs.log(.warning, "SOCKS 端口 \(requestedSOCKS) 已被占用，已自动选用可用端口 \(socksPort)。")
+        }
+        activeHTTPPort = httpPort
+        activeSOCKSPort = socksPort
+        let preferredController: UInt16 = httpPort == 9090 ? 9190 : 9090
+        let controllerPort = Int(Self.resolveAvailablePort(preferred: preferredController, excluding: [httpPort, socksPort]))
+        var boundPort = httpPort
         switch config.engine {
         case .https:
             let proxy = LocalHTTPSProxyServer(ruleEngine: RuleEngine(config: config), activeProfile: config.activeProfile)
             do {
-                let port = try await proxy.start(port: port)
+                let actual: UInt16
+                do { actual = try await proxy.start(port: httpPort) }
+                catch {
+                    actual = try await proxy.start(port: 0)
+                    logs.log(.warning, "端口 \(httpPort) 绑定失败，已自动选用可用端口 \(actual)。")
+                }
+                boundPort = actual
+                activeHTTPPort = actual
                 session = .https(proxy)
-                try await updateProxySettings(port: port, config: config)
+                try await updateProxySettings(port: actual, config: config)
             } catch {
                 proxy.stop()
                 throw error
@@ -455,7 +477,7 @@ private actor PacketTunnelRuntime {
             let home = shared.directory.appendingPathComponent("mihomo", isDirectory: true)
             try MihomoRuntime.start(homeDirectory: home, yaml: String(decoding: compiled.data, as: UTF8.self))
             session = .mihomo(telemetry, compiled)
-            try await updateProxySettings(port: port, config: config)
+            try await updateProxySettings(port: boundPort, config: config)
         case .singbox:
             let telemetry = telemetry ?? ClashTelemetry(port: controllerPort)
             let compiled = try compiled ?? compileSingbox(config, telemetry: telemetry)
@@ -477,9 +499,9 @@ private actor PacketTunnelRuntime {
             let compiled = try compiled ?? compileXray(config)
             try XrayRuntime.start(json: compiled.data)
             session = .xray(compiled)
-            try await updateProxySettings(port: port, config: config)
+            try await updateProxySettings(port: boundPort, config: config)
         }
-        snapshot.localProxyPort = port
+        snapshot.localProxyPort = boundPort
         describe(config)
     }
 
@@ -493,6 +515,8 @@ private actor PacketTunnelRuntime {
         case .xray: XrayRuntime.stop()
         case nil: break
         }
+        activeHTTPPort = nil
+        activeSOCKSPort = nil
         snapshot.localProxyPort = nil
     }
 
@@ -516,28 +540,96 @@ private actor PacketTunnelRuntime {
         return try shared?.loadFeedBody(feedID: feed.id, format: format)
     }
 
+    private func effectivePorts(_ config: AppConfig) -> AppConfig {
+        var next = config
+        if let activeHTTPPort { next.settings.httpPort = Int(activeHTTPPort) }
+        if let activeSOCKSPort { next.settings.socksPort = Int(activeSOCKSPort) }
+        return next
+    }
+
+    private static func isPortAvailable(_ port: UInt16) -> Bool {
+        guard port > 0 else { return false }
+        for kind in [SOCK_STREAM, SOCK_DGRAM] {
+            let fd = socket(AF_INET, kind, 0)
+            guard fd >= 0 else { return false }
+            defer { close(fd) }
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = port.bigEndian
+            addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+            let result = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            if result != 0 { return false }
+        }
+        return true
+    }
+
+    private static func ephemeralPort() -> UInt16 {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return 0 }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0 else { return 0 }
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &len)
+            }
+        }
+        return named == 0 ? UInt16(bigEndian: addr.sin_port) : 0
+    }
+
+    private static func resolveAvailablePort(preferred: UInt16, excluding: Set<UInt16> = []) -> UInt16 {
+        if preferred > 0, !excluding.contains(preferred), isPortAvailable(preferred) {
+            return preferred
+        }
+        for _ in 0..<32 {
+            let candidate = ephemeralPort()
+            if candidate > 0, !excluding.contains(candidate), isPortAvailable(candidate) {
+                return candidate
+            }
+        }
+        return preferred
+    }
+
     private func compileMihomo(_ config: AppConfig, telemetry: ClashTelemetry) throws -> CoreConfiguration {
-        let compiled = try MihomoConfigCompiler.compileWithControlTargets(config: config, clashYAML: feedBody(.clash, config: config),
+        let effective = effectivePorts(config)
+        let compiled = try MihomoConfigCompiler.compileWithControlTargets(config: effective, clashYAML: feedBody(.clash, config: effective),
                                                                      controllerPort: telemetry.port, secret: telemetry.secret)
         return CoreConfiguration(data: compiled.configuration, proxyTags: compiled.proxyTags, groupTargets: compiled.groupTargets)
     }
 
     private func compileSingbox(_ config: AppConfig, telemetry: ClashTelemetry) throws -> CoreConfiguration {
-        let compiled = try SingboxConfigCompiler.compileWithControlTargets(config: config, singboxJSON: feedBody(.singbox, config: config),
+        let effective = effectivePorts(config)
+        let compiled = try SingboxConfigCompiler.compileWithControlTargets(config: effective, singboxJSON: feedBody(.singbox, config: effective),
                                                                       controllerPort: telemetry.port, secret: telemetry.secret)
         guard var root = try JSONSerialization.jsonObject(with: compiled.configuration) as? [String: Any],
               var inbounds = root["inbounds"] as? [[String: Any]] else {
             throw FlyxMeshError.invalid("sing-box 配置缺少 TUN 入站。")
         }
         inbounds.append(["type": "mixed", "tag": "flyxmesh-loopback", "listen": "127.0.0.1",
-                         "listen_port": config.settings.httpPort])
+                         "listen_port": effective.settings.httpPort])
         root["inbounds"] = inbounds
         let data = try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
         return CoreConfiguration(data: data, proxyTags: compiled.proxyTags, groupTargets: compiled.groupTargets)
     }
 
     private func compileXray(_ config: AppConfig) throws -> CoreConfiguration {
-        CoreConfiguration(data: try XrayConfigCompiler.compile(config: config, base64: feedBody(.base64, config: config)))
+        let effective = effectivePorts(config)
+        return CoreConfiguration(data: try XrayConfigCompiler.compile(config: effective, base64: feedBody(.base64, config: effective)))
     }
 
     private func startMonitoring() {

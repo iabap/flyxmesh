@@ -22,17 +22,28 @@ object FlavorCoreBridge : CoreBridge {
 
     override fun start(service: FlyxVpnService, config: AppConfig): EngineSession = when (config.engine) {
         ProxyEngine.HTTPS -> NativeHttpsCore.startTunnel(service, config)
-        ProxyEngine.MIHOMO -> startMihomo(service, config)
-        ProxyEngine.SINGBOX -> startSingbox(service, config)
-        ProxyEngine.XRAY -> startXray(service, config)
+        ProxyEngine.MIHOMO -> startWithPortRetry("Mihomo", config.settings.httpPort) { port -> startMihomo(service, config, port) }
+        ProxyEngine.SINGBOX -> startWithPortRetry("sing-box", config.settings.httpPort) { port -> startSingbox(service, config, port) }
+        ProxyEngine.XRAY -> startWithPortRetry("Xray", config.settings.httpPort) { port -> startXray(service, config, port) }
     }
 
-    private fun startMihomo(service: FlyxVpnService, config: AppConfig): EngineSession {
-        val home = File(service.filesDir, "mihomo").apply { mkdirs() }.absolutePath
-        val port = resolveAvailablePort(config.settings.httpPort)
-        if (port != config.settings.httpPort) {
-            FlyxState.log("warn", "端口 ${config.settings.httpPort} 已被占用，Mihomo 已自动切换至端口 $port")
+    private fun startWithPortRetry(name: String, preferredPort: Int, starter: (Int) -> EngineSession): EngineSession {
+        val initialPort = resolveAvailablePort(preferredPort)
+        if (initialPort != preferredPort) {
+            FlyxState.log("warn", "端口 $preferredPort 已被占用，$name 已自动切换至端口 $initialPort")
         }
+        return try {
+            starter(initialPort)
+        } catch (error: Exception) {
+            if (!isAddressInUse(error)) throw error
+            val retryPort = resolveAvailablePort(0, excluding = setOf(preferredPort, initialPort))
+            FlyxState.log("warn", "$name 端口 $initialPort 绑定冲突，正在自动切换至端口 $retryPort")
+            starter(retryPort)
+        }
+    }
+
+    private fun startMihomo(service: FlyxVpnService, config: AppConfig, port: Int): EngineSession {
+        val home = File(service.filesDir, "mihomo").apply { mkdirs() }.absolutePath
         val controller = resolveAvailablePort(0, excluding = setOf(port))
         val secret = UUID.randomUUID().toString()
         var tun: ParcelFileDescriptor? = null
@@ -81,11 +92,7 @@ object FlavorCoreBridge : CoreBridge {
         }
     }
 
-    private fun startSingbox(service: FlyxVpnService, config: AppConfig): EngineSession {
-        val port = resolveAvailablePort(config.settings.httpPort)
-        if (port != config.settings.httpPort) {
-            FlyxState.log("warn", "端口 ${config.settings.httpPort} 已被占用，sing-box 已自动切换至端口 $port")
-        }
+    private fun startSingbox(service: FlyxVpnService, config: AppConfig, port: Int): EngineSession {
         val controller = resolveAvailablePort(0, excluding = setOf(port))
         val secret = UUID.randomUUID().toString()
         val raw = FlyxState.singboxBody(config.activeFeedID).takeIf { config.activeProfiles.any { node -> node.source == "singbox" } }
@@ -128,12 +135,11 @@ object FlavorCoreBridge : CoreBridge {
         }
     }
 
-    private fun startXray(service: FlyxVpnService, config: AppConfig): EngineSession {
+    private fun startXray(service: FlyxVpnService, config: AppConfig, httpPort: Int): EngineSession {
         service.requireHttpProxySupport()
-        val httpPort = resolveAvailablePort(config.settings.httpPort)
         val socksPort = resolveAvailablePort(config.settings.socksPort, excluding = setOf(httpPort))
-        if (httpPort != config.settings.httpPort || socksPort != config.settings.socksPort) {
-            FlyxState.log("warn", "本地端口已被占用，Xray 已自动切换至 HTTP $httpPort / SOCKS $socksPort")
+        if (socksPort != config.settings.socksPort) {
+            FlyxState.log("warn", "SOCKS 端口 ${config.settings.socksPort} 已被占用，Xray 已自动切换至端口 $socksPort")
         }
         val compiled = XrayConfigCompiler.compile(config, localPort = httpPort, socksPort = socksPort)
         check(config.mode == RoutingMode.DIRECT || compiled.proxyTags.isNotEmpty()) { "没有此内核支持的节点" }

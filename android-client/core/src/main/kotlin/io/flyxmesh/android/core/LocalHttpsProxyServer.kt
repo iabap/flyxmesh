@@ -72,9 +72,9 @@ class LocalHttpsProxyServer(
         try {
             val loopback = InetAddress.getByName("127.0.0.1")
             try {
-                listener.reuseAddress = true
+                listener.reuseAddress = false
                 listener.bind(InetSocketAddress(loopback, requestedPort), 64)
-            } catch (error: java.net.BindException) {
+            } catch (error: java.io.IOException) {
                 if (requestedPort == 0) throw error
                 runCatching { listener.close() }
                 listener = ServerSocket().apply {

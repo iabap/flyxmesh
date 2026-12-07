@@ -20,6 +20,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import io.flyxmesh.android.core.CountryFlag
 import io.flyxmesh.android.core.RoutingMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 class VpnPermissionActivity : ComponentActivity() {
     private val prepareVpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -56,17 +63,29 @@ class VpnPermissionActivity : ComponentActivity() {
 }
 
 class FlyxQuickTileService : TileService() {
+    private var scope: CoroutineScope? = null
+    private var observer: Job? = null
+
     override fun onStartListening() {
         super.onStartListening()
-        val state = FlyxState.readSnapshot()
-        qsTile?.apply {
-            label = "FlyxMesh"
-            this.state = if (state.state == TunnelState.STOPPED) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
-            contentDescription = listOfNotNull(state.state.label, state.activeNodeName).joinToString(" · ")
-            if (Build.VERSION.SDK_INT >= 29) subtitle = state.activeNodeName?.let(CountryFlag::labeledName)
-                ?.takeIf { state.state == TunnelState.RUNNING } ?: state.state.label
-            updateTile()
+        render(FlyxState.readSnapshot())
+        observer?.cancel()
+        scope?.cancel()
+        val liveScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        scope = liveScope
+        observer = liveScope.launch {
+            FlyxState.status.collectLatest { snapshot ->
+                render(if (snapshot.state != TunnelState.STOPPED && !FlyxVpnService.isActive) FlyxState.readSnapshot() else snapshot)
+            }
         }
+    }
+
+    override fun onStopListening() {
+        observer?.cancel()
+        observer = null
+        scope?.cancel()
+        scope = null
+        super.onStopListening()
     }
 
     override fun onClick() {
@@ -74,10 +93,30 @@ class FlyxQuickTileService : TileService() {
         if (isLocked) unlockAndRun { toggle() } else toggle()
     }
 
+    private fun render(snapshot: TunnelSnapshot) {
+        qsTile?.apply {
+            label = "FlyxMesh"
+            state = if (snapshot.state == TunnelState.STOPPED) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
+            contentDescription = listOfNotNull(snapshot.state.label, snapshot.activeNodeName).joinToString(" · ")
+            if (Build.VERSION.SDK_INT >= 29) {
+                subtitle = snapshot.activeNodeName?.let(CountryFlag::labeledName)
+                    ?.takeIf { snapshot.state == TunnelState.RUNNING } ?: snapshot.state.label
+            }
+            updateTile()
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun toggle() {
-        if (FlyxState.readSnapshot().state != TunnelState.STOPPED) {
+        val current = FlyxState.readSnapshot()
+        if (current.state != TunnelState.STOPPED) {
+            render(current.copy(state = TunnelState.STOPPED))
             FlyxVpnService.stop(this)
+        } else if (VpnService.prepare(this) == null) {
+            // VPN consent is already granted: start the foreground VPN service directly without
+            // launching a transparent activity (which OEM ROMs often block in the background).
+            render(current.copy(state = TunnelState.STARTING))
+            FlyxVpnService.connect(this)
         } else {
             val activity = Intent(this, VpnPermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (Build.VERSION.SDK_INT >= 34) {
@@ -100,8 +139,9 @@ class FlyxStatusWidgetProvider : AppWidgetProvider() {
             setTextViewText(R.id.widget_node, node?.let(CountryFlag::labeledName) ?: "未选择节点")
             setTextViewText(R.id.widget_speed, "↑ ${byteCount(snapshot.speed.upload)}/s     ↓ ${byteCount(snapshot.speed.download)}/s")
             setTextViewText(R.id.widget_toggle, if (snapshot.state == TunnelState.STOPPED) "连接" else "断开")
-            setOnClickPendingIntent(R.id.widget_toggle, PendingIntent.getActivity(context, 31,
-                Intent(context, VpnPermissionActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            val toggleIntent = Intent(context, FlyxStatusWidgetProvider::class.java).setAction(ACTION_TOGGLE)
+            setOnClickPendingIntent(R.id.widget_toggle, PendingIntent.getBroadcast(context, 31, toggleIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             setOnClickPendingIntent(R.id.widget_title, PendingIntent.getActivity(context, 32,
                 Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             val controls = mapOf(RoutingMode.RULE to R.id.widget_rule, RoutingMode.GLOBAL to R.id.widget_global,
@@ -134,6 +174,16 @@ class FlyxStatusWidgetProvider : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         when (intent.action) {
+            ACTION_TOGGLE -> {
+                if (FlyxState.readSnapshot().state != TunnelState.STOPPED) {
+                    FlyxVpnService.stop(context)
+                } else if (VpnService.prepare(context) == null) {
+                    FlyxVpnService.connect(context)
+                } else {
+                    context.startActivity(Intent(context, VpnPermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                refresh(context)
+            }
             ACTION_MODE -> {
                 val mode = RoutingMode.entries.find { it.name == intent.getStringExtra(EXTRA_MODE) } ?: return
                 if (FlyxState.config.value.mode != mode) {
@@ -167,6 +217,7 @@ class FlyxStatusWidgetProvider : AppWidgetProvider() {
         Intent(context, FlyxStatusWidgetProvider::class.java).setAction(ACTION_WATCHDOG), PendingIntent.FLAG_IMMUTABLE)
 
     companion object {
+        private const val ACTION_TOGGLE = "io.flyxmesh.android.WIDGET_TOGGLE"
         private const val ACTION_MODE = "io.flyxmesh.android.WIDGET_MODE"
         private const val ACTION_WATCHDOG = "io.flyxmesh.android.WIDGET_WATCHDOG"
         private const val EXTRA_MODE = "mode"

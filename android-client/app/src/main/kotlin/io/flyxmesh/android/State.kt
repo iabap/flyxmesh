@@ -120,13 +120,27 @@ object FlyxState {
     }
 
     @Synchronized
-    fun readSnapshot(): TunnelSnapshot = runCatching {
-        flyxJson.decodeFromString<TunnelSnapshot>(snapshotFile.readFully().decodeToString()).fresh()
-    }.getOrDefault(TunnelSnapshot())
+    fun readSnapshot(): TunnelSnapshot {
+        val loaded = runCatching {
+            flyxJson.decodeFromString<TunnelSnapshot>(snapshotFile.readFully().decodeToString()).fresh()
+        }.getOrDefault(TunnelSnapshot())
+        // FlyxVpnService runs in the same process as the app, TileService, and widget receiver.
+        // If no VPN service session is active in this process, any non-stopped file snapshot is stale.
+        if (loaded.state != TunnelState.STOPPED && !FlyxVpnService.isActive) {
+            val stopped = loaded.copy(state = TunnelState.STOPPED, localProxyPort = null, samples = emptyList(),
+                updatedAt = System.currentTimeMillis())
+            mutableStatus.value = stopped
+            runCatching { snapshotFile.write(flyxJson.encodeToString(stopped)) }
+            return stopped
+        }
+        return loaded
+    }
 
     @Synchronized
     fun publish(snapshot: TunnelSnapshot) {
-        val changed = mutableStatus.value.state != snapshot.state || mutableStatus.value.activeNodeName != snapshot.activeNodeName
+        val changed = mutableStatus.value.state != snapshot.state ||
+            mutableStatus.value.activeNodeName != snapshot.activeNodeName ||
+            mutableStatus.value.localProxyPort != snapshot.localProxyPort
         mutableStatus.value = snapshot
         runCatching { snapshotFile.write(flyxJson.encodeToString(snapshot)) }
             .onFailure { log("warn", "无法保存隧道状态") }

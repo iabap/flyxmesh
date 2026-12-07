@@ -289,3 +289,39 @@ func TestReservePortsRetriesUntilReleased(t *testing.T) {
 		t.Fatalf("unexpected reserved listeners: %v", listeners)
 	}
 }
+
+func TestStartAutoSwitchesOccupiedPorts(t *testing.T) {
+	occHTTP, err := net.Listen("tcp4", localAddress(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occHTTP.Close()
+	occSOCKS, err := net.Listen("tcp4", localAddress(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occSOCKS.Close()
+
+	dir := t.TempDir()
+	cfg := defaults()
+	cfg.Engine = "https"
+	cfg.Mode = "direct"
+	cfg.Settings.SystemProxy = false
+	cfg.HTTPPort = listenerPort(occHTTP)
+	cfg.SOCKSPort = listenerPort(occSOCKS)
+	a := &app{cfg: cfg, path: filepath.Join(dir, "pxlocal.json"),
+		platform: platform{backupPath: filepath.Join(dir, "proxy-backup.json")}}
+	defer func() { _ = a.shutdown() }()
+
+	if err := a.setRunning(true); err != nil {
+		t.Fatalf("expected auto port fallback to succeed, got: %v", err)
+	}
+	active, _ := a.routing()
+	if active.HTTPPort == listenerPort(occHTTP) || active.SOCKSPort == listenerPort(occSOCKS) {
+		t.Fatalf("expected ports to switch away from occupied %d/%d, still got %d/%d",
+			listenerPort(occHTTP), listenerPort(occSOCKS), active.HTTPPort, active.SOCKSPort)
+	}
+	if active.HTTPPort == active.SOCKSPort || !listenerReady(t.Context(), active.HTTPPort) || !listenerReady(t.Context(), active.SOCKSPort) {
+		t.Fatalf("switched ports %d/%d not listening", active.HTTPPort, active.SOCKSPort)
+	}
+}

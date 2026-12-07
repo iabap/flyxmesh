@@ -364,6 +364,21 @@ func (a *app) changeRunning(enabled bool) error {
 	if cfg.Settings.TUN && !processElevated() {
 		a.logs.add("WARN", "", "当前未以管理员身份运行，已跳过 TUN 透明代理")
 	}
+	origHTTP, origSOCKS := cfg.HTTPPort, cfg.SOCKSPort
+	if httpPort, err := resolveAvailableProxyPort(cfg.AllowLAN, cfg.HTTPPort, a.controlPort); err == nil {
+		cfg.HTTPPort = httpPort
+	}
+	if socksPort, err := resolveAvailableProxyPort(cfg.AllowLAN, cfg.SOCKSPort, a.controlPort, cfg.HTTPPort); err == nil {
+		cfg.SOCKSPort = socksPort
+	}
+	if cfg.HTTPPort != origHTTP || cfg.SOCKSPort != origSOCKS {
+		a.logs.add("WARN", "", fmt.Sprintf("本地端口 %d/%d 已被占用，已自动切换至 %d/%d", origHTTP, origSOCKS, cfg.HTTPPort, cfg.SOCKSPort))
+		_ = writeJSON(a.path, cfg)
+		a.mu.Lock()
+		a.cfg.HTTPPort, a.cfg.SOCKSPort = cfg.HTTPPort, cfg.SOCKSPort
+		a.advanceRevisionLocked()
+		a.mu.Unlock()
+	}
 	run, err := a.startEngine(cfg)
 	if err != nil {
 		return fail(err)

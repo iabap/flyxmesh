@@ -228,6 +228,57 @@ func reserveProxyPorts(allowLAN bool, proxyPortCount int, ports ...int) ([]net.L
 	return listeners, nil
 }
 
+func portAvailable(allowLAN bool, port int) bool {
+	if !validPort(port) {
+		return false
+	}
+	hosts := []string{"127.0.0.1"}
+	if allowLAN {
+		hosts = append(hosts, "0.0.0.0")
+	}
+	for _, host := range hosts {
+		addr := net.JoinHostPort(host, strconv.Itoa(port))
+		l, err := net.Listen("tcp4", addr)
+		if err != nil {
+			return false
+		}
+		_ = l.Close()
+		u, err := net.ListenPacket("udp4", addr)
+		if err != nil {
+			return false
+		}
+		_ = u.Close()
+	}
+	return true
+}
+
+func resolveAvailableProxyPort(allowLAN bool, preferred int, exclude ...int) (int, error) {
+	excluded := func(p int) bool {
+		for _, item := range exclude {
+			if p == item {
+				return true
+			}
+		}
+		return false
+	}
+	if validPort(preferred) && !excluded(preferred) && portAvailable(allowLAN, preferred) {
+		return preferred, nil
+	}
+	host := proxyListenHost(allowLAN)
+	for range 32 {
+		l, err := net.Listen("tcp4", net.JoinHostPort(host, "0"))
+		if err != nil {
+			return 0, err
+		}
+		candidate := listenerPort(l)
+		_ = l.Close()
+		if !excluded(candidate) && portAvailable(allowLAN, candidate) {
+			return candidate, nil
+		}
+	}
+	return 0, fmt.Errorf("无法分配可用本地代理端口")
+}
+
 func listenerPort(listener net.Listener) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }

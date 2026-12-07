@@ -46,6 +46,7 @@ class FlyxVpnService : VpnService() {
                 synchronized(transition) {
                     if (requested) return START_NOT_STICKY
                     requested = true
+                    isActive = true
                     val ticket = ++generation
                     val config = FlyxState.config.value
                     val starting = snapshot(config, TunnelState.STARTING)
@@ -147,6 +148,7 @@ class FlyxVpnService : VpnService() {
         synchronized(transition) {
             if (!current(ticket)) return
             requested = false
+            isActive = false
             ++generation
             val message = redactError(error.localizedMessage ?: "启动失败")
             FlyxState.publish(snapshot(config, TunnelState.STOPPED).copy(lastError = message))
@@ -250,6 +252,7 @@ class FlyxVpnService : VpnService() {
             if (destroying) alive = false
             if (requested || FlyxState.status.value.state != TunnelState.STOPPED) {
                 requested = false
+                isActive = false
                 ++generation
                 FlyxState.publish(snapshot(FlyxState.config.value, TunnelState.STOPPED))
                 FlyxState.setConnections(emptyList())
@@ -343,6 +346,8 @@ class FlyxVpnService : VpnService() {
         private const val EXTRA_MEMBER = "member"
         private val executor = Executors.newSingleThreadScheduledExecutor()
         @Volatile private var liveSession: EngineSession? = null
+        @Volatile var isActive: Boolean = false
+            private set
 
         fun liveDelay(profile: ProxyProfile, url: String): Int? =
             if (FlyxState.status.value.state == TunnelState.RUNNING) runCatching { liveSession?.delay(profile, url) }.getOrNull()

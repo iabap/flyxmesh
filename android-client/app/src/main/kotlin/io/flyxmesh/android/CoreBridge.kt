@@ -3,6 +3,8 @@ package io.flyxmesh.android
 import io.flyxmesh.android.core.*
 import kotlinx.serialization.json.*
 import java.io.Closeable
+import java.net.BindException
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -43,7 +45,11 @@ object NativeHttpsCore {
     }
 
     fun startTunnel(service: FlyxVpnService, config: AppConfig): EngineSession {
-        val proxy = start(config)
+        val port = resolveAvailablePort(config.settings.httpPort)
+        if (port != config.settings.httpPort) {
+            FlyxState.log("warn", "端口 ${config.settings.httpPort} 已被占用，HTTPS 已自动切换至端口 $port")
+        }
+        val proxy = start(config, port)
         val tun = try {
             service.openHttpProxy(config, proxy.port)
         } catch (error: Exception) {
@@ -64,25 +70,69 @@ internal fun freePort(): Int = ServerSocket().use {
     it.localPort
 }
 
+internal fun isPortAvailable(port: Int): Boolean {
+    if (port !in 1..65535) return false
+    val ipv4 = InetAddress.getByName("127.0.0.1")
+    val tcpFree = runCatching {
+        ServerSocket().use { socket ->
+            socket.reuseAddress = false
+            socket.bind(InetSocketAddress(port))
+        }
+        ServerSocket().use { socket ->
+            socket.reuseAddress = false
+            socket.bind(InetSocketAddress(ipv4, port))
+        }
+        true
+    }.getOrDefault(false)
+    if (!tcpFree) return false
+    val udpFree = runCatching {
+        DatagramSocket(null).use { socket ->
+            socket.reuseAddress = false
+            socket.bind(InetSocketAddress(port))
+        }
+        DatagramSocket(null).use { socket ->
+            socket.reuseAddress = false
+            socket.bind(InetSocketAddress(ipv4, port))
+        }
+        true
+    }.getOrDefault(false)
+    if (!udpFree) return false
+    val ipv6Free = runCatching {
+        val ipv6 = InetAddress.getByName("::1")
+        ServerSocket().use { socket ->
+            socket.reuseAddress = false
+            socket.bind(InetSocketAddress(ipv6, port))
+        }
+        true
+    }.getOrDefault(true) // Allow IPv4-only environments where ::1 is unavailable.
+    return ipv6Free
+}
+
 internal fun resolveAvailablePort(preferred: Int, excluding: Set<Int> = emptySet()): Int {
-    if (preferred in 1..65535 && preferred !in excluding) {
-        val available = runCatching {
-            ServerSocket().use { socket ->
-                socket.reuseAddress = false
-                socket.bind(InetSocketAddress(preferred))
-            }
-            ServerSocket().use { socket ->
-                socket.reuseAddress = false
-                socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), preferred))
-            }
-            true
-        }.getOrDefault(false)
-        if (available) return preferred
+    if (preferred in 1..65535 && preferred !in excluding && isPortAvailable(preferred)) {
+        return preferred
+    }
+    repeat(32) {
+        val candidate = freePort()
+        if (candidate !in excluding && isPortAvailable(candidate)) return candidate
     }
     while (true) {
         val candidate = freePort()
         if (candidate !in excluding) return candidate
     }
+}
+
+internal fun isAddressInUse(error: Throwable): Boolean {
+    var current: Throwable? = error
+    while (current != null) {
+        if (current is BindException) return true
+        val msg = current.message.orEmpty().lowercase()
+        if ("eaddrinuse" in msg || "address already in use" in msg || "bind failed" in msg || "未能绑定本地代理端口" in msg) {
+            return true
+        }
+        current = current.cause
+    }
+    return false
 }
 
 internal class ClashClient(

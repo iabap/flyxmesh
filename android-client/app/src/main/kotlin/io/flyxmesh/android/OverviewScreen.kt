@@ -113,9 +113,13 @@ internal fun OverviewScreen(config: AppConfig, status: TunnelSnapshot, model: Fl
                 SettingRow("自动故障转移", "测试备用节点并在当前节点不可用时切换") {
                     Switch(config.autoFailover, { checked -> model.update(reload = false) { it.copy(autoFailover = checked) } })
                 }
-                SettingRow("本地 HTTP 代理", "127.0.0.1:${status.localProxyPort ?: config.settings.httpPort}") {
+                val activePort = status.localProxyPort ?: config.settings.httpPort
+                val portLabel = if (status.localProxyPort != null && status.localProxyPort != config.settings.httpPort) {
+                    "127.0.0.1:$activePort（原 ${config.settings.httpPort} 被占，已自动切换）"
+                } else "127.0.0.1:$activePort"
+                SettingRow("本地 HTTP 代理", portLabel) {
                     TextButton({
-                        context.copyText("本地 HTTP 代理", "127.0.0.1:${status.localProxyPort ?: config.settings.httpPort}")
+                        context.copyText("本地 HTTP 代理", "127.0.0.1:$activePort")
                         model.notify("已复制代理地址")
                     }) { Text("复制") }
                 }
