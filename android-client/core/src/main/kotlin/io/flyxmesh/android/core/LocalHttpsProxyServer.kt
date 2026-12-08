@@ -7,11 +7,14 @@ import java.io.Closeable
 import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.ConnectException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets.ISO_8859_1
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
@@ -20,6 +23,7 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.SSLContext
@@ -38,7 +42,10 @@ data class ConnectionRecord(
     val upload: Long = 0,
     val download: Long = 0,
     val startedAt: Long = System.currentTimeMillis(),
-    val endedAt: Long? = null
+    val endedAt: Long? = null,
+    val error: String? = null,
+    val rule: ConnectionRule? = null,
+    val chain: List<String> = emptyList()
 )
 
 class TrafficMeter {
@@ -135,6 +142,7 @@ class LocalHttpsProxyServer(
     private fun handle(client: Socket) {
         var tracking: Tracking? = null
         var responseStarted = false
+        var failure: String? = null
         try {
             client.soTimeout = 12_000
             val incoming = BufferedInputStream(client.getInputStream())
@@ -142,15 +150,17 @@ class LocalHttpsProxyServer(
             val request = parseRequest(readHeader(incoming))
             val resolved = if (RuleEngine.isLocal(request.host) || literalAddress(request.host) != null) emptyList()
                 else runCatching { InetAddress.getAllByName(request.host).toList() }.getOrDefault(emptyList())
-            val action = rules.evaluate(request.host, resolved)
+            val (action, rule) = rules.decision(request.host, resolved)
             val selected = config.activeProfileFor(ProxyEngine.HTTPS)
-            tracking = Tracking(request.host, if (action == RuleAction.PROXY) selected?.name ?: action.title else action.title)
+            tracking = Tracking(request.host, if (action == RuleAction.PROXY) selected?.name ?: action.title else action.title, rule)
             active[tracking.id] = tracking
             if (action == RuleAction.REJECT) {
+                failure = "规则已拒绝连接"
                 respond(outgoing, 403, "Forbidden")
                 return
             }
             val usingProxy = action == RuleAction.PROXY
+            if (usingProxy && selected == null) failure = "没有可用的 HTTPS 节点"
             val upstream = if (usingProxy) proxySocket(requireNotNull(selected) { "没有可用的 HTTPS 节点" })
                 else socketFor(resolved.firstOrNull(RuleEngine::isPrivate)?.hostAddress ?: request.host, request.port)
             val proxyAuth = if (usingProxy && selected != null && selected.username.isNotEmpty()) {
@@ -165,7 +175,11 @@ class LocalHttpsProxyServer(
                     output.write("$proxyAuth\r\n".toByteArray(ISO_8859_1))
                     output.flush()
                     val code = readHeader(input).first().split(' ').getOrNull(1)?.toIntOrNull()
-                    require(code in 200..299) { "上游 CONNECT 返回 ${code ?: "无效响应"}" }
+                    if (code !in 200..299) {
+                        val reason = "上游 CONNECT 返回 ${code ?: "无效响应"}"
+                        failure = reason
+                        error(reason)
+                    }
                 }
                 client.soTimeout = 0
                 upstream.soTimeout = 0
@@ -199,6 +213,16 @@ class LocalHttpsProxyServer(
             }
         } catch (error: Exception) {
             if (running.get() && !responseStarted) {
+                if (tracking != null && failure == null) {
+                    failure = when (error) {
+                        is SocketTimeoutException -> "连接超时"
+                        is SSLException -> "上游 TLS 握手失败"
+                        is UnknownHostException -> "域名解析失败"
+                        is ConnectException -> "无法连接上游或目标地址"
+                        is EOFException -> "对方提前关闭连接"
+                        else -> "连接失败"
+                    }
+                }
                 log("HTTPS 代理 · ${tracking?.host ?: "请求"} · ${error.javaClass.simpleName}")
                 runCatching {
                     val status = if (tracking == null) 400 else 502
@@ -208,7 +232,7 @@ class LocalHttpsProxyServer(
         } finally {
             tracking?.let { record ->
                 active.remove(record.id)
-                finished.addFirst(record.record(System.currentTimeMillis()))
+                finished.addFirst(record.record(System.currentTimeMillis(), failure))
                 while (finished.size > 200) finished.pollLast()
             }
         }
@@ -302,13 +326,14 @@ class LocalHttpsProxyServer(
         }
     }
 
-    private class Tracking(val host: String, private val route: String) {
+    private class Tracking(val host: String, private val route: String, private val rule: ConnectionRule) {
         val id = ProxyProfile.newID()
         val up = AtomicLong()
         val down = AtomicLong()
         private val started = System.currentTimeMillis()
-        fun record(ended: Long? = null) = ConnectionRecord(id, host, route = route, upload = up.get(), download = down.get(),
-            startedAt = started, endedAt = ended)
+        fun record(ended: Long? = null, error: String? = null) =
+            ConnectionRecord(id, host, route = route, upload = up.get(), download = down.get(),
+                startedAt = started, endedAt = ended, error = error, rule = rule)
     }
 
     private data class Request(val method: String, val host: String, val port: Int, val path: String,

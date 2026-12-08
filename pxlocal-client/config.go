@@ -95,18 +95,20 @@ func windowsProxyOverride(custom string) string {
 }
 
 type Feed struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	URL         string            `json:"url,omitempty"`
-	Kind        string            `json:"kind,omitempty"`
-	YAML        string            `json:"yaml,omitempty"`
-	Singbox     string            `json:"singbox,omitempty"`
-	Base64      string            `json:"base64,omitempty"`
-	Meta        *subscriptionMeta `json:"subscription,omitempty"`
-	AutoSync    bool              `json:"auto_sync"`
-	SyncedAt    time.Time         `json:"synced_at"`
-	AttemptedAt time.Time         `json:"attempted_at"`
-	SyncError   string            `json:"sync_error,omitempty"`
+	ID              string               `json:"id"`
+	Name            string               `json:"name"`
+	URL             string               `json:"url,omitempty"`
+	Kind            string               `json:"kind,omitempty"`
+	YAML            string               `json:"yaml,omitempty"`
+	Singbox         string               `json:"singbox,omitempty"`
+	Base64          string               `json:"base64,omitempty"`
+	Meta            *subscriptionMeta    `json:"subscription,omitempty"`
+	AutoSync        bool                 `json:"auto_sync"`
+	SyncedAt        time.Time            `json:"synced_at"`
+	AttemptedAt     time.Time            `json:"attempted_at"`
+	SyncError       string               `json:"sync_error,omitempty"`
+	SyncSummary     string               `json:"sync_summary,omitempty"`
+	SyncNodeChanges *subscriptionChanges `json:"sync_node_changes,omitempty"`
 }
 
 type Config struct {

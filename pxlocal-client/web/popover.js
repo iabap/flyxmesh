@@ -1,4 +1,6 @@
 const regionalFlag = /[\u{1F1E6}-\u{1F1FF}]{2}/u;
+const regionalFlags = new RegExp(regionalFlag, "gu");
+const leadingFlags = new RegExp(`^(?:${regionalFlag.source}\\s*)+`, "u");
 const regionNames = [
   ["HK", "香港", "hong kong|hongkong"],
   ["SG", "新加坡|狮城|獅城", "singapore"],
@@ -39,6 +41,8 @@ const regionNames = [
 }));
 const nodeCodes = new Set(regionNames.map(({ code }) => code));
 const countryCodes = new Set("AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW".split(" "));
+// Additional flags present in the bundled font.
+const extraFlagCodes = new Set(["AC", "CP", "DG", "EA", "EU", "IC", "TA", "UN", "XK"]);
 const countryAliases = new Map([["USA", "US"], ["UK", "GB"], ["UAE", "AE"]]);
 
 function flagForCode(code) {
@@ -50,7 +54,10 @@ function flagForCode(code) {
 export function countryFlag(value, isCountryCode = false) {
   const name = String(value ?? "").trim();
   const existing = name.match(regionalFlag)?.[0];
-  if (existing) return existing;
+  if (existing) {
+    const code = [...existing].map((letter) => String.fromCharCode(65 + letter.codePointAt(0) - 0x1F1E6)).join("");
+    return countryCodes.has(code) || extraFlagCodes.has(code) ? existing : "🌐";
+  }
   const upper = name.toUpperCase();
   if (upper === "DIRECT" || name === "直连") return "🎯";
   if (upper === "REJECT" || upper === "REJECT-DROP" || name === "拒绝") return "🚫";
@@ -73,27 +80,22 @@ export function countryFlag(value, isCountryCode = false) {
 }
 
 export function unflaggedName(value) {
-  return String(value ?? "").replace(new RegExp(regionalFlag, "gu"), "").trim();
+  return String(value ?? "").replace(regionalFlags, "").trim();
 }
 
 export function flaggedName(value, isCountryCode = false) {
   const name = String(value ?? "").trim();
-  const startsWithFlag = new RegExp(`^(?:${regionalFlag.source}\\s*)+`, "u");
-  const label = name.replace(startsWithFlag, "");
+  const label = name.replace(leadingFlags, "").replace(regionalFlags, (flag) => countryFlag(flag));
   const symbol = countryFlag(name, isCountryCode);
   if (regionalFlag.test(name) && label.includes(symbol)) return label;
   return label ? `${symbol} ${label}` : symbol;
 }
 
-const $ = (id) => document.getElementById(id);
-// Twemoji (Twitter, Inc. and contributors), CC BY 4.0.
-// https://creativecommons.org/licenses/by/4.0/
-// Unmodified WOFF2 subset from https://github.com/talkjs/country-flag-emoji-polyfill.
-if (/^Win/.test(navigator.platform)) {
-  document.fonts.add(new FontFace("Twemoji Country Flags", 'url("/TwemojiCountryFlags.woff2") format("woff2")', {
-    unicodeRange: "U+1F1E6-1F1FF",
-  }));
+export function delayFailureState(reason) {
+  return !String(reason).startsWith("无法设置") && /超时|timed?\s*out|deadline exceeded/i.test(reason) ? "timeout" : "failed";
 }
+
+const $ = (id) => document.getElementById(id);
 const native = window.webkit?.messageHandlers?.flyxNative;
 const inPopover = Boolean($("current-delay"));
 const tokenKey = "pxlocal-token";
@@ -106,7 +108,7 @@ if (inPopover && location.hash) {
 const root = document.documentElement;
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 const engines = { https: "内置 HTTPS", mihomo: "Mihomo", singbox: "sing-box", xray: "Xray" };
-const states = { running: "运行中", stopped: "已停止", switching: "切换中…", error: "异常" };
+const states = { running: "本地代理运行中", stopped: "本地代理已停止", switching: "切换中…", error: "代理异常" };
 const builtIns = new Set(["direct", "reject", "reject-drop", "block", "compatible", "pass", "dns"]);
 const modeButtons = [...document.querySelectorAll("[data-mode]")];
 const engineButtons = [...document.querySelectorAll("[data-engine]")];
@@ -115,7 +117,6 @@ const own = (table, name) => Object.prototype.hasOwnProperty.call(table, name) ?
 let session, pollRequest, pollTimer, tests, copyTimer, noticeTimer;
 let data, status, overview, busy, exiting;
 let proxies = {};
-let inspectedFeed, activeFeed;
 let inspectedGroup = "";
 let delayScope = "";
 const delays = new Map();
@@ -236,28 +237,16 @@ function feedID() {
   return config().active_feed_id;
 }
 
-let feedOptions = "";
 function renderSubscription() {
   const feeds = config().feeds || [];
-  const selected = feedID();
-  if (selected !== activeFeed) {
-    activeFeed = selected;
-    inspectedFeed = undefined;
-  }
-  const feed = feeds.find(({ id }) => id === selected);
-  inspectedFeed = feed?.id;
-  $("import").hidden = feeds.length > 0;
-  $("feed-name").hidden = true;
-  const selector = $("feeds");
-  selector.hidden = feeds.length === 0;
-  const options = [["", selected === "" ? "手动节点（使用中）" : "手动节点"],
-    ...feeds.map(({ id, name }) => [id, id === selected ? `${name}（使用中）` : name])];
-  const signature = JSON.stringify(options);
-  if (signature !== feedOptions) {
-    selector.replaceChildren(...options.map(([id, name]) => new Option(name, id)));
-    feedOptions = signature;
-  }
-  selector.value = selected;
+  const feed = feeds.find(({ id }) => id === feedID());
+  const name = $("feed-name");
+  name.textContent = feed?.name ?? "手动节点";
+  name.title = name.textContent;
+  name.hidden = false;
+  const manage = $("import");
+  manage.textContent = feeds.length ? "管理订阅 →" : "导入订阅 →";
+  manage.hidden = false;
 
   const sync = $("sync");
   sync.hidden = !feed;
@@ -359,7 +348,7 @@ function nodeModel() {
   const node = flat.find(({ id }) => id === (isXray() ? data.xray_active : config().active));
   const target = primary ? resolve(table, primary) : node?.name;
   const current = config().mode === "direct" ? undefined : primary ? testID(table, primary) : node?.id;
-  return { groups, groupName, rows, current, target, selected, canSelect: group ? isSelector(group) : !isClash() };
+  return { groups, groupName, primary, rows, current, target, selected, canSelect: group ? isSelector(group) : !isClash() };
 }
 
 function latency(id) {
@@ -370,9 +359,9 @@ function latency(id) {
     result = { value: probe.latency_ms, error: probe.error };
   }
   const value = result?.value ?? own(proxies, id)?.history?.slice(-1)[0]?.delay;
-  if (tests?.ids.has(id)) return { value: "测速中", tone: "" };
-  if (result?.error || value === 0) return { value: "超时", tone: "bad" };
-  if (!(value > 0)) return { value: "—", tone: "" };
+  if (tests?.ids.has(id)) return { value: "测速中", tone: "testing" };
+  if (result?.error) return { value: delayFailureState(result.error) === "timeout" ? "超时" : "失败", tone: "bad", reason: result.error };
+  if (!(value > 0)) return { value: "未测速", tone: "" };
   return { value: `${value} ms`, tone: value < 300 ? "good" : value <= 1000 ? "warn" : "bad" };
 }
 
@@ -443,6 +432,7 @@ function renderNodes(model) {
       protocol.title = protocol.textContent;
       const value = makeSpan(delay.value, "node-delay muted");
       value.dataset.tone = delay.tone;
+      if (delay.reason) value.title = delay.reason;
       button.append(check, makeSpan(flaggedName(name), "truncate"), protocol, value);
       button.addEventListener("click", () => {
         if (checked) return;
@@ -462,6 +452,7 @@ function render() {
   const scope = JSON.stringify([cfg.engine, feed?.id, feed?.yaml, feed?.base64, feed?.singbox, cfg.delay_test_url]);
   if (scope !== delayScope) {
     delayScope = scope;
+    inspectedGroup = "";
     delays.clear();
     stopTests();
   }
@@ -469,15 +460,14 @@ function render() {
   const unavailable = Boolean(busy || exiting || switching());
   const displayState = busy === "run" || busy === "engine" ? "switching" : status.state;
   $("state").dataset.state = displayState;
-  $("state").textContent = states[displayState] || "已停止";
+  const stateLabel = states[displayState] || states.stopped;
+  if ($("state").textContent !== stateLabel) $("state").textContent = stateLabel;
   $("run").disabled = unavailable;
   $("run").textContent = status.running ? "停止" : "启动";
   $("run").dataset.running = String(status.running);
   const sample = status.running && !switching() ? (isClash() ? overview?.traffic : status.traffic) : undefined;
   $("up").textContent = sample ? `${formatBytes(sample.up)}/s` : "—";
   $("down").textContent = sample ? `${formatBytes(sample.down)}/s` : "—";
-  $("runtime").textContent = engines[cfg.engine] +
-    (Number.isInteger(overview?.connections) ? ` · ${overview.connections} 连接` : "");
 
   for (const [key, buttons] of [["mode", modeButtons], ["engine", engineButtons]]) {
     for (const control of buttons) {
@@ -487,20 +477,29 @@ function render() {
   }
   $("system-proxy").disabled = unavailable || !data.system_proxy_supported;
   $("system-proxy").setAttribute("aria-checked", String(Boolean(cfg.settings.system_proxy)));
+  $("system-proxy").title = status.system_proxy_active ? "系统代理已接入 FlyxMesh"
+    : cfg.settings.system_proxy ? "启动本地代理后生效" : "系统代理未接入 FlyxMesh";
   $("allow-lan").disabled = unavailable;
   $("allow-lan").setAttribute("aria-checked", String(Boolean(cfg.allow_lan)));
   $("theme").disabled = Boolean(busy || exiting);
   $("quit").disabled = Boolean(busy || exiting);
   $("copy").disabled = Boolean(exiting);
   const model = nodeModel();
+  $("runtime").textContent = [engines[cfg.engine], cfg.mode !== "direct" ? model.primary : "",
+    Number.isInteger(overview?.connections) ? `${overview.connections} 连接` : ""].filter(Boolean).join(" · ");
+  $("routing-state").hidden = !data.system_proxy_supported;
+  $("routing-state").textContent = displayState === "switching" ? "系统代理和 TUN · 切换中"
+    : `系统代理 ${status.system_proxy_active ? "已接入" : "未接入"} · TUN ${status.tun_active ? "已接管" : "未接管"}`;
   const currentNode = $("active-node");
-  const target = cfg.mode === "direct" ? "直连" : model.target;
-  currentNode.hidden = !target;
-  currentNode.textContent = target ? flaggedName(target) : "";
-  currentNode.title = target || "";
+  const target = cfg.mode === "direct" ? "DIRECT" : model.target;
+  currentNode.textContent = target === "DIRECT" ? "直连" : target === "REJECT" ? "拒绝"
+    : target ? flaggedName(target) : model.primary ? "等待策略组选择节点" : "尚未配置节点";
+  currentNode.title = currentNode.textContent;
   const value = latency(model.current);
   $("delay-value").textContent = value.value;
   $("delay-value").dataset.tone = value.tone;
+  $("current-delay").title = value.reason || "测试当前节点延迟";
+  $("current-delay").hidden = !model.current;
   $("current-delay").disabled = Boolean(unavailable || tests || !model.current || (isClash() && !status.running));
   renderSubscription();
   renderNodes(model);
@@ -544,15 +543,16 @@ async function testNodes(ids) {
   async function worker() {
     for (const id of queue) {
       if (signal.aborted) return;
-      let value;
+      let value, failure;
       try {
         const result = await api(action, signal, clash ? { name: id } : { id });
-        value = !result.error && (result.delay ?? result.latency_ms);
-      } catch {
-        value = 0;
+        failure = result.error;
+        value = result.delay ?? result.latency_ms;
+      } catch (error) {
+        failure = error.message || "测速失败";
       }
       if (signal.aborted) return;
-      delays.set(id, value > 0 ? { value, at: Date.now() } : { error: true, at: Date.now() });
+      delays.set(id, { value, error: failure || (!Number.isFinite(value) ? "测速未返回有效延迟" : ""), at: Date.now() });
       tests.ids.delete(id);
       render();
     }
@@ -573,11 +573,7 @@ if (inPopover) {
   $("allow-lan").addEventListener("click", () => mutate("allow-lan", { enabled: !config().allow_lan }));
   $("theme").addEventListener("click", () => mutate("theme", { theme: root.dataset.theme === "dark" ? "light" : "dark" }));
   $("quit").addEventListener("click", () => mutate("quit", {}));
-  $("sync").addEventListener("click", () => mutate("sync", { id: inspectedFeed }));
-  $("feeds").addEventListener("change", (event) => {
-    const id = event.currentTarget.value;
-    if (id !== feedID()) void mutate("active-feed", { id });
-  });
+  $("sync").addEventListener("click", () => mutate("sync", { id: feedID() }));
   $("current-delay").addEventListener("click", () => testNodes([nodeModel().current]));
   $("test").addEventListener("click", () => testNodes(nodeModel().rows.map((row) => row.test)));
   for (const button of modeButtons) {

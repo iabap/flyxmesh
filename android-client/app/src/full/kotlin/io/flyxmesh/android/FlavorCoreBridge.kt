@@ -182,7 +182,7 @@ object FlavorCoreBridge : CoreBridge {
 
     override fun delay(config: AppConfig, profile: ProxyProfile, url: String): Int = when (config.engine) {
         ProxyEngine.HTTPS -> diagnostic(config, profile) { port ->
-            Diagnostics.probe(url, port).also { check(it.reachable) { "探测超时" } }.delay
+            Diagnostics.probe(url, port).also { check(it.reachable) { "HTTP ${it.status}" } }.delay
         }
         ProxyEngine.MIHOMO -> {
             val compiled = diagnosticMihomo(config, profile)

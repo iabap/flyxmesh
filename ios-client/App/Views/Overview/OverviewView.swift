@@ -4,7 +4,7 @@ import UIKit
 
 struct OverviewView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var snapshot: TunnelSnapshot { store.tunnel.snapshot }
     private var feed: SubscriptionFeed? { store.config.activeFeed }
@@ -12,10 +12,11 @@ struct OverviewView: View {
     var body: some View {
         FlyxPage {
             header
+            connectionCard
             if store.hasAppUpdate, !store.updateDismissed, let info = store.updateInfo {
                 updateBanner(info)
             }
-            connectionCard
+            TrafficChart(samples: snapshot.samples, running: store.tunnel.isRunning)
             subscriptionCard
             runtimeCard
         }
@@ -60,7 +61,6 @@ struct OverviewView: View {
                 .tracking(-0.8)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
-            FlyxBadge(title: snapshot.state.title, tone: snapshot.state.tone, symbol: "circle.fill")
             Menu {
                 ForEach(ProxyEngine.allCases, id: \.self) { engine in
                     Button { store.setEngine(engine) } label: {
@@ -79,9 +79,13 @@ struct OverviewView: View {
     }
 
     private var connectionCard: some View {
-        FlyxCard(spacing: 13) {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        return FlyxCard(spacing: 11) {
             HStack {
-                FlyxSectionTitle("代理连接")
+                FlyxBadge(title: snapshot.state.title, tone: snapshot.state.tone, symbol: "circle.fill")
+                    .accessibilityIdentifier("overview.state")
                 Spacer()
                 if let started = snapshot.startedAt, store.tunnel.isRunning {
                     Text(started, style: .timer)
@@ -90,58 +94,101 @@ struct OverviewView: View {
                         .accessibilityLabel("已连接时长")
                 }
             }
-            connectControl
+            layout {
+                nodeInformation
+                connectControl
+            }
             if let error = snapshot.lastError {
                 Label(error, systemImage: "exclamationmark.circle")
                     .font(.caption)
                     .foregroundStyle(FlyxTheme.bad)
             }
-            Button { store.showNodes() } label: {
-                HStack(spacing: 10) {
-                    Group {
-                        if let name = store.displayedNodeName {
-                            FlyxFlagView(flag: CountryFlag.flag(for: name), size: 20)
-                        } else {
-                            Image(systemName: "globe").foregroundStyle(FlyxTheme.accent)
-                        }
-                    }
-                    .frame(width: 26)
-                    .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(store.displayedNodeName.map(CountryFlag.unflaggedName) ?? "选择节点")
-                            .font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text(activeNodeCaption)
-                            .font(.caption2)
-                            .foregroundStyle(FlyxTheme.textMuted)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(FlyxTheme.textMuted)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .flyxInputSurface()
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("overview.activeNode")
-
             Picker("分流模式", selection: Binding(get: { store.config.mode }, set: store.setMode)) {
                 ForEach(RoutingMode.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("overview.mode")
 
-            metrics
-            TrafficChart(samples: snapshot.samples, running: store.tunnel.isRunning)
+            HStack {
+                Text("来源 · \(feed?.name ?? "手动节点")")
+                    .foregroundStyle(FlyxTheme.textMuted)
+                    .lineLimit(2)
+                    .accessibilityLabel("当前来源")
+                    .accessibilityValue(feed?.name ?? "手动节点")
+                Spacer(minLength: 8)
+                Button { store.showExitDiagnostics() } label: {
+                    Text("出口体检")
+                        .fontWeight(.semibold)
+                        .frame(minHeight: FlyxTheme.touchHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(FlyxTheme.accent)
+                .accessibilityIdentifier("overview.exitDiagnostics")
+            }
+            .font(.caption)
         }
     }
 
-    private var activeNodeCaption: String {
-        if let group = store.activeGroup, let feed { return "\(group.name) · \(feed.name)" }
-        guard let profile = store.activeProfile else { return "当前节点" }
-        return [profile.protocolName.uppercased(),
-                store.config.feeds.first(where: { $0.id == profile.feed })?.name ?? "手动节点"].joined(separator: " · ")
+    private var nodeInformation: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { store.showNodes() } label: {
+                HStack(spacing: 6) {
+                    if let name = store.displayedNodeName {
+                        FlyxFlagView(flag: CountryFlag.flag(for: name), size: 18)
+                            .accessibilityHidden(true)
+                    }
+                    Text(activeNodeTitle)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(FlyxTheme.textMuted)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: FlyxTheme.touchHeight, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("当前节点，\(activeNodeTitle)")
+            .accessibilityHint("前往节点列表")
+            .accessibilityIdentifier("overview.activeNode")
+
+            if strategy != nil || store.displayedProfile != nil {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
+                    : AnyLayout(HStackLayout(spacing: 4))
+                layout {
+                    if let name = strategy {
+                        Text(name).font(.caption).foregroundStyle(FlyxTheme.textMuted)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    }
+                    if let node = store.displayedProfile {
+                        latencyControl(node)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var activeNodeTitle: String {
+        if let name = store.displayedNodeName {
+            if name == "DIRECT" { return "直连" }
+            if name == "REJECT" { return "拒绝" }
+            let label = CountryFlag.unflaggedName(name)
+            return label.isEmpty ? name : label
+        }
+        if store.activeGroup != nil {
+            return store.tunnel.isRunning ? "等待策略组选择节点" : "连接后查看策略组节点"
+        }
+        return "选择节点"
+    }
+
+    private var strategy: String? {
+        guard store.config.mode != .direct else { return nil }
+        return store.activeGroup?.name ?? store.displayedProfile?.protocolName.uppercased()
     }
 
     private var connectControl: some View {
@@ -151,73 +198,45 @@ struct OverviewView: View {
         return Button {
             Task { await store.toggleConnection() }
         } label: {
-            VStack(spacing: 7) {
-                ZStack {
-                    Circle().strokeBorder(color.opacity(running ? 0.27 : 0.15), lineWidth: 1)
-                        .frame(width: 87, height: 87)
-                    Circle().strokeBorder(color.opacity(running ? 0.42 : 0.21), lineWidth: 1)
-                        .frame(width: 76, height: 76)
-                    Circle().fill(running ? color.opacity(0.13) : FlyxTheme.accent)
-                        .frame(width: 63, height: 63)
-                    if busy {
-                        ProgressView().tint(FlyxTheme.onAccent)
-                    } else {
-                        Image(systemName: "power")
-                            .font(.system(size: 28, weight: .medium))
-                            .foregroundStyle(running ? FlyxTheme.good : FlyxTheme.onAccent)
-                    }
+            HStack(spacing: 5) {
+                if busy {
+                    ProgressView().controlSize(.small).tint(FlyxTheme.textMuted)
+                } else {
+                    Image(systemName: "power").accessibilityHidden(true)
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: running)
-                Text(busy ? snapshot.state.title : running ? "断开连接" : "连接代理")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(running ? FlyxTheme.good : FlyxTheme.accent)
+                Text(busy ? snapshot.state.title : running ? "断开" : "连接")
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 3)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(busy ? FlyxTheme.textMuted : running ? color : FlyxTheme.onAccent)
+            .padding(.horizontal, 12)
+            .frame(minHeight: FlyxTheme.touchHeight)
+            .background(busy ? FlyxTheme.inset : running ? color.opacity(0.12) : color,
+                        in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
         .buttonStyle(ConnectButtonStyle())
         .disabled(busy)
+        .accessibilityLabel(busy ? snapshot.state.title : running ? "断开连接" : "连接代理")
         .accessibilityIdentifier("overview.connect")
     }
 
-    private var metrics: some View {
-        let latest = store.tunnel.isRunning ? snapshot.samples.last : nil
-        let up = latest.map { FlyxFormat.rate($0.uploadedBytes) } ?? "—"
-        let down = latest.map { FlyxFormat.rate($0.downloadedBytes) } ?? "—"
-        let node = store.displayedProfile
-        let delay = node.flatMap { store.latencies[$0.id] }
-        let testing = node.map { store.testingNodes.contains($0.id) } ?? false
-        return HStack(spacing: 0) {
-            metric("↑ 上行", value: up, color: FlyxTheme.good)
-            Rectangle().fill(FlyxTheme.hairline).frame(width: 1, height: 24)
-            metric("↓ 下行", value: down, color: FlyxTheme.accent)
-            Rectangle().fill(FlyxTheme.hairline).frame(width: 1, height: 24)
-            Button {
-                if let node { Task { await store.ping(node) } }
-            } label: {
-                metric("当前延迟", value: testing ? "测速中" : delay?.latencyMS.map { "\($0) ms" } ?? "—",
-                       color: delay?.latencyMS.map(FlyxTheme.latency) ?? FlyxTheme.textMuted)
+    private func latencyControl(_ node: ProxyProfile) -> some View {
+        let testing = store.testingNodes.contains(node.id)
+        return Button {
+            Task { await store.ping(node) }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "timer").font(.caption2.weight(.semibold))
+                    .foregroundStyle(FlyxTheme.accent).accessibilityHidden(true)
+                LatencyBadge(result: store.latencies[node.id], testing: testing)
             }
-            .buttonStyle(.plain)
-            .disabled(node == nil || testing)
-            .accessibilityHint("轻点测试当前节点延迟")
-            .accessibilityIdentifier("overview.ping")
+            .frame(minWidth: FlyxTheme.touchHeight, minHeight: FlyxTheme.touchHeight)
+            .contentShape(Rectangle())
         }
-    }
-
-    private func metric(_ label: String, value: String, color: Color) -> some View {
-        VStack(spacing: 4) {
-            Text(label).font(.caption2).foregroundStyle(FlyxTheme.textMuted)
-            Text(value).font(.system(.subheadline, design: .monospaced, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-        }
-        .frame(maxWidth: .infinity, minHeight: 40)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        .buttonStyle(.plain)
+        .disabled(testing)
+        .accessibilityHint("轻点测试当前节点延迟")
+        .accessibilityIdentifier("overview.ping")
     }
 
     private var subscriptionCard: some View {
@@ -262,7 +281,7 @@ struct OverviewView: View {
                 Spacer()
                 FlyxBadge(title: "LAN 直连保护", tone: FlyxTheme.good, symbol: "checkmark.shield")
             }
-            EnginePicker()
+            EngineRuntimeDetails()
             LabeledContent("本地 HTTP 代理") {
                 if let port = snapshot.localProxyPort, store.tunnel.isRunning {
                     Button {
@@ -302,6 +321,16 @@ struct EnginePicker: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("engine.picker")
+            EngineRuntimeDetails()
+        }
+    }
+}
+
+private struct EngineRuntimeDetails: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
             CoreStatusBadges()
             if store.tunnel.isSimulatorLocalMode, store.config.engine != .https {
                 Text("模拟器连接使用内置 HTTPS。")
@@ -342,8 +371,8 @@ private struct ConnectButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .opacity(configuration.isPressed ? 0.82 : 1)
-            .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.67), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.84 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }

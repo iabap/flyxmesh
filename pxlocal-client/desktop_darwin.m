@@ -4,6 +4,27 @@
 #import <WebKit/WebKit.h>
 #include "_cgo_export.h"
 
+static NSString *const clashPartyBundleID = @"party.mihomo.app";
+
+int flyxClashPartyPID(void) {
+    @autoreleasepool {
+        NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:clashPartyBundleID];
+        return apps.count == 1 ? apps.firstObject.processIdentifier : 0;
+    }
+}
+
+int flyxQuitClashParty(int pid, const char *bundlePath) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *path = [NSString stringWithUTF8String:bundlePath];
+        if (![app.bundleIdentifier isEqualToString:clashPartyBundleID] ||
+            ![app.bundleURL.path.stringByResolvingSymlinksInPath isEqualToString:path]) {
+            return 0;
+        }
+        return [app terminate];
+    }
+}
+
 @interface FlyxDownloadDestination : NSObject
 @property(nonatomic, strong) NSURL *directory;
 @property(nonatomic, strong) NSURL *temporaryFile;

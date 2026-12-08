@@ -526,6 +526,7 @@ private actor PacketTunnelRuntime {
         snapshot.activeNodeID = config.activeProfile?.id
         snapshot.activeNodeName = config.displayedNodeName(liveMembers: snapshot.policyMembers ?? [:])
         snapshot.activeFeedID = config.activeFeed?.id
+        snapshot.activeFeedSyncedAt = config.activeFeed?.syncedAt
     }
 
     private func updateProxySettings(port: UInt16, config: AppConfig) async throws {
@@ -689,8 +690,9 @@ private actor PacketTunnelRuntime {
         guard let telemetry = session?.telemetry,
               lastPolicyRefresh.map({ $0.duration(to: .now) >= .seconds(5) }) ?? true else { return }
         let current = config
+        let groups = current.activePolicyGroups
         let targets = session?.compiled?.groupTargets ?? [:]
-        let names = current.activePolicyGroups.reduce(into: [String: String]()) { output, group in
+        let names = groups.reduce(into: [String: String]()) { output, group in
             if (group.type == .urltest || group.type == .fallback), current.groupSelections[group.name] == nil {
                 output[group.name] = targets[group.name]?.automaticGroup ?? group.name
             }
@@ -699,7 +701,14 @@ private actor PacketTunnelRuntime {
         lastPolicyRefresh = .now
         guard let members = await telemetry.currentGroupMembers(names), !Task.isCancelled,
               snapshot.state == .running, config == current, session?.telemetry === telemetry else { return }
-        snapshot.policyMembers = members
+        var resolved = members
+        for group in groups {
+            if let tag = members[group.name],
+               let member = group.members.first(where: { targets[group.name]?.members[$0] == tag }) {
+                resolved[group.name] = member
+            }
+        }
+        snapshot.policyMembers = resolved
         describe(current)
     }
 
@@ -973,6 +982,7 @@ private final class ClashTelemetry: @unchecked Sendable {
         let start: String
         let chains: [String]?
         let rule: String?
+        let rulePayload: String?
 
         func record(engine: RuleEngine) -> ConnectionRecord? {
             guard let host = [metadata.host, metadata.destinationIP].compactMap({ $0 }).first(where: { !$0.isEmpty }) else {
@@ -981,9 +991,16 @@ private final class ClashTelemetry: @unchecked Sendable {
             let date = (try? Date(start, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true)))
                 ?? (try? Date(start, strategy: .iso8601)) ?? .now
             let resolved = metadata.destinationIP.map { [$0] } ?? []
+            let label = rule.flatMap { kind -> String? in
+                guard !kind.isEmpty else { return nil }
+                let type = kind.lowercased().filter(\.isLetter)
+                let payload = type.hasPrefix("processpath") ? nil : rulePayload
+                return [kind, payload].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            }
             return ConnectionRecord(id: id, date: date, host: host, port: Int(metadata.destinationPort ?? "") ?? 0,
                                     decision: engine.evaluate(host: host, resolvedAddresses: resolved),
-                                    nodeName: chains?.first, uploadedBytes: upload, downloadedBytes: download)
+                                    nodeName: chains?.first, uploadedBytes: upload, downloadedBytes: download,
+                                    observedRule: label, inferred: true, chain: chains.map { Array($0.reversed()) })
         }
     }
 }

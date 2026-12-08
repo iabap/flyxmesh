@@ -4,17 +4,13 @@ import UIKit
 
 struct DiagnosticsView: View {
     @Environment(AppStore.self) private var store
-    @State private var section: Section = .health
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showIP = false
     @State private var customURL = ""
     @State private var connectionSearch = ""
+    @State private var onlyFailedConnections = false
     @State private var detail: RuleDetail?
     @State private var selectedNodes: Set<String> = []
-
-    private enum Section: String, CaseIterable {
-        case health = "当前出口体检"
-        case matrix = "多节点对比"
-    }
 
     private var targets: [SiteTarget] { SiteTarget.presets + [store.customSite].compactMap { $0 } }
     private var engineNodes: [ProxyProfile] { store.config.activeProfiles }
@@ -24,19 +20,22 @@ struct DiagnosticsView: View {
     }
 
     var body: some View {
+        @Bindable var store = store
         FlyxPage {
-            Picker("检测方式", selection: $section) {
-                ForEach(Section.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            Picker("检测方式", selection: $store.diagnosticsSection) {
+                ForEach(DiagnosticsSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("diagnostics.section")
 
-            if section == .health {
+            switch store.diagnosticsSection {
+            case .health:
                 exitCard
                 probeControls
                 siteGrid
+            case .connections:
                 connections
-            } else {
+            case .matrix:
                 matrixSelection
                 if !store.matrixRows.isEmpty { matrix }
             }
@@ -47,6 +46,9 @@ struct DiagnosticsView: View {
         .onChange(of: engineNodes.map(\.id)) {
             selectedNodes.formIntersection(engineNodes.map(\.id))
         }
+        .onChange(of: store.exitInfo?.ip) { showIP = false }
+        .onChange(of: store.tab) { if store.tab != .diagnostics { showIP = false } }
+        .onChange(of: store.diagnosticsSection) { showIP = false }
         .accessibilityIdentifier("diagnostics")
     }
 
@@ -66,7 +68,7 @@ struct DiagnosticsView: View {
             if let info = store.exitInfo {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack {
-                        Text(showIP ? info.ip : (info.ip.contains(":") ? "••••:••••:••••" : "•••.•••.•••.•••"))
+                    Text(showIP ? info.ip : (info.ip.contains(":") ? "••••:••••:••••" : "•••.•••.•••.•••"))
                             .font(.system(.headline, design: .monospaced))
                             .monospacedDigit()
                             .lineLimit(1)
@@ -75,12 +77,15 @@ struct DiagnosticsView: View {
                         Spacer()
                         Button(showIP ? "隐藏 IP" : "显示 IP") { showIP.toggle() }
                             .font(.caption.weight(.semibold))
+                            .frame(minHeight: FlyxTheme.touchHeight)
                             .accessibilityIdentifier("diagnostics.revealIP")
                         Button {
                             UIPasteboard.general.string = info.ip
                             FlyxFeedback.tap()
                         } label: {
-                            Image(systemName: "document.on.document").frame(minWidth: 35, minHeight: 34)
+                            Image(systemName: "document.on.document")
+                                .frame(minWidth: FlyxTheme.touchHeight, minHeight: FlyxTheme.touchHeight)
+                                .contentShape(Rectangle())
                         }
                         .accessibilityLabel("复制 IP")
                         .accessibilityIdentifier("diagnostics.copyIP")
@@ -159,7 +164,8 @@ struct DiagnosticsView: View {
     }
 
     private var siteGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 9), GridItem(.flexible(), spacing: 9)], spacing: 9) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9),
+                                 count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 9) {
             ForEach(targets) { target in
                 let result = store.siteResults[target.id]
                 Button {
@@ -187,13 +193,18 @@ struct DiagnosticsView: View {
                 else if let result { FlyxBadge(title: result.state.title, tone: result.state.tone) }
                 else { FlyxBadge(title: "未检测") }
             }
-            if let result {
+            if let result, !running {
                 Text("\(result.statusCode.map { "HTTP \($0)" } ?? "HTTP —") · \(result.latencyMS) ms")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(FlyxTheme.textMuted)
                     .lineLimit(1).minimumScaleFactor(0.8)
-                Text(routeCaption(result))
-                    .font(.caption2).foregroundStyle(FlyxTheme.textMuted).lineLimit(1)
+                if result.state == .ok || result.reason.isEmpty {
+                    Text(routeCaption(result))
+                        .font(.caption2).foregroundStyle(FlyxTheme.textMuted).lineLimit(1)
+                } else {
+                    Text(LogStore.redact(result.reason))
+                        .font(.caption2).foregroundStyle(result.state.tone).lineLimit(2)
+                }
             } else {
                 Text(target.url.host ?? "—")
                     .font(.system(.caption2, design: .monospaced))
@@ -209,36 +220,50 @@ struct DiagnosticsView: View {
 
     private var connections: some View {
         let search = connectionSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered = store.recentConnections.filter { record in
-            search.isEmpty || record.host.localizedCaseInsensitiveContains(search) ||
-                record.nodeName?.localizedCaseInsensitiveContains(search) == true
+        let records = store.recentConnections.filter { record in
+            search.isEmpty || [record.host, record.nodeName ?? "", record.decision.action.title, record.error ?? ""]
+                .contains { $0.localizedCaseInsensitiveContains(search) }
         }
+        let failures = records.filter { connectionFailure($0) != nil }
+        let filtered = onlyFailedConnections ? failures : records
         return FlyxCard(spacing: 10) {
             HStack {
                 FlyxSectionTitle("最近连接")
                 Spacer()
                 Button { store.toggleConnectionsPaused() } label: {
                     Image(systemName: store.connectionsPaused ? "play.circle" : "pause.circle")
-                        .frame(minWidth: 34, minHeight: 34)
+                        .frame(minWidth: FlyxTheme.touchHeight, minHeight: FlyxTheme.touchHeight)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel(store.connectionsPaused ? "恢复刷新" : "暂停刷新")
                 .accessibilityIdentifier("diagnostics.pauseConnections")
                 Button {
                     Task { await store.refreshConnections() }
                 } label: {
-                    Image(systemName: "arrow.clockwise").frame(minWidth: 34, minHeight: 34)
+                    Image(systemName: "arrow.clockwise")
+                        .frame(minWidth: FlyxTheme.touchHeight, minHeight: FlyxTheme.touchHeight)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("刷新最近连接")
                 .accessibilityIdentifier("diagnostics.refreshConnections")
             }
-            FlyxSearch(prompt: "搜索域名或节点", text: $connectionSearch)
+            FlyxSearch(prompt: "搜索域名、节点或分流", text: $connectionSearch)
+                .accessibilityIdentifier("diagnostics.searchConnections")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) {
+                    connectionFilters(all: records.count, failed: failures.count)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    connectionFilters(all: records.count, failed: failures.count)
+                }
+            }
             if filtered.isEmpty {
-                Text(search.isEmpty ? "暂无连接记录" : "没有匹配的连接")
+                Text(!search.isEmpty ? "没有匹配的连接" : onlyFailedConnections ? "暂无失败记录" : "暂无连接记录")
                     .font(.footnote)
                     .foregroundStyle(FlyxTheme.textMuted)
             }
             LazyVStack(spacing: 0) {
-                ForEach(filtered.prefix(80)) { record in
+                ForEach(filtered) { record in
                     Button {
                         detail = RuleDetail(title: record.host, host: record.host, connection: record)
                     } label: {
@@ -251,19 +276,31 @@ struct DiagnosticsView: View {
         }
     }
 
+    @ViewBuilder private func connectionFilters(all: Int, failed: Int) -> some View {
+        FlyxChip(title: "全部 \(all)", selected: !onlyFailedConnections) { onlyFailedConnections = false }
+        FlyxChip(title: "失败 \(failed)", selected: onlyFailedConnections) { onlyFailedConnections = true }
+    }
+
     private func connectionRow(_ record: ConnectionRecord) -> some View {
-        HStack(spacing: 8) {
+        let failure = connectionFailure(record)
+        let time = record.date.formatted(date: .omitted, time: .standard)
+        let context = [time, record.nodeName].compactMap { $0 }.joined(separator: " · ")
+        return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(record.host).font(.system(.footnote, design: .monospaced)).lineLimit(1)
-                Text(record.date.formatted(date: .omitted, time: .standard) + " · " +
-                     "↑ \(FlyxFormat.bytes(record.uploadedBytes)) · ↓ \(FlyxFormat.bytes(record.downloadedBytes))")
+                Text(context)
                     .font(.caption2.monospacedDigit()).foregroundStyle(FlyxTheme.textMuted).lineLimit(1)
+                if let failure {
+                    Text(LogStore.redact(failure)).font(.caption2).foregroundStyle(FlyxTheme.bad).lineLimit(2)
+                }
             }
             Spacer(minLength: 4)
-            FlyxBadge(title: record.decision.action.title, tone: record.decision.action.tone)
+            FlyxBadge(title: failure == nil ? record.decision.action.title : "失败",
+                      tone: failure == nil ? record.decision.action.tone : FlyxTheme.bad)
             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(FlyxTheme.textMuted)
         }
-        .padding(.vertical, 7)
+        .padding(.vertical, 5)
+        .frame(minHeight: FlyxTheme.touchHeight)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -396,9 +433,16 @@ struct DiagnosticsView: View {
 }
 
 private func routeCaption(_ result: SiteProbeResult) -> String {
-    let route = result.route?.action
-    if route == .proxy, let exit = result.exitNode { return "走代理 · \(exit)" }
-    return route?.title ?? "分流未知"
+    guard let route = result.route else { return "分流未知" }
+    if route.action == .proxy, let target = route.target ?? result.exitNode {
+        return "规则推断 · \(target)"
+    }
+    return route.action.title
+}
+
+private func connectionFailure(_ record: ConnectionRecord) -> String? {
+    guard let error = record.error?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty else { return nil }
+    return error
 }
 
 private struct RuleDetail: Identifiable {
@@ -420,6 +464,22 @@ private struct QuickRuleSheet: View {
         detail.target.flatMap { store.siteResults[$0.id] } ?? detail.result
     }
 
+    private func ruleLink(_ connection: ConnectionRecord) -> RouteDecision? {
+        let decision = connection.decision
+        guard let type = decision.ruleType, let value = decision.ruleValue else { return nil }
+        if let observed = connection.observedRule {
+            let parts = observed.components(separatedBy: " · ")
+            guard parts.count == 2, parts[1].caseInsensitiveCompare(value) == .orderedSame,
+                  parts[0].lowercased().filter(\.isLetter) == type.label.lowercased().filter(\.isLetter) else { return nil }
+        }
+        if let id = decision.ruleID {
+            return store.config.customRules.contains { $0.enabled && $0.id == id && $0.type == type && $0.value == value } ? decision : nil
+        }
+        return store.config.feeds.first { $0.id == decision.feedID }?.rules.contains {
+            $0.type == type && $0.value == value && $0.target == decision.target
+        } == true ? decision : nil
+    }
+
     var body: some View {
         NavigationStack {
             FlyxPage {
@@ -438,7 +498,8 @@ private struct QuickRuleSheet: View {
                                 .font(.footnote.monospacedDigit())
                         }
                         Text(routeCaption(result)).font(.subheadline)
-                        Text(result.reason).font(.footnote).foregroundStyle(FlyxTheme.textMuted)
+                        Text(LogStore.redact(result.reason))
+                            .font(.footnote).foregroundStyle(FlyxTheme.textMuted).textSelection(.enabled)
                     }
                     if let target = detail.target {
                         Button("检测此站点", systemImage: "waveform.path.ecg") {
@@ -447,9 +508,29 @@ private struct QuickRuleSheet: View {
                         .disabled(store.checkingSites.contains(target.id))
                     }
                     if let connection = detail.connection {
-                        FlyxBadge(title: connection.decision.action.title, tone: connection.decision.action.tone)
-                        if let name = connection.nodeName { Text(FlyxFlag.safeLabeledName(name)).font(.footnote) }
-                        if let error = connection.error { Text(error).font(.footnote).foregroundStyle(FlyxTheme.bad) }
+                        let rule = connection.observedRule ?? connection.decision.matchedRuleDescription
+                        LabeledContent(connection.observedRule == nil && connection.inferred == true ? "规则推断" : "命中规则") {
+                            Text(LogStore.redact(rule)).textSelection(.enabled)
+                        }
+                        if let chain = connection.chain, chain.count > 1 {
+                            LabeledContent("策略链", value: chain.joined(separator: " → "))
+                                .font(.footnote)
+                        }
+                        if let name = connection.nodeName {
+                            LabeledContent("出口", value: FlyxFlag.safeLabeledName(name)).font(.footnote)
+                        }
+                        if let rule = ruleLink(connection) {
+                            NavigationLink(connection.observedRule == nil && connection.inferred == true ? "查看推断对应规则" : "定位规则") {
+                                RulesView(focus: rule)
+                            }
+                            .accessibilityIdentifier("quickRule.locate")
+                        }
+                        Text("↑ \(FlyxFormat.bytes(connection.uploadedBytes)) · ↓ \(FlyxFormat.bytes(connection.downloadedBytes))")
+                            .font(.caption.monospacedDigit()).foregroundStyle(FlyxTheme.textMuted)
+                        if let failure = connectionFailure(connection) {
+                            Text(LogStore.redact(failure))
+                                .font(.footnote).foregroundStyle(FlyxTheme.bad).textSelection(.enabled)
+                        }
                     }
                 }
                 FlyxCard {

@@ -230,9 +230,14 @@ func (a *app) dialDestination(ctx context.Context, address string, traffic *prox
 		return nil, err
 	}
 	log := func(level, message string, route siteRoute) {
-		if record {
-			a.logs.addEntry(logEntry{At: time.Now(), Level: level, Target: host, Message: message, route: route})
+		if !record {
+			return
 		}
+		entry := logEntry{At: time.Now(), Level: level, Target: host, Message: message, route: route}
+		if (level == "ERROR" || level == "WARN") && !errors.Is(ctx.Err(), context.Canceled) {
+			entry.connectionError = message
+		}
+		a.logs.addEntry(entry)
 	}
 	cfg, activeRules := a.routing()
 	addresses := []netip.Addr{}
@@ -252,12 +257,12 @@ func (a *app) dialDestination(ctx context.Context, address string, traffic *prox
 	if decision.Action == "proxy" {
 		p, ok := cfg.profile(cfg.Active)
 		if !ok {
-			log("ERROR", "请选择上游节点", siteRoute{})
+			log("ERROR", "请选择上游节点", localSiteRoute(decision, "", ""))
 			return nil, errors.New("请选择上游节点")
 		}
 		conn, latency, err := upstreamConnect(ctx, p, target)
 		if err != nil {
-			log("ERROR", err.Error(), siteRoute{})
+			log("ERROR", err.Error(), localSiteRoute(decision, p.Name, siteSource(cfg, p.Feed)))
 			return nil, err
 		}
 		a.recordProbe(p, latency, nil)
@@ -281,7 +286,7 @@ func (a *app) dialDestination(ctx context.Context, address string, traffic *prox
 	}
 	conn, err := dialer.DialContext(ctx, "tcp", target)
 	if err != nil {
-		log("ERROR", "直连失败", siteRoute{})
+		log("ERROR", "直连失败", localSiteRoute(decision, "", ""))
 		return nil, errors.New("直连失败")
 	}
 	log("DIRECT", "已直连", localSiteRoute(decision, "", ""))

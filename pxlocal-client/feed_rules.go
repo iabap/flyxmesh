@@ -69,16 +69,17 @@ func (a *app) compileEffectiveRules(c Config) rules {
 	}
 	var feedRules []compiledRule
 	var feedDefault string
-	if feed, ok := a.activeRuleFeed(c); ok && feed.YAML != "" {
+	feed, ok := a.activeRuleFeed(c)
+	if ok && feed.YAML != "" {
 		if rows, err := a.readClashRules(feed); err == nil {
 			feedRules, _, feedDefault, _ = parseClashFeedRules(rows)
 		}
 	}
 	compiled, err := compileRules(c.CustomRules, feedRules, c.RuleFallback, feedDefault)
 	if err != nil {
-		fallback, _ := compileRules(nil, feedRules, c.RuleFallback, feedDefault)
-		return fallback
+		compiled, _ = compileRules(nil, feedRules, c.RuleFallback, feedDefault)
 	}
+	compiled.feedID = feed.ID
 	return compiled
 }
 
@@ -206,6 +207,7 @@ func (a *app) xrayRuleConfig(c Config) (xrayNode, xrayPolicy, rules, feedRulesRe
 		compiled, _ = compileRules(nil, parsed.compiled, c.RuleFallback, parsed.defaultAction)
 	}
 	compiled.feedTarget = parsed.defaultTarget
+	compiled.feedID = feed.ID
 	view := feedRulesResponse{FeedID: feed.ID, FeedName: feed.Name, Source: "none", Fallback: "direct",
 		FeedDefault: parsed.defaultAction, Unsupported: parsed.unsupported, Rules: parsed.views}
 	if rows != nil {

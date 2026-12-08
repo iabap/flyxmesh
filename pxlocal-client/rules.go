@@ -101,6 +101,7 @@ type compiledRule struct {
 	target string // original Clash target, when Xray groups are enabled
 	geo    *xrayGeoMatch
 	source string // "custom" or "feed"
+	id     string
 }
 
 type rules struct {
@@ -109,12 +110,15 @@ type rules struct {
 	defaultProxy    bool
 	fallbackFromSub bool
 	feedTarget      string
+	feedID          string
 }
 
 type ruleDecision struct {
 	Action  string // "proxy", "direct", "reject"
 	Rule    string
 	Private netip.Addr
+	match   compiledRule
+	feedID  string
 }
 
 func validRuleFallback(fallback string) bool {
@@ -253,7 +257,7 @@ func compileCustomRule(r CustomRule, source string) (compiledRule, error) {
 	if err := r.normalize(); err != nil {
 		return compiledRule{}, err
 	}
-	item := compiledRule{kind: r.Type, value: r.Value, action: r.Action, source: source}
+	item := compiledRule{kind: r.Type, value: r.Value, action: r.Action, source: source, id: r.ID}
 	if r.Type == "ip_cidr" {
 		prefix, err := netip.ParsePrefix(r.Value)
 		if err != nil {
@@ -356,12 +360,12 @@ func (r rules) decision(mode, host string, addresses []netip.Addr) ruleDecision 
 	case "rule":
 		for _, item := range r.custom {
 			if item.matches(host, addresses) {
-				return ruleDecision{Action: item.action, Rule: item.label()}
+				return ruleDecision{Action: item.action, Rule: item.label(), match: item}
 			}
 		}
 		for _, item := range r.feed {
 			if item.matches(host, addresses) {
-				return ruleDecision{Action: item.action, Rule: item.label()}
+				return ruleDecision{Action: item.action, Rule: item.label(), match: item, feedID: r.feedID}
 			}
 		}
 		if r.defaultProxy {

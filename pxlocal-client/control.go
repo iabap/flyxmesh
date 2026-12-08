@@ -19,16 +19,18 @@ import (
 var webFiles embed.FS
 
 type status struct {
-	State        string                 `json:"state"`
-	Running      bool                   `json:"running"`
-	Elevated     bool                   `json:"elevated"`
-	TUNActive    bool                   `json:"tun_active"`
-	Fault        string                 `json:"fault,omitempty"`
-	Revision     uint64                 `json:"revision"`
-	SiteChanging bool                   `json:"site_changing,omitempty"`
-	SiteRevision uint64                 `json:"site_revision"`
-	Probes       map[string]probeResult `json:"probes"`
-	Traffic      *trafficRate           `json:"traffic,omitempty"`
+	State             string                 `json:"state"`
+	Running           bool                   `json:"running"`
+	Elevated          bool                   `json:"elevated"`
+	SystemProxyActive bool                   `json:"system_proxy_active"`
+	TUNActive         bool                   `json:"tun_active"`
+	Fault             string                 `json:"fault,omitempty"`
+	PortConflict      bool                   `json:"port_conflict,omitempty"`
+	Revision          uint64                 `json:"revision"`
+	SiteChanging      bool                   `json:"site_changing,omitempty"`
+	SiteRevision      uint64                 `json:"site_revision"`
+	Probes            map[string]probeResult `json:"probes"`
+	Traffic           *trafficRate           `json:"traffic,omitempty"`
 }
 
 func (a *app) statusLockedSnapshot() status {
@@ -37,9 +39,15 @@ func (a *app) statusLockedSnapshot() status {
 		probes[id] = p
 	}
 	value := status{
-		State: a.statusLocked(), Running: a.run != nil, Fault: a.fault, Revision: a.revision,
-		Elevated:     processElevated(),
-		SiteChanging: a.siteChanging, SiteRevision: a.siteRevision, Probes: probes,
+		State: a.statusLocked(), Running: a.run != nil, Revision: a.revision,
+		Elevated:          processElevated(),
+		SystemProxyActive: systemProxySupported && a.run != nil && a.cfg.Settings.SystemProxy,
+		SiteChanging:      a.siteChanging, SiteRevision: a.siteRevision, Probes: probes,
+	}
+	if a.fault != nil {
+		value.Fault = a.fault.Error()
+		var conflict *proxyPortConflict
+		value.PortConflict = errors.As(a.fault, &conflict)
 	}
 	switch run := a.run.(type) {
 	case *mihomoRuntime:
@@ -362,6 +370,7 @@ type actionInput struct {
 	Running      bool         `json:"running"`
 	HTTPPort     int          `json:"http_port"`
 	SOCKSPort    int          `json:"socks_port"`
+	DefaultPorts bool         `json:"default_ports"`
 	Settings     Settings     `json:"settings"`
 	CustomRules  []CustomRule `json:"custom_rules"`
 	RuleFallback string       `json:"rule_fallback"`
@@ -459,6 +468,10 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 			}
 			c.Theme = input.Theme
 		case "ports":
+			if input.DefaultPorts {
+				preset := defaults()
+				input.HTTPPort, input.SOCKSPort = preset.HTTPPort, preset.SOCKSPort
+			}
 			c.HTTPPort, c.SOCKSPort = input.HTTPPort, input.SOCKSPort
 		case "allow-lan":
 			c.AllowLAN = input.Enabled

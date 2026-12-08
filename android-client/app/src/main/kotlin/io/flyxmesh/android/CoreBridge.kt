@@ -180,8 +180,13 @@ internal class ClashClient(
             val chain = entry.array("chains").filterIsInstance<JsonPrimitive>().mapNotNull { it.contentOrNull }
             val started = runCatching { java.time.Instant.parse(entry.text("start")).toEpochMilli() }
                 .getOrDefault(System.currentTimeMillis())
+            val rule = entry.text("rule")?.takeIf { it.isNotBlank() }?.let { type ->
+                val privatePath = type.lowercase().filter(Char::isLetter).startsWith("processpath")
+                ConnectionRule(type, if (privatePath) "" else entry.text("rulePayload").orEmpty())
+            }
             ConnectionRecord(entry.text("id").orEmpty(), host, metadata?.text("network") ?: "tcp",
-                chain.joinToString(" → "), entry.long("upload"), entry.long("download"), started)
+                chain.asReversed().joinToString(" → "), entry.long("upload"), entry.long("download"), started,
+                rule = rule, chain = chain.asReversed())
         }
         return EngineTelemetry(totals, connections, latestMembers)
     }

@@ -58,6 +58,7 @@ class LocalHttpsProxyServerTest {
             assertTrue(request(proxy.port, "CONNECT blocked.example:443 HTTP/1.1\r\nHost: blocked.example\r\n\r\n").startsWith("HTTP/1.1 403"))
             assertTrue(request(proxy.port, "POST http://127.0.0.1/ HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n")
                 .startsWith("HTTP/1.1 400"))
+            assertEquals("规则已拒绝连接", proxy.recentConnections().single().error)
         }
     }
 
@@ -124,7 +125,10 @@ class LocalHttpsProxyServerTest {
     private fun request(port: Int, request: String): String = Socket("127.0.0.1", port).use { client ->
         client.soTimeout = 4000
         client.getOutputStream().write(request.toByteArray())
-        readHeader(client.getInputStream())
+        val input = client.getInputStream()
+        val response = readHeader(input)
+        input.readAllBytes()
+        response
     }
 
     private fun readHeader(input: InputStream): String {

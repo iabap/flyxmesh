@@ -4,6 +4,7 @@ import SwiftUI
 struct NodesView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @State private var status: Status = .all
     @State private var sortByLatency = false
@@ -29,7 +30,9 @@ struct NodesView: View {
         }
     }
 
-    private let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2)
+    }
     private var nodes: [ProxyProfile] { store.config.activeProfiles }
     private var groups: [PolicyGroup] { store.config.activePolicyGroups }
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -63,9 +66,10 @@ struct NodesView: View {
                     if !filtered.isEmpty { endpoints(filtered) }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.horizontal, FlyxTheme.pageGutter)
+            .padding(.top, 8)
         }
+        .flyxScrollBottomMargin(8)
         .scrollDismissesKeyboard(.interactively)
         .background(FlyxTheme.canvas)
         .navigationTitle("节点")
@@ -135,40 +139,40 @@ struct NodesView: View {
 
     private func filters(count: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            ScrollViewReader { scroll in
-                ScrollView(.horizontal) {
-                    HStack(spacing: 7) {
-                        feedChip(nil)
-                        ForEach(store.config.feeds) { feed in feedChip(feed) }
-                    }
-                }
-                .scrollIndicators(.hidden)
-                .onChange(of: store.config.activeFeedID, initial: true) {
-                    withAnimation(reveal) { scroll.scrollTo(store.config.activeFeedID ?? "", anchor: .center) }
-                }
-            }
+            Text("当前来源 · \(store.config.activeFeed?.name ?? "手动节点")")
+                .font(.caption)
+                .foregroundStyle(FlyxTheme.textMuted)
+                .lineLimit(2)
+                .accessibilityIdentifier("nodes.activeSource")
             FlyxSearch(prompt: "搜索节点或策略组", text: $query)
                 .accessibilityIdentifier("nodes.search")
-            HStack(spacing: 6) {
-                ForEach(Status.allCases, id: \.self) { item in
-                    FlyxChip(title: item.rawValue, selected: item == status) { status = item }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    statusFilter
+                    Spacer(minLength: 6)
+                    countLabel(count)
                 }
-                Spacer()
-                Text("\(count) 个节点")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(FlyxTheme.textMuted)
+                VStack(alignment: .leading, spacing: 4) {
+                    ScrollView(.horizontal) { statusFilter }.scrollIndicators(.hidden)
+                    countLabel(count)
+                }
             }
         }
     }
 
-    private func feedChip(_ feed: SubscriptionFeed?) -> some View {
-        let active = store.config.activeFeedID == feed?.id
-        let label = feed?.name ?? "手动节点"
-        return FlyxChip(title: active ? "● \(label)" : label, selected: active) {
-            store.activateFeed(feed)
+    private var statusFilter: some View {
+        HStack(spacing: 6) {
+            ForEach(Status.allCases, id: \.self) { item in
+                FlyxChip(title: item.rawValue, selected: item == status) { status = item }
+            }
         }
-        .id(feed?.id ?? "")
-        .accessibilityIdentifier("nodes.feed.\(feed?.id ?? "manual")")
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func countLabel(_ count: Int) -> some View {
+        Text("\(count) 个节点")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(FlyxTheme.textMuted)
     }
 
     private func matches(_ text: String) -> Bool {
@@ -186,7 +190,10 @@ struct NodesView: View {
 
     private func sortedByLatency<T>(_ values: [T], profile: (T) -> ProxyProfile?) -> [T] {
         guard sortByLatency else { return values }
-        func key(_ value: T) -> Int { profile(value).flatMap { store.latencies[$0.id]?.latencyMS } ?? Int.max }
+        func key(_ value: T) -> Int {
+            guard let result = profile(value).flatMap({ store.latencies[$0.id] }), result.error == nil else { return Int.max }
+            return result.latencyMS ?? Int.max
+        }
         return values.enumerated().sorted { first, second in
             (key(first.element), first.offset) < (key(second.element), second.offset)
         }.map(\.element)
@@ -218,7 +225,7 @@ struct NodesView: View {
                 FlyxEmpty(title: "当前内核暂无手动节点", message: "添加 HTTPS 节点，或粘贴分享链接。", icon: "point.3.connected.trianglepath.dotted")
                 Button("新增 HTTPS 节点") { sheet = .editor(nil) }.buttonStyle(FlyxPrimaryButtonStyle())
             } else {
-                FlyxEmpty(title: "此订阅暂无兼容节点", message: "可切换内核或选择其他订阅。", icon: "globe")
+                FlyxEmpty(title: "此订阅暂无兼容节点", message: "可切换内核，或在订阅页启用其他订阅。", icon: "globe")
             }
         }
     }
@@ -226,8 +233,12 @@ struct NodesView: View {
     private func groupCard(_ group: PolicyGroup, members: [String], profiles: [String: ProxyProfile]) -> some View {
         let expanded = expansion[group.name] ?? (!search.isEmpty || status != .all || group.name == store.activeGroup?.name)
         let current = store.selectedMember(in: group)
-        let currentProfile = current.flatMap { profiles[$0] }
+        let resolved = store.resolvedMember(in: group)
+        let currentProfile = resolved.flatMap { profiles[$0] }
         let pingNodes = groupProfiles(group, profiles: profiles)
+        let memberLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+            : AnyLayout(HStackLayout(spacing: 4))
         return FlyxCard(spacing: 0, padding: 10) {
             HStack(spacing: 6) {
                 Button {
@@ -236,30 +247,33 @@ struct NodesView: View {
                 } label: {
                     HStack(spacing: 9) {
                         groupIcon(group)
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 5) {
-                                Text(group.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                Text(group.name).font(.subheadline.weight(.semibold))
+                                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                                    .layoutPriority(1)
                                 if group.type != .selector {
                                     FlyxBadge(title: group.type.title)
                                 }
                                 Text("\(group.members.count)").font(.caption2.monospacedDigit())
                                     .foregroundStyle(FlyxTheme.textMuted)
+                                    .accessibilityLabel("\(group.members.count) 个成员")
                             }
-                            HStack(spacing: 5) {
-                                if let current {
-                                    FlyxFlagView(flag: CountryFlag.flag(for: current), size: 12)
-                                    Text(CountryFlag.unflaggedName(current))
+                            memberLayout {
+                                HStack(spacing: 4) {
+                                    if let resolved {
+                                        FlyxFlagView(flag: CountryFlag.flag(for: resolved), size: 12)
+                                            .accessibilityHidden(true)
+                                    }
+                                    Text(memberTitle(resolved ?? current))
                                         .font(.caption)
                                         .foregroundStyle(FlyxTheme.textMuted)
-                                        .lineLimit(1)
-                                } else {
-                                    Text("自动选择")
-                                        .font(.caption)
-                                        .foregroundStyle(FlyxTheme.textMuted)
-                                        .lineLimit(1)
+                                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                                 }
-                                if let currentProfile, let result = store.latencies[currentProfile.id] {
-                                    LatencyBadge(result: result)
+                                if let currentProfile {
+                                    LatencyBadge(result: store.latencies[currentProfile.id],
+                                                 testing: store.testingNodes.contains(currentProfile.id))
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
                             }
                         }
@@ -268,7 +282,7 @@ struct NodesView: View {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(FlyxTheme.textMuted)
                     }
-                    .frame(minHeight: 46)
+                    .frame(minHeight: FlyxTheme.touchHeight)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -279,7 +293,7 @@ struct NodesView: View {
                 Button { store.testBatch(pingNodes) } label: {
                     Image(systemName: "timer")
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 44, height: 44)
+                        .frame(width: FlyxTheme.touchHeight, height: FlyxTheme.touchHeight)
                         .background(FlyxTheme.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
                 }
                 .disabled(pingNodes.isEmpty || store.batchProgress != nil)
@@ -290,6 +304,14 @@ struct NodesView: View {
                     .padding(.top, 8)
             }
         }
+    }
+
+    private func memberTitle(_ name: String?) -> String {
+        guard let name else { return "未选出成员" }
+        if name == "DIRECT" { return "直连" }
+        if name == "REJECT" { return "拒绝" }
+        let label = CountryFlag.unflaggedName(name)
+        return label.isEmpty ? name : label
     }
 
     private func groupProfiles(_ group: PolicyGroup, profiles: [String: ProxyProfile]) -> [ProxyProfile] {
@@ -426,11 +448,8 @@ struct NodesView: View {
             HStack(spacing: 4) {
                 FlyxFlagView(flag: flag, size: 16)
                 Spacer(minLength: 2)
-                if let profile, store.testingNodes.contains(profile.id) {
-                    ProgressView().controlSize(.small).accessibilityLabel("测速中")
-                } else {
-                    if let latency { LatencyBadge(result: latency) }
-                    else { FlyxBadge(title: "—").accessibilityLabel("未测速") }
+                if let profile {
+                    LatencyBadge(result: latency, testing: store.testingNodes.contains(profile.id))
                 }
                 if selected {
                     Image(systemName: "checkmark.circle.fill")
@@ -439,7 +458,7 @@ struct NodesView: View {
                         .accessibilityHidden(true)
                 }
             }
-            Text(CountryFlag.unflaggedName(name))
+            Text(memberTitle(name))
                 .font(.footnote.weight(.semibold))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)

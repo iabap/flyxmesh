@@ -106,6 +106,13 @@ public struct SharedStore: Sendable {
         try read(bodyFile(feedID: feedID, format: format))
     }
 
+    public func hasFeedBody(feedID: String, format: SubscriptionFormat) -> Bool {
+        guard let file = try? bodyFile(feedID: feedID, format: format),
+              let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true else { return false }
+        return (values.fileSize ?? 0) > 0
+    }
+
     public func removeFeedBody(feedID: String, format: SubscriptionFormat) throws {
         try remove(bodyFile(feedID: feedID, format: format))
     }

@@ -60,6 +60,11 @@ type siteRoute struct {
 	Rule        string   `json:"rule"`
 	Source      string   `json:"source,omitempty"`
 	Attribution string   `json:"attribution,omitempty"`
+	RuleType    string   `json:"rule_type,omitempty"`
+	RuleValue   string   `json:"rule_value,omitempty"`
+	RuleLayer   string   `json:"rule_layer,omitempty"`
+	RuleID      string   `json:"rule_id,omitempty"`
+	RuleFeedID  string   `json:"rule_feed_id,omitempty"`
 }
 
 type siteProbeResult struct {
@@ -628,18 +633,24 @@ func (s siteRouting) clashSource() string {
 }
 
 func localSiteRoute(decision ruleDecision, node, source string) siteRoute {
+	route := siteRoute{
+		Mode: decision.Action, Rule: decision.Rule, Attribution: "local",
+		RuleType: decision.match.kind, RuleValue: decision.match.value, RuleLayer: decision.match.source,
+		RuleID: decision.match.id, RuleFeedID: decision.feedID,
+	}
 	switch decision.Action {
 	case "direct":
-		return siteRoute{Mode: "direct", ExitNode: "DIRECT", Chain: []string{"DIRECT"}, Rule: decision.Rule, Attribution: "local"}
+		route.ExitNode = "DIRECT"
 	case "reject":
-		return siteRoute{Mode: "reject", ExitNode: "REJECT", Chain: []string{"REJECT"}, Rule: decision.Rule, Attribution: "local"}
+		route.ExitNode = "REJECT"
 	default:
-		chain := []string{}
-		if node != "" {
-			chain = append(chain, node)
-		}
-		return siteRoute{Mode: "proxy", ExitNode: node, Chain: chain, Rule: decision.Rule, Source: source, Attribution: "local"}
+		route.ExitNode, route.Source = node, source
 	}
+	route.Chain = []string{}
+	if route.ExitNode != "" {
+		route.Chain = append(route.Chain, route.ExitNode)
+	}
+	return route
 }
 
 func siteRuleLabel(rule, payload string) string {
@@ -676,7 +687,10 @@ func latestSiteConnection(connections []mihomoConnection, host, sourcePort strin
 func clashConnectionRoute(c mihomoConnection, source string) siteRoute {
 	chain := append([]string{}, c.Chains...)
 	slices.Reverse(chain)
-	return clashSiteRoute(chain, siteRuleLabel(c.Rule, c.RulePayload), source, "live", "")
+	result := clashSiteRoute(chain, siteRuleLabel(c.Rule, c.RulePayload), source, "live", "")
+	result.RuleType = c.Rule
+	result.RuleValue = publicRulePayload(c.Rule, c.RulePayload)
+	return result
 }
 
 func clashSiteRoute(chain []string, rule, source, attribution, proxyType string) siteRoute {
@@ -728,7 +742,7 @@ func (s siteRouting) fillClashRoutes(parent context.Context, controller *mihomoC
 }
 
 func resolveClashSiteRoute(mode, host, source string, rules []mihomoRule, proxies map[string]mihomoProxy) siteRoute {
-	var target, label string
+	var target, label, ruleType, ruleValue string
 	switch mode {
 	case "direct":
 		target, label = "DIRECT", "全局直连"
@@ -740,6 +754,7 @@ func resolveClashSiteRoute(mode, host, source string, rules []mihomoRule, proxie
 				continue
 			}
 			target, label = rule.Proxy, siteRuleLabel(rule.Type, rule.Payload)
+			ruleType, ruleValue = rule.Type, publicRulePayload(rule.Type, rule.Payload)
 			break
 		}
 	}
@@ -756,7 +771,9 @@ func resolveClashSiteRoute(mode, host, source string, rules []mihomoRule, proxie
 			if strings.EqualFold(target, "GLOBAL") || len(item.All) != 0 {
 				return siteRoute{Chain: chain, Rule: label, Attribution: "inferred"}
 			}
-			return clashSiteRoute(chain, label, source, "inferred", item.Type)
+			route := clashSiteRoute(chain, label, source, "inferred", item.Type)
+			route.RuleType, route.RuleValue = ruleType, ruleValue
+			return route
 		}
 		target = item.Now
 	}
@@ -789,6 +806,7 @@ type siteConnection struct {
 	Upload          int64     `json:"upload"`
 	Download        int64     `json:"download"`
 	Start           time.Time `json:"start"`
+	Error           string    `json:"error,omitempty"`
 	siteRoute
 }
 
@@ -818,12 +836,14 @@ func (a *app) siteConnections(parent context.Context) (siteConnectionsResponse, 
 		}
 		slices.SortStableFunc(connections, func(a, b mihomoConnection) int { return b.Start.Compare(a.Start) })
 		for _, c := range connections[:min(100, len(connections))] {
+			route := clashConnectionRoute(c, snapshot.clashSource())
+			route.RuleFeedID = snapshot.cfg.sourceID()
 			result.Connections = append(result.Connections, siteConnection{
 				ID: c.ID, Host: firstName(c.Metadata.Host, c.Metadata.DestinationIP),
 				DestinationPort: clashPort(c.Metadata.DestinationPort), Network: c.Metadata.Network,
 				Process: c.processName(),
 				Upload:  c.Upload, Download: c.Download, Start: c.Start,
-				siteRoute: clashConnectionRoute(c, snapshot.clashSource()),
+				siteRoute: route,
 			})
 		}
 		return result, snapshot.requestError(ctx)
@@ -836,10 +856,12 @@ func (a *app) siteConnections(parent context.Context) (siteConnectionsResponse, 
 	}
 	if snapshot.cfg.Engine == "https" {
 		for _, entry := range slices.Backward(a.logs.list()) {
-			if entry.Target == "" || (entry.Level != "DIRECT" && entry.Level != "PROXY") {
+			if entry.Target == "" || (entry.Level != "DIRECT" && entry.Level != "PROXY" && entry.connectionError == "") {
 				continue
 			}
-			result.Recent = append(result.Recent, siteConnection{Host: entry.Target, Start: entry.At, siteRoute: entry.route})
+			result.Recent = append(result.Recent, siteConnection{
+				Host: entry.Target, Start: entry.At, siteRoute: entry.route, Error: entry.connectionError,
+			})
 			if len(result.Recent) == 50 {
 				break
 			}

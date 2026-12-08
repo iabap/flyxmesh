@@ -84,6 +84,7 @@ final class TunnelController {
             snapshot.localProxyPort = port
             snapshot.startedAt = Date()
             snapshot.state = .running
+            snapshot.activeFeedSyncedAt = config.activeFeed?.syncedAt
             logs.log(.info, "本地 HTTP 代理已启动（端口 \(port)）")
             if port != requested { logs.log(.warning, "配置端口已占用，已选用可用端口 \(port)。") }
             updateSimulatorSnapshot()
@@ -162,6 +163,8 @@ final class TunnelController {
             snapshot.activeNodeID = config.activeProfile?.id
             snapshot.activeNodeName = config.displayedNodeName
             snapshot.activeFeedID = config.activeFeed?.id
+            snapshot.activeFeedSyncedAt = config.activeFeed?.syncedAt
+            snapshot.lastError = nil
             updateSimulatorSnapshot()
             #else
             let result = try await send(request)

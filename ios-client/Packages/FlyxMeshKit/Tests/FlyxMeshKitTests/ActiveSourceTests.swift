@@ -82,6 +82,18 @@ final class ActiveSourceTests: XCTestCase {
         XCTAssertEqual(config.selectedMember(in: automatic, liveMembers: [automatic.name: "日常-香港"]), "日常-香港")
     }
 
+    func testDisplayedNodeResolvesAutomaticGroupWithoutUsingTheGroupName() {
+        var config = config()
+        config.activateFeed("daily")
+        config.feeds[0].groups[0].members = [automatic.name, "日常-狮城"]
+        XCTAssertNil(config.displayedNodeName)
+        XCTAssertEqual(config.displayedNodeName(liveMembers: [automatic.name: "日常-香港"]), "日常-香港")
+        XCTAssertTrue(config.selectGroupMember("日常-狮城", in: home.name))
+        XCTAssertEqual(config.displayedNodeName(liveMembers: [automatic.name: "日常-香港"]), "日常-狮城")
+        config.mode = .direct
+        XCTAssertEqual(config.displayedNodeName, "DIRECT")
+    }
+
     func testImportActivatesOnlyWhenManualAndSyncKeepsCurrentSource() throws {
         let first = try SubscriptionService().importOffline(Data("https://first.example.net#First".utf8))
         let second = try SubscriptionService().importOffline(Data("https://second.example.net#Second".utf8))
@@ -94,6 +106,25 @@ final class ActiveSourceTests: XCTestCase {
         first.apply(to: &config, activateIfNeeded: false)
         XCTAssertNil(config.activeFeedID)
         XCTAssertEqual(config.activeProfile?.name, "Manual")
+    }
+
+    func testOnlineSyncRecordsUniqueNamesAndSavedSelectionChange() throws {
+        var config = config()
+        config.engine = .https
+        config.activateFeed("daily")
+        config.active = "hk"
+        var feed = try XCTUnwrap(config.activeFeed)
+        feed.url = "https://subscription.example/daily"
+        let decision = RuleEngine(config: config).evaluate(host: "gemini.example")
+        XCTAssertEqual(decision.feedID, feed.id)
+        XCTAssertEqual(decision.ruleType, .domain)
+
+        let updated = node("tokyo", "东京", feed: feed.id)
+        SubscriptionImport(feed: feed, profiles: [updated, updated], bodies: [:], formatErrors: [:]).apply(to: &config)
+        XCTAssertEqual(config.activeFeed?.syncNodeChanges?.added, ["东京"])
+        XCTAssertEqual(Set(config.activeFeed?.syncNodeChanges?.removed ?? []), ["日常-香港", "日常-狮城"])
+        XCTAssertTrue(config.activeFeed?.syncSummary?.contains("日常-香港 → 东京") == true)
+        XCTAssertEqual(config.displayedNodeName, "东京")
     }
 
     func testLegacyStorageKeepsThePreviouslySelectedSubscription() throws {

@@ -22,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
+import io.flyxmesh.android.core.ConnectionRule
 import io.flyxmesh.android.core.ThemePreference
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
         val link by deepLink.collectAsState()
         var screen by rememberSaveable { mutableStateOf(Screen.OVERVIEW) }
         var detail by rememberSaveable { mutableStateOf<Detail?>(null) }
+        var ruleFocus by remember { mutableStateOf<ConnectionRule?>(null) }
         val snack = remember { SnackbarHostState() }
         val dark = when (config.theme) {
             ThemePreference.SYSTEM -> isSystemInDarkTheme()
@@ -114,15 +116,18 @@ class MainActivity : ComponentActivity() {
                 val modifier = Modifier.fillMaxSize().padding(insets)
                 when (detail) {
                     Detail.PER_APP -> PerAppScreen(config, model, { detail = null }, modifier)
-                    Detail.RULES -> RulesScreen(config, model, { detail = null }, modifier)
+                    Detail.RULES -> RulesScreen(config, model, { detail = null }, modifier, ruleFocus)
                     Detail.LOGS -> LogsScreen({ detail = null }, modifier)
                     null -> when (screen) {
                         Screen.OVERVIEW -> OverviewScreen(config, status, model, openToggle, { screen = Screen.NODES },
-                            { screen = Screen.SUBSCRIPTIONS }, { detail = Detail.PER_APP }, modifier)
+                            { screen = Screen.SUBSCRIPTIONS }, { screen = Screen.DIAGNOSTICS }, modifier)
                         Screen.NODES -> NodesScreen(config, status, model, modifier)
-                        Screen.DIAGNOSTICS -> DiagnosticsScreen(config, model, modifier)
-                        Screen.SUBSCRIPTIONS -> SubscriptionsScreen(config, model, { screen = Screen.NODES }, modifier)
-                        Screen.MORE -> MoreScreen(config, model, { detail = it }, modifier)
+                        Screen.DIAGNOSTICS -> DiagnosticsScreen(config, model, {
+                            ruleFocus = it
+                            detail = Detail.RULES
+                        }, modifier)
+                        Screen.SUBSCRIPTIONS -> SubscriptionsScreen(config, status, model, { screen = Screen.NODES }, modifier)
+                        Screen.MORE -> MoreScreen(config, model, { ruleFocus = null; detail = it }, modifier)
                     }
                 }
             }

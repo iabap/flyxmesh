@@ -7,6 +7,12 @@ enum FlyxTab: String {
     case overview, nodes, diagnostics, subscriptions, more
 }
 
+enum DiagnosticsSection: String, CaseIterable {
+    case health = "出口体检"
+    case connections = "最近连接"
+    case matrix = "多节点对比"
+}
+
 struct AppNotice: Identifiable {
     let id = UUID()
     let title: String
@@ -21,6 +27,7 @@ final class AppStore {
     let logStore: LogStore
 
     var tab: FlyxTab = .overview
+    var diagnosticsSection: DiagnosticsSection = .health
     var notice: AppNotice?
     var incomingSubscription: String?
 
@@ -85,7 +92,7 @@ final class AppStore {
     @ObservationIgnored private var diagnosticRevision = UUID()
 
     var activeProfile: ProxyProfile? {
-        if tunnel.isRunning, tunnel.snapshot.engine == config.engine, let id = tunnel.snapshot.activeNodeID,
+        if let id = matchingSnapshot?.activeNodeID,
            let profile = config.activeProfiles.first(where: { $0.id == id }) {
             return profile
         }
@@ -94,22 +101,31 @@ final class AppStore {
 
     var activeGroup: PolicyGroup? { config.primaryPolicyGroup }
 
-    private var livePolicyMembers: [String: String] {
+    private var matchingSnapshot: TunnelSnapshot? {
         let snapshot = tunnel.snapshot
-        guard tunnel.isRunning, snapshot.activeFeedID == config.activeFeedID, snapshot.engine == config.engine else { return [:] }
-        return snapshot.policyMembers ?? [:]
+        guard tunnel.isRunning, snapshot.activeFeedID == config.activeFeedID,
+              snapshot.engine == config.engine, snapshot.mode == config.mode else { return nil }
+        return snapshot
     }
+
+    private var livePolicyMembers: [String: String] { matchingSnapshot?.policyMembers ?? [:] }
 
     func selectedMember(in group: PolicyGroup) -> String? {
         config.selectedMember(in: group, liveMembers: livePolicyMembers)
     }
 
+    func resolvedMember(in group: PolicyGroup) -> String? {
+        config.resolvedMember(in: group, liveMembers: livePolicyMembers)
+    }
+
     var displayedNodeName: String? {
-        if activeGroup == nil { return activeProfile?.name }
+        if config.mode == .direct { return "DIRECT" }
+        if activeGroup == nil { return matchingSnapshot?.activeNodeName ?? activeProfile?.name }
         return config.displayedNodeName(liveMembers: livePolicyMembers)
     }
 
     var displayedProfile: ProxyProfile? {
+        if config.mode == .direct { return nil }
         guard activeGroup != nil else { return activeProfile }
         return config.activeProfiles.first { $0.name == displayedNodeName }
     }
@@ -331,9 +347,11 @@ final class AppStore {
         updateConfig { $0.activateFeed(feed?.id) }
     }
 
-    func showNodes(for feed: SubscriptionFeed? = nil) {
-        if let feed { activateFeed(feed) }
-        tab = .nodes
+    func showNodes() { tab = .nodes }
+
+    func showExitDiagnostics() {
+        diagnosticsSection = .health
+        tab = .diagnostics
     }
 
     func selectGroupMember(_ group: PolicyGroup, member: String?) {
@@ -492,6 +510,10 @@ final class AppStore {
     }
 
     func cancelBandwidth() { bandwidthTask?.cancel() }
+
+    func hasSubscriptionConfig(feedID: String, format: SubscriptionFormat) -> Bool {
+        shared?.hasFeedBody(feedID: feedID, format: format) == true
+    }
 
     @discardableResult
     func pullSubscription(_ url: String, format: SubscriptionFormat?) async throws -> SubscriptionFeed {
@@ -746,7 +768,7 @@ final class AppStore {
         let service = diagnostics
         let port = tunnel.isRunning ? tunnel.snapshot.localProxyPort : nil
         let engine = RuleEngine(config: config)
-        let node = activeGroup?.name ?? activeProfile?.name
+        let node = displayedNodeName
         let revision = diagnosticRevision
         await withTaskGroup(of: SiteProbeResult.self) { group in
             for target in targets {

@@ -29,13 +29,14 @@ import java.util.concurrent.TimeUnit
 class FlyxViewModel(application: Application) : AndroidViewModel(application) {
     private val app: Application get() = getApplication()
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val delays = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val delays = MutableStateFlow<Map<String, Result<Int>>>(emptyMap())
     val testing = MutableStateFlow<Set<String>>(emptySet())
     val syncBusy = MutableStateFlow<Set<String>>(emptySet())
     val versions = MutableStateFlow<Map<ProxyEngine, String>>(emptyMap())
-    val sites = MutableStateFlow<Map<String, ProbeResult?>>(emptyMap())
+    val sites = MutableStateFlow<Map<String, Result<ProbeResult>>>(emptyMap())
     val siteBusy = MutableStateFlow<Set<String>>(emptySet())
     val exit = MutableStateFlow<Diagnostics.Exit?>(null)
+    val exitFailure = MutableStateFlow<Throwable?>(null)
     val exitBusy = MutableStateFlow(false)
     val matrix = MutableStateFlow<Map<String, Map<String, ProbeResult?>>>(emptyMap())
     val matrixBusy = MutableStateFlow(false)
@@ -176,15 +177,21 @@ class FlyxViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 coroutineScope {
                     pending.map { node -> async {
-                        val ms = probes.withPermit {
-                            withContext(Dispatchers.IO) {
-                                runCatching {
+                        val result = try {
+                            val ms = probes.withPermit {
+                                withContext(Dispatchers.IO) {
                                     FlyxVpnService.liveDelay(node, config.testURL)
                                         ?: FlavorCoreBridge.delay(config, node, config.testURL)
-                                }.getOrNull()?.takeIf { it > 0 } ?: -1
+                                }
                             }
+                            check(ms > 0) { "未取得延迟数据" }
+                            Result.success(ms)
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (error: Exception) {
+                            Result.failure(error)
                         }
-                        delays.value += (node.id to ms)
+                        delays.value += (node.id to result)
                         testing.value -= node.id
                     } }.awaitAll()
                 }
@@ -254,9 +261,17 @@ class FlyxViewModel(application: Application) : AndroidViewModel(application) {
     fun checkExit() {
         if (exitBusy.value) return
         exitBusy.value = true
+        exitFailure.value = null
         runAction("出口查询") {
-            try { exit.value = withContext(Dispatchers.IO) { Diagnostics.exit(activePort()) } }
-            finally { exitBusy.value = false }
+            try {
+                exit.value = withContext(Dispatchers.IO) { Diagnostics.exit(activePort()) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                exitFailure.value = error
+            } finally {
+                exitBusy.value = false
+            }
         }
     }
 
@@ -268,9 +283,13 @@ class FlyxViewModel(application: Application) : AndroidViewModel(application) {
             coroutineScope {
                 pending.map { target -> async {
                     try {
-                        val result = probes.withPermit { withContext(Dispatchers.IO) {
-                            runCatching { Diagnostics.probe(target.url, port) }.getOrNull()
-                        } }
+                        val result = try {
+                            Result.success(probes.withPermit { withContext(Dispatchers.IO) { Diagnostics.probe(target.url, port) } })
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (error: Exception) {
+                            Result.failure(error)
+                        }
                         sites.value += (target.name to result)
                     } finally {
                         siteBusy.value -= target.name
@@ -338,7 +357,8 @@ private suspend fun syncFeed(context: Context, link: String, format: Subscriptio
             val imported = SubscriptionService().pull(canonical, detected, previous)
             if (previous != null && FlyxState.config.value.feeds.none { it.id == previous.id }) return
             FlyxState.apply(imported)
-            FlyxVpnService.reload(context)
+            runCatching { FlyxVpnService.reload(context) }
+                .onFailure { FlyxState.log("warn", "订阅已保存，无法请求内核更新") }
             imported.formatErrors.values.forEach { FlyxState.log("warn", it) }
         } catch (error: Exception) {
             if (error is CancellationException) throw error

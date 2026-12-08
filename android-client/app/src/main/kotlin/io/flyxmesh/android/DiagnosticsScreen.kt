@@ -1,15 +1,16 @@
 package io.flyxmesh.android
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -24,12 +25,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.flyxmesh.android.core.*
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
-private enum class ProbeTab(val label: String) { HEALTH("当前出口体检"), MATRIX("多节点对比") }
+private enum class ProbeTab(val label: String) { HEALTH("出口体检"), CONNECTIONS("最近连接"), MATRIX("多节点对比") }
+private enum class ConnectionFilter(val label: String) { ALL("全部"), ACTIVE("活跃"), FAILED("失败") }
 
 @Composable
-internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, modifier: Modifier) {
+internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRule: (ConnectionRule) -> Unit, modifier: Modifier) {
     val exit by model.exit.collectAsState()
+    val exitFailure by model.exitFailure.collectAsState()
     val exitBusy by model.exitBusy.collectAsState()
     val sites by model.sites.collectAsState()
     val siteBusy by model.siteBusy.collectAsState()
@@ -39,25 +46,48 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, modifier
     var tab by rememberSaveable { mutableStateOf(ProbeTab.HEALTH) }
     var custom by rememberSaveable { mutableStateOf("") }
     var url by rememberSaveable { mutableStateOf("") }
-    var showIp by rememberSaveable { mutableStateOf(false) }
-    var paused by rememberSaveable { mutableStateOf(false) }
-    var hold by remember { mutableStateOf<List<ConnectionRecord>>(emptyList()) }
+    var showIp by remember(exit?.ip) { mutableStateOf(false) }
+    var paused by remember(config.engine, config.activeFeedID) { mutableStateOf(false) }
+    var hold by remember(config.engine, config.activeFeedID) { mutableStateOf<List<ConnectionRecord>>(emptyList()) }
     var searching by rememberSaveable { mutableStateOf("") }
-    var ruleTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var connectionFilter by rememberSaveable { mutableStateOf(ConnectionFilter.ALL) }
+    var ruleTarget by remember { mutableStateOf<ConnectionRecord?>(null) }
     var selected by remember(config.activeFeedID, config.engine) { mutableStateOf(setOf<String>()) }
     val context = LocalContext.current
     val targets = Diagnostics.sites
     val matrixTargets = targets.filter { it.name in setOf("Google", "YouTube", "GitHub", "ChatGPT", "Claude", "Netflix") }
+    val connectionRecords = if (paused) hold else records
+    val activeCount = connectionRecords.count { it.endedAt == null && it.error == null }
+    val failedCount = connectionRecords.count { it.error != null }
+    val query = searching.trim()
+    val visibleConnections = connectionRecords.filter {
+        when (connectionFilter) {
+            ConnectionFilter.ALL -> true
+            ConnectionFilter.ACTIVE -> it.endedAt == null && it.error == null
+            ConnectionFilter.FAILED -> it.error != null
+        } && (it.host.contains(query, true) || it.route.contains(query, true) || it.error?.contains(query, true) == true ||
+            it.rule?.value?.contains(query, true) == true)
+    }
 
     Page(modifier) {
         item { PageTitle("检测") }
-        item { Segments(ProbeTab.entries, tab, ProbeTab::label) { tab = it } }
+        item {
+            Segments(ProbeTab.entries, tab, ProbeTab::label) { next ->
+                if (next != ProbeTab.HEALTH) showIp = false
+                tab = next
+            }
+        }
         if (tab == ProbeTab.HEALTH) {
             item {
                 Panel {
                     PanelHeader("出口信息") { TextButton(model::checkExit, enabled = !exitBusy) { Text(if (exitBusy) "查询中…" else "刷新") } }
                     val info = exit
-                    if (info == null) Muted("查看代理出口 IP 与地理位置")
+                    exitFailure?.let {
+                        FailureText(listOfNotNull(networkFailure(it), "仍显示上次查询结果".takeIf { info != null }).joinToString(" · "))
+                    }
+                    if (info == null) {
+                        if (exitFailure == null) Muted("查看代理出口 IP 与地理位置")
+                    }
                     else {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(if (showIp) info.ip else if (':' in info.ip) "••••:••••:••••" else "•••.•••.•••.•••",
@@ -85,7 +115,7 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, modifier
                         }, enabled = url.isNotBlank() && "自定义" !in siteBusy) { Text("检测") }
                     }
                     if (custom.isNotBlank()) {
-                        SiteTile(Diagnostics.Site("自定义", custom), sites["自定义"], "自定义" in sites, "自定义" in siteBusy,
+                        SiteTile(Diagnostics.Site("自定义", custom), sites["自定义"], "自定义" in siteBusy,
                             { model.checkSites(listOf(Diagnostics.Site("自定义", custom))) }, Modifier.fillMaxWidth())
                     }
                 }
@@ -93,30 +123,52 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, modifier
             items(targets.chunked(3)) { targetRow ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     targetRow.forEach { target ->
-                        SiteTile(target, sites[target.name], target.name in sites, target.name in siteBusy,
+                        SiteTile(target, sites[target.name], target.name in siteBusy,
                             { model.checkSites(listOf(target)) }, Modifier.weight(1f))
                     }
                 }
             }
+        } else if (tab == ProbeTab.CONNECTIONS) {
             item {
                 Panel {
-                    PanelHeader("实时连接") {
+                    PanelHeader("连接记录") {
                         TextButton({
                             paused = !paused
                             if (paused) hold = records
                         }) { Text(if (paused) "恢复" else "暂停") }
                     }
-                    Field(searching, { searching = it }, "搜索域名或路由")
-                    if ((if (paused) hold else records).isEmpty()) Muted("当前没有连接记录")
+                    Field(searching, { searching = it }, "搜索域名、路由或失败原因")
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ConnectionFilter.entries.forEach { filter ->
+                            val count = when (filter) {
+                                ConnectionFilter.ALL -> connectionRecords.size
+                                ConnectionFilter.ACTIVE -> activeCount
+                                ConnectionFilter.FAILED -> failedCount
+                            }
+                            FilterChip(connectionFilter == filter, { connectionFilter = filter }, { Text("${filter.label} $count") })
+                        }
+                    }
+                    if (visibleConnections.isEmpty()) Muted(when {
+                        query.isNotEmpty() && connectionRecords.isNotEmpty() -> "未找到匹配的连接"
+                        connectionFilter == ConnectionFilter.FAILED && config.engine != ProxyEngine.HTTPS -> "当前内核未提供失败记录"
+                        connectionFilter == ConnectionFilter.FAILED -> "当前没有失败记录"
+                        connectionFilter == ConnectionFilter.ACTIVE -> "当前没有活跃连接"
+                        else -> "当前没有连接记录"
+                    })
                 }
             }
-            val list = (if (paused) hold else records).filter { it.host.contains(searching, true) || it.route.contains(searching, true) }
-            items(list, key = { it.id }) { item ->
+            items(visibleConnections, key = { it.id }) { item ->
                 Panel {
-                    Text(item.host.ifEmpty { item.network.uppercase() }, fontWeight = FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Muted("${item.network.uppercase()}  ·  ${item.route}  ·  ↑ ${byteCount(item.upload)}  ↓ ${byteCount(item.download)}")
-                    if (item.host.isNotBlank()) TextButton({ ruleTarget = item.host }) { Text("添加规则") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(item.host.ifEmpty { item.network.uppercase() }, fontWeight = FontWeight.Medium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Muted(listOfNotNull(item.network.uppercase(), item.route.takeIf(String::isNotBlank),
+                                "已结束".takeIf { item.endedAt != null && item.error == null }).joinToString(" · "))
+                            item.error?.let { FailureText(it) } ?: Muted("↑ ${byteCount(item.upload)}  ↓ ${byteCount(item.download)}")
+                        }
+                        if (item.host.isNotBlank()) TextButton({ ruleTarget = item }) { Text("详情") }
+                    }
                 }
             }
         } else {
@@ -144,7 +196,8 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, modifier
                                 chunk.forEach { target ->
                                     Column(Modifier.weight(1f)) {
                                         Muted(target.name)
-                                        Latency(result[target.name]?.takeIf { it.reachable }?.delay ?: -1)
+                                        val probe = result[target.name]
+                                        if (probe == null) FailureText("连接失败") else ProbeDetail(probe)
                                     }
                                 }
                             }
@@ -154,10 +207,29 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, modifier
             }
         }
     }
-    ruleTarget?.let { host ->
-        AlertDialog(onDismissRequest = { ruleTarget = null }, title = { Text("添加路由规则") }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    ruleTarget?.let { record ->
+        val host = record.host
+        AlertDialog(onDismissRequest = { ruleTarget = null }, title = { Text("连接详情") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(host)
+                record.rule?.let { rule ->
+                    val source = when (rule.source) { "custom" -> "自定义规则"; "feed" -> "订阅规则"; else -> "命中规则" }
+                    Muted(listOf(source, rule.type, rule.value).filter(String::isNotBlank).joinToString(" · "))
+                    val customMatch = config.customRules.any { it.enabled && it.id == rule.customID && rule.matches(it.type, it.value) }
+                    val feedMatch = config.feeds.firstOrNull { it.id == rule.feedID }
+                        ?.rules?.any { rule.matches(it.type, it.value) } == true
+                    if (customMatch || feedMatch) {
+                        TextButton({
+                            ruleTarget = null
+                            locateRule(rule)
+                        }) { Text("定位规则") }
+                    }
+                } ?: Muted("当前内核未提供命中规则")
+                if (record.chain.size > 1) Muted("策略链 · ${record.chain.joinToString(" → ")}")
+                val exit = record.chain.lastOrNull() ?: record.route
+                if (exit.isNotBlank()) Muted("出口 · $exit")
+                record.error?.let { FailureText(it) }
+                Text("快速分流", fontWeight = FontWeight.SemiBold)
                 RuleAction.entries.forEach { action ->
                     SettingRow(action.title, onClick = {
                         val rule = runCatching {
@@ -174,25 +246,51 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, modifier
                     })
                 }
             }
-        }, confirmButton = { TextButton({ ruleTarget = null }) { Text("取消") } })
+        }, confirmButton = { TextButton({ ruleTarget = null }) { Text("关闭") } })
     }
 }
 
 @Composable
-private fun SiteTile(target: Diagnostics.Site, result: ProbeResult?, tested: Boolean, checking: Boolean,
+private fun SiteTile(target: Diagnostics.Site, check: Result<ProbeResult>?, checking: Boolean,
                      onClick: () -> Unit, modifier: Modifier) {
-    Surface(onClick = onClick, modifier = modifier.heightIn(min = 89.dp), shape = Compact, color = MaterialTheme.colorScheme.surface) {
+    Surface(onClick = onClick, enabled = !checking, modifier = modifier.heightIn(min = 89.dp),
+        shape = Compact, color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             SiteBrandIcon(target.name, Modifier.size(22.dp))
             Text(target.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val result = check?.getOrNull()
             when {
                 checking -> Muted("检测中…")
-                result?.reachable == true -> Latency(result.delay)
-                tested -> Muted(if (result == null) "连接失败" else "HTTP ${result.status}")
+                result != null -> ProbeDetail(result)
+                check != null -> FailureText(networkFailure(check.exceptionOrNull()))
                 else -> Muted("未检测")
             }
         }
     }
+}
+
+@Composable
+private fun ProbeDetail(result: ProbeResult) {
+    when {
+        result.status !in 100..599 -> FailureText("无有效 HTTP 响应")
+        !result.reachable -> FailureText("HTTP ${result.status}")
+        result.status >= 400 -> Muted("HTTP ${result.status}", maxLines = 1)
+        else -> Latency(result.delay)
+    }
+}
+
+private fun networkFailure(error: Throwable?): String = when (error) {
+    is UnknownHostException -> "域名解析失败"
+    is SocketTimeoutException -> "请求超时"
+    is SSLException -> "TLS 连接失败"
+    is ConnectException -> "无法建立连接"
+    else -> "连接失败"
+}
+
+@Composable
+private fun FailureText(reason: String) {
+    Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+        maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable

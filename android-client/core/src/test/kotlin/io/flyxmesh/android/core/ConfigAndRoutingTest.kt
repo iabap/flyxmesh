@@ -28,12 +28,62 @@ class ConfigAndRoutingTest {
         assertEquals(null, restored.removeFeed("feed").activeFeedID)
     }
 
+    @Test fun resolvesNestedGroupsUsingLiveAndSavedSelectionsAndStopsAtCycles() {
+        val youtube = PolicyGroup("YouTube", GroupKind.SELECTOR, members = listOf(group.name))
+        val proxy = group.copy(members = listOf(auto.name, youtube.name, "DIRECT"))
+        val nested = config.copy(feeds = listOf(feed.copy(groups = listOf(proxy, auto, youtube)))).activateFeed(feed.id)
+        val live = mapOf(auto.name to japan.name)
+        assertEquals(group.name, nested.selectedMember(youtube, live))
+        assertEquals(japan.name, nested.resolvedMember(youtube, live))
+        assertEquals(japan.name, nested.displayedNode(live))
+        assertNull(nested.resolvedMember(youtube))
+
+        val pinned = nested.copy(groupSelections = mapOf(auto.name to hongKong.name))
+        assertEquals(hongKong.name, pinned.resolvedMember(youtube, live))
+        val cycle = nested.copy(groupSelections = mapOf(proxy.name to youtube.name))
+        assertNull(cycle.resolvedMember(youtube, live))
+        val direct = nested.copy(groupSelections = mapOf(proxy.name to "DIRECT"))
+        assertEquals("DIRECT", direct.resolvedMember(youtube, live))
+    }
+
+    @Test fun activeFeedFormatChecksVariantsFromTheSelectedSource() {
+        val active = config.activateFeed(feed.id)
+        assertTrue(active.activeFeedHasEngineFormat())
+        for ((engine, source) in listOf(ProxyEngine.SINGBOX to "singbox", ProxyEngine.XRAY to "xray")) {
+            val switched = active.copy(engine = engine, profiles = active.profiles + local.copy(source = source))
+            assertFalse(switched.activeFeedHasEngineFormat())
+            val withVariant = switched.copy(profiles = switched.profiles + japan.copy(id = source, source = source))
+            assertTrue(withVariant.activeFeedHasEngineFormat())
+        }
+        val flyx = active.copy(feeds = listOf(feed.copy(kind = "flyx", groups = emptyList())),
+            profiles = listOf(hongKong.copy(source = "flyx")))
+        assertFalse(flyx.activeFeedHasEngineFormat())
+        assertTrue(flyx.copy(engine = ProxyEngine.HTTPS).activeFeedHasEngineFormat())
+    }
+
     @Test fun variantRankingChoosesOneFormatPerSource() {
         val variants = config.copy(profiles = config.profiles + hongKong.copy(id = "sing", source = "singbox") +
             hongKong.copy(id = "flyx", source = "flyx")).activateFeed("feed")
         assertEquals(listOf("hk", "jp"), variants.profilesFor(ProxyEngine.MIHOMO).map { it.id })
         assertEquals(listOf("sing"), variants.profilesFor(ProxyEngine.SINGBOX).map { it.id })
         assertEquals(listOf("flyx"), variants.profilesFor(ProxyEngine.HTTPS).map { it.id })
+    }
+
+    @Test fun onlineSyncRecordsUniqueNamesAndSavedSelectionChange() {
+        val current = config.copy(engine = ProxyEngine.HTTPS, profiles = listOf(
+            local, hongKong.copy(source = "flyx"), japan.copy(source = "flyx")
+        )).activateFeed(feed.id).copy(active = hongKong.id)
+        val online = feed.copy(url = "https://subscription.example/feed")
+        val node = hongKong.copy(id = "oslo", name = "Oslo", host = "oslo.example", source = "flyx")
+        val next = SubscriptionImport(online, listOf(node, node.copy(id = "oslo-variant"))).apply(current)
+        val changes = requireNotNull(next.activeFeed?.syncNodeChanges)
+        assertEquals(listOf("Oslo"), changes.added)
+        assertEquals(setOf(hongKong.name, japan.name), changes.removed.toSet())
+        assertTrue(next.activeFeed?.syncSummary.orEmpty().contains("${hongKong.name} → Oslo"))
+        assertEquals("Oslo", next.displayedNode())
+        val rule = RuleEngine(current).decision("feed.example").second
+        assertEquals(feed.id, rule.feedID)
+        assertTrue(rule.matches(RuleType.DOMAIN, "feed.example"))
     }
 
     @Test fun readsSwiftAndAndroidConfigKeys() {

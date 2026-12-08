@@ -1,6 +1,6 @@
 "use strict";
 
-import { countryFlag, flaggedName, unflaggedName } from "./popover.js";
+import { countryFlag, delayFailureState, flaggedName, unflaggedName } from "./popover.js";
 
 const $ = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
@@ -59,7 +59,8 @@ const button = (label, action, id = "", css = "") =>
 const badge = (label, css = "") => `<span class="badge ${css}">${escape(label)}</span>`;
 const engines = { https: "内置 HTTPS", mihomo: "Mihomo", singbox: "sing-box", xray: "Xray" };
 const modes = { rule: "规则分流", global: "全局代理", direct: "全局直连" };
-const statuses = { running: "运行中", stopped: "已停止", error: "异常", switching: "切换中…" };
+const statuses = { running: "本地代理运行中", stopped: "本地代理已停止", error: "代理异常", switching: "切换中…" };
+const proxyToggles = all("[data-proxy-toggle]");
 
 async function api(path, payload, signal) {
   if (pending && siteRouteActions.has(path)) {
@@ -239,8 +240,8 @@ document.addEventListener("keydown", (event) => {
   if (!config || altKey || shiftKey) return;
   const key = event.key.toLowerCase();
   const editable = event.target.closest?.("input, textarea, select, [contenteditable]");
-  if ((ctrlKey && !metaKey && key === "k") || (!ctrlKey && !metaKey && key === "/" && !editable)) {
-    const search = $(`#${tab} input[type=search]:not([hidden] input)`);
+  if (((ctrlKey || metaKey) && key === "k") || (!ctrlKey && !metaKey && key === "/" && !editable)) {
+    const search = $(`#${tab} input[type=search]:not(:disabled, [hidden] input)`);
     if (!search) return;
     event.preventDefault();
     search.focus();
@@ -254,11 +255,16 @@ function isSwitching() {
 function renderStatus() {
   const switching = isSwitching();
   if (switching || (clashEngine() && !status.running && testing.size)) cancelCoreRequests();
-  const el = $("#status");
-  el.dataset.state = switching ? "switching" : status.state;
-  const label = statuses[el.dataset.state];
-  const statusText = el.querySelector("span");
-  if (statusText.textContent !== label) statusText.textContent = label;
+  const state = switching ? "switching" : status.state;
+  for (const label of all("[data-feed-application]")) {
+    const text = feedApplicationStatus(label.dataset.feedApplication);
+    if (label.textContent !== text) label.textContent = text;
+  }
+  for (const el of [$("#status"), $("#overview-state")]) {
+    el.dataset.state = state;
+    const statusText = el.querySelector("span");
+    if (statusText.textContent !== statuses[state]) statusText.textContent = statuses[state];
+  }
   const meta = $("#sidebar-meta");
   if (meta) {
     const modeShort = { rule: "规则", global: "全局", direct: "直连" }[config.mode] || config.mode;
@@ -266,8 +272,27 @@ function renderStatus() {
     if (meta.textContent !== summary) meta.textContent = summary;
   }
   $("#fault-box").hidden = !status.fault;
-  $("#fallback").hidden = switching || config.engine === "https" || status.running;
-  $("#proxy-hint").hidden = !systemProxySupported || !status.running || config.settings.system_proxy || status.tun_active;
+  $("#fallback").hidden = switching || config.engine === "https" || status.running || status.port_conflict;
+  $("#retry-proxy").hidden = switching || status.running || !status.port_conflict;
+  $("#reset-ports").disabled = switching || status.running;
+  const proxyHint = $("#proxy-hint");
+  proxyHint.hidden = !systemProxySupported || switching;
+  const proxyNote = status.tun_active ? "TUN 已接管流量"
+    : status.system_proxy_active ? "系统代理已接入 FlyxMesh"
+      : status.running ? "系统代理未接入 FlyxMesh。可通过下方的 HTTP 或 SOCKS5 地址手动接入。"
+        : config.settings.system_proxy ? "启动本地代理后，系统代理设置生效。"
+          : "系统代理未接入 FlyxMesh。";
+  if (proxyHint.textContent !== proxyNote) proxyHint.textContent = proxyNote;
+  const systemProxy = $("#overview-system-proxy");
+  systemProxy.hidden = !systemProxySupported;
+  systemProxy.dataset.active = String(!switching && status.system_proxy_active);
+  systemProxy.textContent = `系统代理 · ${switching ? "切换中" : status.system_proxy_active ? "已接入" :
+    config.settings.system_proxy && !status.running ? "启动后生效" : "未接入"}`;
+  const tun = $("#overview-tun");
+  tun.hidden = !systemProxySupported;
+  tun.dataset.active = String(!switching && status.tun_active);
+  tun.textContent = `TUN · ${switching ? "切换中" : status.tun_active ? "已接管" :
+    config.settings.tun && clashEngine() && status.elevated && !status.running ? "启动后生效" : "未接管"}`;
   $("#allow-lan").checked = Boolean(config.allow_lan);
   $("#allow-lan").disabled = switching;
   $("#lan-sharing").hidden = !config.allow_lan;
@@ -278,9 +303,11 @@ function renderStatus() {
     $("#lan-unavailable").hidden = lanIPs.length > 0;
   }
   $("#fault").textContent = status.fault || "";
-  $("#toggle").disabled = switching;
-  $("#toggle").dataset.running = String(status.running);
-  $("#toggle span").textContent = status.running ? "停止代理" : "启动代理";
+  for (const control of proxyToggles) {
+    control.disabled = switching;
+    control.dataset.running = String(status.running);
+    control.querySelector("span").textContent = status.running ? "停止代理" : "启动代理";
+  }
   const statusTraffic = !clashEngine() ? status.traffic : null;
   if (switching || !status.running ||
       (!clashEngine() && (!statusTraffic || trafficRevision !== status.site_revision))) clearTraffic();
@@ -295,7 +322,7 @@ function renderStatus() {
   syncSitePage();
 }
 
-const byteUnits = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+const byteUnits = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
 function bytes(value) {
   if (value == null) return "未知";
   const unit = Math.min(byteUnits.length - 1, Math.floor(Math.log2(Math.max(1, value)) / 10));
@@ -306,7 +333,18 @@ function dateTime(value) {
   return !value || value.startsWith("0001-") ? "尚未同步" : new Date(value).toLocaleString();
 }
 
-function feedMetrics(feed) {
+function feedApplicationStatus(id) {
+  if (id !== activeNodeFeedId()) return "订阅未启用";
+  if (isSwitching() || status.site_changing) return "等待内核确认";
+  if (status.state === "error") return "内核运行异常";
+  if (!status.running) return "启动代理后应用";
+  if (config.mode === "direct") return "当前为直连模式";
+  const requiredFormat = { mihomo: "yaml", singbox: "singbox" }[config.engine];
+  if (requiredFormat && !config.feeds.find((feed) => feed.id === id)?.[requiredFormat]) return "当前内核没有此订阅配置";
+  return "已应用到运行中的内核";
+}
+
+function feedMetrics(feed, showSyncResult = false) {
   const sub = feed.subscription || {};
   const used = (sub.upload_bytes || 0) + (sub.download_bytes || 0);
   const quota = sub.total_bytes === 0 ? "不限流量" : sub.total_bytes > 0 ? `总配额 ${bytes(sub.total_bytes)}` : "未提供流量配额";
@@ -315,11 +353,20 @@ function feedMetrics(feed) {
     ? `已用 ${bytes(used)}${percent == null ? "" : ` · ${percent.toLocaleString(undefined, { maximumFractionDigits: 1 })}%`}` : "";
   const tier = percent >= 95 ? "danger" : percent >= 80 ? "warn" : "normal";
   const progress = percent == null ? "" : `<progress aria-label="流量使用量" data-usage="${tier}" value="${Math.min(used, sub.total_bytes)}" max="${sub.total_bytes}"></progress>`;
+  const changes = showSyncResult && feed.sync_node_changes;
+  const added = changes?.added ?? [];
+  const removed = changes?.removed ?? [];
+  const nodeList = (title, names) => names.length
+    ? `<small>${title}</small><ul>${names.map((name) => `<li>${flagMarkup(name)}</li>`).join("")}</ul>` : "";
   return `<div class="feed-metrics">
     <div class="quota-usage"><span>${escape(usage || quota)}</span>${usage ? `<small>${escape(quota)}</small>` : ""}</div>
     ${progress}
     ${usage ? `<div class="quota-detail"><small>上传 ${bytes(sub.upload_bytes)}</small><small>下载 ${bytes(sub.download_bytes)}</small></div>` : ""}
     <small>上次同步 · ${escape(dateTime(feed.synced_at))}${feed.url ? ` · 每 ${escape(sub.update_interval_hours || 12)} 小时` : ""}</small>
+    ${showSyncResult && feed.sync_summary ? `<small>上次保存 · ${escape(feed.sync_summary)}</small>
+      <small>运行状态 · <span data-feed-application="${escape(feed.id)}">${feedApplicationStatus(feed.id)}</span></small>` : ""}
+    ${added.length || removed.length ? `<details class="feed-node-changes"><summary>查看节点变化（+${added.length} / -${removed.length}）</summary>
+      ${nodeList("新增", added)}${nodeList("移除", removed)}</details>` : ""}
     ${feed.sync_error ? `<div class="feed-error warning" role="status">${icon("alert")}<span>${escape(feed.sync_error)}</span></div>` : ""}
     ${(sub.notices || []).map((notice) => `<small>${escape(notice)}</small>`).join("")}
   </div>`;
@@ -406,7 +453,7 @@ function render() {
         ${f.base64 ? badge("Xray", "core-badge") : ""}
         ${f.id === activeFeed?.id ? badge("使用中", "feed-state good-chip") : ""}
       </div>
-      ${feedMetrics(f)}
+      ${feedMetrics(f, true)}
       <footer class="feed-actions">
         ${autoToggle(f)}
         <div class="actions">
@@ -456,20 +503,27 @@ document.addEventListener("change", (e) => {
   e.target.checked = !enabled;
   perform(() => command("feed-auto", { id, enabled }), e.target);
 });
-$("#toggle").onclick = (e) => perform(() => command("run", { running: !status.running }, ""), e.currentTarget);
+for (const control of proxyToggles) {
+  control.onclick = () => perform(() => command("run", { running: !status.running }, ""), control);
+}
+$("#retry-proxy").onclick = (e) => perform(() => command("run", { running: true }, ""), e.currentTarget);
 all("[data-mode]").forEach((el) => {
   el.onclick = () => perform(() => command("mode", { mode: el.dataset.mode }, "已切换分流模式"), el);
 });
 $("#ports").oninput = () => { portsDirty = true; };
-$("#ports").onsubmit = (e) => {
-  e.preventDefault();
-  const data = Object.fromEntries(new FormData(e.target));
-  perform(async () => {
-    await api("ports", { http_port: Number(data.http_port), socks_port: Number(data.socks_port) });
+function savePorts(data, control) {
+  return perform(async () => {
+    await api("ports", data);
     portsDirty = false;
     await refresh();
     notify("监听端口已保存");
-  }, e.submitter);
+  }, control);
+}
+$("#reset-ports").onclick = (e) => savePorts({ default_ports: true }, e.currentTarget);
+$("#ports").onsubmit = (e) => {
+  e.preventDefault();
+  const data = Object.fromEntries(new FormData(e.target));
+  void savePorts({ http_port: Number(data.http_port), socks_port: Number(data.socks_port) }, e.submitter);
 };
 $("#integration").onchange = (e) => {
   if (!e.target.dataset.setting) return;
@@ -637,7 +691,7 @@ async function loadCoreVersions() {
       badge(name + " · " + (versions[key] || missing))).join("");
   };
   try {
-    display(await api("core-versions"), "未安装");
+    display(await api("core-versions"), appVariant === "https-only" ? "精简版未内置" : "未检测到版本");
   } catch {
     display({ https: "内置" }, "检测失败");
   } finally {
@@ -889,10 +943,14 @@ $("#quit").onclick = async (e) => {
     if (!desktop) notify("FlyxMesh 已退出，可以关闭此页面");
     clearInterval(refreshTimer);
     clearTraffic();
-    $("#toggle").disabled = true;
+    proxyToggles.forEach((button) => { button.disabled = true; });
     $("#test-current").disabled = true;
-    $("#status").dataset.state = "stopped";
-    $("#status span").textContent = "已退出";
+    for (const el of [$("#status"), $("#overview-state")]) {
+      el.dataset.state = "stopped";
+      el.querySelector("span").textContent = "已退出";
+    }
+    $("#overview-system-proxy").hidden = true;
+    $("#overview-tun").hidden = true;
   }, control);
 };
 
@@ -940,15 +998,15 @@ document.addEventListener("click", async (e) => {
     $("#node-search").focus();
     return;
   }
-  if (["node-feed", "active-feed", "view-feed"].includes(action)) {
+  if (action === "active-feed" || action === "view-feed") {
     perform(async () => {
-      if (id !== activeNodeFeedId()) {
+      if (action === "active-feed" && id !== activeNodeFeedId()) {
         await api("active-feed", { id });
         resetNodeFilters();
         await refresh();
         notify("已切换启用订阅");
       }
-      if (action === "view-feed") {
+      if (action === "view-feed" && id === activeNodeFeedId()) {
         resetNodeFilters();
         activate("profiles");
         $("#node-search").focus();
@@ -988,12 +1046,10 @@ document.addEventListener("click", async (e) => {
         clashRequest?.controller.abort();
         clashRequest = null;
         if (clashProxies[group]) clashProxies[group].now = id;
-        selectedGroup = group;
         await refresh();
         notify(status.running ? "已切换节点" : "已保存节点选择");
       } else if (config.engine === "xray" && group) {
         await api("xray-group-select", { group, name: el.dataset.member, feed_id: activeNodeFeedId() });
-        selectedGroup = group;
         await refresh();
         notify(status.running ? "已切换节点" : "已保存节点选择");
       } else {
@@ -1166,7 +1222,7 @@ function renderCustomRules() {
     return;
   }
   replaceMarkup(container, list.map((rule, index) => `
-    <div class="custom-rule-row" data-enabled="${rule.enabled}">
+    <div class="custom-rule-row" data-enabled="${rule.enabled}" data-custom-rule-id="${escape(rule.id)}">
       <input type="checkbox" role="switch" data-rule-toggle="${escape(rule.id)}" aria-label="启用规则 ${escape(rule.value)}" ${rule.enabled ? "checked" : ""}>
       <div class="custom-rule-type">
         <span class="badge">${escape(ruleTypeLabels[rule.type] || rule.type)}</span>
@@ -1429,7 +1485,6 @@ $("#clear-logs").onclick = (e) => perform(async () => {
 
 let clashProxies = Object.create(null);
 let clashPreview = Object.create(null);
-let selectedGroup = "";
 let expandedPolicies;
 const filterExpansion = new Map();
 let filterExpansionKey;
@@ -1456,7 +1511,6 @@ let byDelay = false;
 let nodeFilter = "all";
 let ruleFilter = "all";
 let nodeMarkup = "";
-let feedMarkup = "";
 const latencies = new Map();
 const bandwidths = new Map();
 let bandwidthRequest;
@@ -1561,20 +1615,8 @@ function clashRows(names) {
   return names.map((name) => ({ id: name, name, protocol: clashProxies[name]?.type }));
 }
 
-function renderNodeFeeds() {
-  const active = activeNodeFeedId();
-  const options = [{ id: "", name: "手动节点" }, ...config.feeds];
-  $("#node-feeds").hidden = options.length === 1;
-  const markup = options.map(({ id, name }) => `
-    <button type="button" data-action="node-feed" data-id="${escape(id)}" aria-pressed="${id === active}"
-      ${id === active ? 'aria-current="true"' : ""} title="${escape(name)}${id === active ? " · 使用中" : ""}">
-      ${id === active ? '<span class="feed-dot" aria-hidden="true"></span>' : ""}
-      <span class="feed-name">${escape(name)}</span>
-    </button>`).join("");
-  if (markup !== feedMarkup) {
-    replaceMarkup($("#node-feed-options"), markup);
-    feedMarkup = markup;
-  }
+function activeNodeSourceName() {
+  return config.feeds.find((feed) => feed.id === activeNodeFeedId())?.name ?? "手动节点";
 }
 
 function resetNodeFilters() {
@@ -1606,9 +1648,12 @@ function protocolName(type = "") {
 }
 
 function latencyDisplay(result, busy = false) {
-  if (busy) return { speed: "idle", value: "测速中…", title: "正在测速" };
-  if (!result) return { speed: "idle", value: "--", title: "未测速" };
-  if (result.error) return { speed: "timeout", value: "超时", title: result.error };
+  if (busy) return { speed: "testing", value: "测速中", title: "正在测速" };
+  if (!result) return { speed: "idle", value: "未测速", title: "未测速" };
+  if (result.error) {
+    const speed = delayFailureState(result.error);
+    return { speed, value: speed === "timeout" ? "超时" : "失败", title: result.error };
+  }
   const speed = result.latency_ms < 300 ? "fast" : result.latency_ms <= 1000 ? "medium" : "slow";
   return { speed, value: `${result.latency_ms} ms`, title: `延迟 ${result.latency_ms} 毫秒` };
 }
@@ -1670,40 +1715,37 @@ function xrayPolicyActive() {
   return config?.engine === "xray" && config.mode === "rule" && Object.values(xrayProxies).some((proxy) => proxy.all?.length);
 }
 
-function currentNodeId() {
-  if (clashEngine()) return clashProxies[selectedGroup]?.now;
-  if (config.engine === "xray") {
-    if (xrayPolicyActive()) return policyMemberId(resolvePolicy(selectedGroup || mainPolicyGroup(groupEntries())).target);
-    return xrayActive;
-  }
-  return config.active;
+function currentNodeId(policy = mainPolicyGroup(groupEntries())) {
+  if (config.mode === "direct") return undefined;
+  if (clashEngine() || xrayPolicyActive()) return policyMemberId(resolvePolicy(policy).target);
+  return config.engine === "xray" ? xrayActive : config.active;
 }
 
-function renderConnection(selected, node, scope) {
+function renderConnection(selected, node, scope, policy) {
   const isClash = clashEngine();
   const traffic = status.running && !isSwitching() ? (isClash ? clashTraffic?.traffic : status.traffic) : null;
   const result = selected && canTestNode(selected) ? latencyFor(scope, selected) : null;
   const busy = Boolean(selected && testing.has(testKey(scope, selected)));
-  const latency = latencyDisplay(result);
+  const latency = latencyDisplay(result, busy);
+  const testable = Boolean(node && canTestNode(selected));
   const test = $("#test-current");
-  test.disabled = isSwitching() || !node || busy || (isClash && (!status.running || !canTestNode(selected)));
-  test.querySelector("span").textContent = busy ? "测速中…" : "测速";
+  test.hidden = !testable;
+  test.disabled = isSwitching() || busy || isClash && !status.running;
+  test.title = isClash && !status.running ? "启动代理后可测速" : "测试当前节点延迟";
   const detail = $("#active-detail");
   $("#active-engine").textContent = engines[config.engine];
   $("#active-mode").textContent = modes[config.mode];
-  const showPolicy = isClash || xrayPolicyActive();
-  $("#active-caption").textContent = showPolicy ? "当前策略组" : "当前节点";
-  $("#active-node").textContent = showPolicy ? selectedGroup || "尚未选择策略组" : node ? flaggedName(node.name) : "尚未配置节点";
+  const exit = policy ? resolvePolicy(policy).target : node?.name;
+  const nodeName = config.mode === "direct" || exit === "DIRECT" ? "直连"
+    : exit === "REJECT" ? "拒绝"
+      : exit ? flaggedName(exit) : policy ? (status.running ? "等待策略组选择节点" : "连接后查看策略组节点") : "尚未配置节点";
+  $("#active-node").textContent = nodeName;
   $("#active-node").title = $("#active-node").textContent;
-  const feedId = activeNodeFeedId();
-  const feedName = feedId === "" ? "手动节点" : config.feeds.find((feed) => feed.id === feedId)?.name;
   const source = $("#active-feed");
-  source.textContent = feedName ? `节点来源 · ${feedName}` : "";
+  source.textContent = activeNodeSourceName();
   source.title = source.textContent;
-  source.hidden = !feedName;
-  if (showPolicy) {
-    const exit = config.mode === "direct" ? "直连" : isClash ? selected : resolvePolicy(selectedGroup).target;
-    detail.textContent = exit ? `当前节点 · ${flaggedName(exit)}` : "";
+  if (policy && config.mode !== "direct") {
+    detail.textContent = `策略组 · ${policy}`;
   } else if (node) {
     const protocol = protocolName(node.protocol);
     if (config.mode === "direct") detail.textContent = `${protocol} · 当前流量直连`;
@@ -1718,18 +1760,16 @@ function renderConnection(selected, node, scope) {
   }
   detail.hidden = !detail.textContent;
   detail.title = detail.textContent;
-  const connections = $("#core-traffic");
-  connections.hidden = false;
-  connections.textContent = !status.running ? "代理已停止" : !isClash ? "连接数 --"
-    : clashTraffic ? `${clashTraffic.connections} 个连接` : "正在读取连接";
-  connections.title = isClash ? connections.textContent : "此内核未提供实时连接数";
+  $("#core-traffic").hidden = !isClash || !status.running;
+  $("#connection-count").textContent = clashTraffic?.connections ?? "—";
   for (const [id, rate] of [["#speed-up", traffic?.up], ["#speed-down", traffic?.down]]) {
-    $(id).textContent = rate == null ? "--" : `${bytes(rate)}/s`;
+    $(id).textContent = rate == null ? "—" : `${bytes(rate)}/s`;
     $(id).title = rate == null ? "暂无实时速率" : $(id).textContent;
   }
   $("#current-latency").dataset.speed = latency.speed;
   $("#current-latency").textContent = latency.value;
   $("#current-latency").title = latency.title;
+  $("#current-latency").hidden = !testable;
 }
 
 const policyTypes = new Map([
@@ -1896,18 +1936,16 @@ function renderPolicyGroups(groups, scope, mainGroup, canTest) {
     view.body.hidden = !expanded;
     const rawType = group.type?.toLowerCase();
     const typeLabel = rawType === "selector" || rawType === "select" ? "" : (policyTypes.get(rawType) ?? protocolName(group.type));
-    const metadata = `${typeLabel ? `${badge(typeLabel)} ` : ""}<span>${group.all.length} 个</span>`;
+    const metadata = `${typeLabel ? `<span>${escape(typeLabel)}</span>` : ""}<span>${group.all.length} 个成员</span>`;
     if (view.metadata !== metadata) {
       replaceMarkup(view.type, metadata);
       view.metadata = metadata;
     }
     const { path, target, cycle } = resolvePolicy(name);
     const targetID = policyMemberId(target);
-    const previous = path.slice(1, -1).join(" → ");
-    const current = path.length > 1 ? path.at(-1) : "尚未选择";
+    const current = target || (cycle ? "循环引用" : "等待选择");
     const summary = `<span class="policy-route"${path.length > 1 ? ` title="${escape(path.join(" → "))}"` : ""}>
-      ${previous ? `<span class="policy-route-prefix">${escape(previous)}</span><span aria-hidden="true"> → </span>` : ""}
-      <span class="policy-route-target">${path.length > 1 ? flagMarkup(current) : escape(current)}${cycle ? "（循环引用）" : ""}</span></span>
+      <span class="policy-route-target">${target === "DIRECT" ? "直连" : target === "REJECT" ? "拒绝" : target ? flagMarkup(target) : current}</span></span>
       ${targetID && canTestNode(targetID) ? latencyMarkup(scope, targetID) : ""}`;
     if (view.summaryMarkup !== summary) {
       replaceMarkup(view.summary, summary);
@@ -1915,7 +1953,7 @@ function renderPolicyGroups(groups, scope, mainGroup, canTest) {
     }
     const busy = groupTests.has(name);
     view.test.disabled = !canTest || busy || !policyDelayIDs(name).some((id) => canTestNode(id) && !testing.has(testKey(scope, id)));
-    const label = busy ? "测速中…" : "测速";
+    const label = busy ? "测速中" : "测速";
     if (view.test.textContent !== label) view.test.textContent = label;
     if (!expanded) {
       if (view.bodyMarkup) {
@@ -1958,15 +1996,15 @@ function renderNodes() {
     expandedPolicies = undefined;
     clearTraffic();
     clashProxyRevision = -1;
-    selectedGroup = "";
   }
   if (isClash && !status.running) clashProxies = clashPreview;
   const groups = groupEntries();
   const mainGroup = mainPolicyGroup(groups);
-  if (!groups.some(([name]) => name === selectedGroup)) selectedGroup = mainGroup;
-  const selected = currentNodeId();
+  const active = currentNodeId(mainGroup);
   const rows = nodeRows();
-  renderNodeFeeds();
+  const source = $("#node-source");
+  const sourceLabel = `当前来源 · ${activeNodeSourceName()}`;
+  if (source.textContent !== sourceLabel) source.textContent = sourceLabel;
   const search = nodeSearch();
   const visibleGroups = groups.map(([name, group]) => ({
     name, group, nodes: matchingNodes(config.engine === "xray" ? group.all.map((member) => ({
@@ -1976,15 +2014,16 @@ function renderNodes() {
   const filtered = visibleGroups.length
     ? [...new Map(visibleGroups.flatMap(({ nodes }) => nodes.map((node) => [node.member ?? node.id, node]))).values()]
     : matchingNodes(rows, search, scope);
-  const counts = { available: 0, timeout: 0 };
+  const counts = { available: 0, timeout: 0, failed: 0 };
   for (const node of rows) {
     const state = nodeTestState(scope, node.id);
     if (state !== "idle") counts[state]++;
   }
   for (const control of all("#node-filter button")) {
     const state = control.dataset.filter;
-    const label = { all: "全部", available: "可用", timeout: "超时" }[state];
-    const text = state !== "all" && (counts.available || counts.timeout) ? `${label} ${counts[state]}` : label;
+    const label = { all: "全部", available: "可用", timeout: "超时", failed: "失败" }[state];
+    const text = state !== "all" && (counts.available || counts.timeout || counts.failed) ? `${label} ${counts[state]}` : label;
+    if (state === "failed") control.hidden = counts.failed === 0 && nodeFilter !== "failed";
     if (control.textContent !== text) control.textContent = text;
   }
   const canTest = !isSwitching() && (!isClash || status.running);
@@ -1997,8 +2036,7 @@ function renderNodes() {
   failover.checked = !!config.auto_failover;
   failover.disabled = isSwitching();
 
-  const active = isClash && selected ? resolvePolicy(selected).target : selected;
-  renderConnection(active, rows.find((node) => node.id === active), scope);
+  renderConnection(active, rows.find((node) => node.id === active), scope, isClash || xrayPolicyActive() ? mainGroup : "");
   $("#nav-nodes").textContent = rows.length;
   const hasVisibleGroups = renderPolicyGroups(visibleGroups, scope, mainGroup, canTest);
   const runningTests = rows.filter((node) => testing.has(testKey(scope, node.id))).length;
@@ -2032,6 +2070,7 @@ function renderNodes() {
   if (!policyEmpty.hidden && policyEmpty.textContent !== empty) policyEmpty.textContent = empty;
   const list = $("#profile-list");
   list.hidden = Boolean(visibleGroups.length);
+  const selected = config.engine === "xray" ? xrayActive : config.active;
   const markup = list.hidden ? "" : filtered.map((node) =>
     nodeCard(node, scope, selected, !isClash && !isSwitching(), canTest)).join("") || `<p class="empty">${empty}</p>`;
   if (markup !== nodeMarkup) {
@@ -2091,7 +2130,7 @@ function drainNodeTests(pool) {
 
 function nodeTestState(scope, id) {
   const result = canTestNode(id) ? latencyFor(scope, id) : undefined;
-  return !result ? "idle" : result.error ? "timeout" : "available";
+  return !result ? "idle" : result.error ? delayFailureState(result.error) : "available";
 }
 
 function matchingNodes(rows, query, scope, group = "") {
@@ -2245,9 +2284,11 @@ function renderFeedRules() {
   const matcher = query ? searchMatcher(query) : null;
   const format = (value) => matcher ? highlightMatch(value || "—", matcher) : escape(value || "—");
   const rules = data.rules || [];
+  const exactKind = $("#feed-rule-search").dataset.exactKind;
   const matches = rules.filter(({ type, payload, target, action }) =>
     (ruleFilter === "all" || action === ruleFilter) &&
-    `${type} ${payload} ${target}`.toLowerCase().includes(filter));
+    (exactKind ? ruleTypeKey(type) === ruleTypeKey(exactKind) && (payload || "").toLowerCase() === filter
+      : `${type} ${payload} ${target}`.toLowerCase().includes(filter)));
   const ruleLimit = 300;
   $("#feed-rule-count").textContent = `${matches.length} / ${rules.length} 条规则${matches.length > ruleLimit ? ` · 显示前 ${ruleLimit} 条` : ""}`;
   const colors = { direct: "good-chip", reject: "danger-chip", proxy: "active" };
@@ -2260,7 +2301,10 @@ function renderFeedRules() {
 }
 
 bindFilters("#rule-filter", (filter) => { ruleFilter = filter; renderFeedRules(); });
-$("#feed-rule-search").oninput = renderFeedRules;
+$("#feed-rule-search").oninput = (event) => {
+  delete event.target.dataset.exactKind;
+  renderFeedRules();
+};
 const sitePresets = [
   ["google", "Google", "www.google.com"],
   ["chatgpt", "ChatGPT", "chatgpt.com"],
@@ -2291,7 +2335,11 @@ let liveRequest;
 let liveData;
 let liveError = "";
 let livePaused = false;
+let livePointerInspecting = false;
+let liveDisplayedData;
+let liveFilter = "all";
 let liveRowsMarkup;
+const liveTable = $("#live-table");
 
 const matrixSites = ["google", "chatgpt", "gemini", "claude", "netflix"];
 const matrixLimit = 8;
@@ -2513,6 +2561,8 @@ function syncSitePage() {
     siteRequest?.controller.abort();
     liveRequest?.abort();
     siteRequest = liveRequest = undefined;
+    livePointerInspecting = false;
+    liveDisplayedData = undefined;
     if (siteIPVisible) {
       siteIPVisible = false;
       renderSiteExit();
@@ -2524,6 +2574,7 @@ function syncSitePage() {
     siteExit = undefined;
     siteError = liveError = "";
     liveData = undefined;
+    if (config?.engine !== "https") liveFilter = "all";
   }
   const opened = visible && !siteVisible;
   siteVisible = visible;
@@ -2564,21 +2615,24 @@ function renderSiteProbes() {
     const result = siteResults.get(target.id);
     const busy = siteRequest?.ids.has(target.id);
     const state = busy ? "idle" : ["ok", "restricted", "error"].includes(result?.state) ? result.state : "idle";
-    const detail = busy ? "检测中…" : result?.reason || "未检测";
+    const label = busy ? "检测中" : { ok: "可用", restricted: "受限", error: "失败", idle: "未检测" }[state];
+    const reason = !busy && (state === "error" || state === "restricted") ? result?.reason : "";
     const latency = latencyDisplay(result && { ...result, error: result.state === "error" && !result.status_code ? result.reason : "" }, busy);
-    const latencyValue = latency.speed === "timeout" && result.reason !== "超时" ? "--" : latency.value;
+    const showLatency = !busy && !!result && !["timeout", "failed"].includes(latency.speed);
     const routeText = siteRouteText(result);
     const routeMode = siteRouteMode(result);
     const routeDetail = result?.attribution === "inferred" ? "规则推断" : result?.attribution === "local" ? "本地规则" : "";
     return `<article class="surface probe-card" data-custom="${isCustom}">
       <header><div><h2>${isCustom ? "自定义站点" : escape(target.name)}</h2><p class="small">${escape(result?.host || target.host)}</p></div>
-        <span class="badge probe-state" data-state="${state}">${escape(detail)}</span></header>
+        <span class="badge probe-state" data-state="${state}">${label}</span></header>
       <div class="probe-route">
+        ${reason ? `<p class="small request-reason" title="${escape(reason)}">${escape(reason)}</p>` : ""}
         <div><span class="small">出口节点</span><strong class="route-exit" data-route="${routeMode}">${escape(result?.exit_node || "—")}</strong></div>
         ${routeText || routeDetail ? `<p class="small">${escape([routeDetail, routeText].filter(Boolean).join(" · "))}</p>` : ""}
         ${result?.source ? `<p class="small">${escape(result.source)}</p>` : ""}
       </div>
-      <footer><div class="label-line"><span class="badge latency" data-speed="${latency.speed}" title="${escape(latency.title)}">${escape(latencyValue)}</span>
+      <footer><div class="label-line">
+        ${showLatency ? `<span class="badge latency" data-speed="${latency.speed}" title="${escape(latency.title)}">${escape(latency.value)}</span>` : ""}
         ${result?.status_code ? badge("HTTP " + result.status_code) : ""}</div>
         <div class="actions">
           ${quickRouteSelect(result?.host || target.host, target.id)}
@@ -2716,6 +2770,46 @@ function siteRouteText(row) {
   return [chain, row?.rule].filter(Boolean).join(" · ");
 }
 
+function ruleTypeKey(type) {
+  return (type || "").toLowerCase().replace(/[^a-z]/g, "");
+}
+
+function connectionRuleMarkup(row) {
+  const label = escape(row.rule || "—");
+  const source = row.attribution === "inferred" ? "规则推断" : row.attribution === "live" || row.attribution === "local" ? "已命中" : "";
+  const provenance = source ? `<small class="small">${source}</small>` : "";
+  const customExists = row.rule_id && customRules().some((rule) => rule.enabled && rule.id === row.rule_id &&
+    ruleTypeKey(rule.type) === ruleTypeKey(row.rule_type) && rule.value === row.rule_value);
+  const feedAvailable = row.rule_feed_id && row.rule_feed_id === activeNodeFeedId();
+  if (!row.rule_type || !row.rule_value || (row.rule_layer === "custom" ? !customExists : !feedAvailable)) {
+    return `${label} ${provenance}`;
+  }
+  return `<button type="button" class="quiet" data-locate-rule data-kind="${escape(row.rule_type)}"
+    data-value="${escape(row.rule_value)}" data-id="${escape(row.rule_id)}" title="定位规则">${label}</button> ${provenance}`;
+}
+
+function locateConnectionRule(button) {
+  const { kind, value, id } = button.dataset;
+  activate("rules");
+  const row = id && $(`[data-custom-rule-id="${CSS.escape(id)}"]`);
+  if (row) {
+    row.tabIndex = -1;
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "center" });
+    return;
+  }
+  const search = $("#feed-rule-search");
+  ruleFilter = "all";
+  for (const control of all("#rule-filter button")) {
+    control.setAttribute("aria-pressed", String(control.dataset.filter === "all"));
+  }
+  search.value = value;
+  search.dataset.exactKind = kind;
+  renderFeedRules();
+  search.focus({ preventScroll: true });
+  search.scrollIntoView({ block: "center" });
+}
+
 async function runSiteProbe(data, ids, allSites = false) {
   if (!siteVisible || !canProbeSites() || siteRequest) return;
   const controller = new AbortController();
@@ -2743,15 +2837,21 @@ async function runSiteProbe(data, ids, allSites = false) {
   }
 }
 
-function renderSiteConnections() {
+function renderSiteConnections(force = false) {
   const canProbe = canProbeSites();
   const recent = config?.engine === "https";
   const live = canProbe && clashEngine();
-  const data = liveData;
+  const focused = document.activeElement;
+  const inspecting = livePointerInspecting || liveTable.contains(focused) && focused.matches("select, :focus-visible");
+  if (!inspecting || !liveDisplayedData || force) liveDisplayedData = liveData;
+  const data = liveDisplayedData;
   const rows = live ? data?.connections || [] : recent ? data?.recent || [] : [];
   const summary = $("#live-summary");
+  const refreshState = livePaused ? "刷新已暂停" : inspecting ? "查看时固定列表" : "自动刷新";
   if (live) {
-    summary.textContent = livePaused ? "自动刷新已暂停" : "每 2 秒刷新 · 最多 100 条活跃连接";
+    summary.textContent = `${rows.length < 100 ? `${rows.length} 条` : "最新 100 条"}活跃连接 · ${refreshState}`;
+  } else if (recent) {
+    summary.textContent = `${rows.length} 条近期请求 · ${refreshState}`;
   } else if (canProbe) {
     const context = [modes[config.mode], data?.active_node && ("当前出口 · " + flaggedName(data.active_node)), data?.source];
     summary.textContent = context.filter(Boolean).join(" · ");
@@ -2766,25 +2866,35 @@ function renderSiteConnections() {
   $("#live-close-all").disabled = !live;
   $("#flush-dns").hidden = !live;
   const note = $("#live-note");
-  note.textContent = liveError || (recent ? "显示内置 HTTPS 最近记录的代理和直连域名。" :
-    !live && canProbe ? "Xray 使用单节点作为代理出口，规则命中的直连请求仍走本地网络。" : "");
+  note.textContent = liveError || (!recent && !live && canProbe ? "当前内核暂未提供逐条连接记录。" : "");
   note.hidden = !note.textContent;
   const showTable = live || recent;
-  $("#live-table").hidden = !showTable;
+  liveTable.hidden = !showTable;
   $("#live-search").disabled = !showTable;
+  $("#live-filter").hidden = !recent;
+  const failed = recent ? rows.filter((row) => row.error).length : 0;
+  const counts = { all: rows.length, connected: rows.length - failed, failed };
+  const labels = { all: "全部", connected: "已建立", failed: "失败" };
+  for (const button of all("#live-filter button")) {
+    const filter = button.dataset.filter;
+    button.setAttribute("aria-pressed", String(filter === liveFilter));
+    button.textContent = `${labels[filter]} ${counts[filter]}`;
+  }
   const query = $("#live-search").value.trim().toLowerCase();
-  const matches = rows.filter((row) => [row.host, row.process, row.rule, row.exit_node, ...(row.chain || [])]
-    .some((part) => part?.toLowerCase().includes(query)));
+  const matches = rows.filter((row) =>
+    (!recent || liveFilter === "all" || (liveFilter === "failed") === Boolean(row.error)) &&
+    [row.host, row.process, row.rule, row.exit_node, row.error, ...(row.chain || [])].some((part) => part?.toLowerCase().includes(query)));
   const markup = matches.map((row) => `<tr>
     <td><strong>${escape(row.host || "—")}</strong>
+      ${row.error ? `<p class="small request-reason" title="${escape(row.error)}">${escape(row.error)}</p>` : ""}
       ${row.process || row.destination_port || row.network ? `<p class="small">${escape([row.process, row.network, row.destination_port].filter(Boolean).join(" · "))}</p>` : ""}</td>
-    <td>${escape(row.rule || "—")}</td>
+    <td>${connectionRuleMarkup(row)}</td>
     <td><strong class="route-exit" data-route="${siteRouteMode(row)}">${row.exit_node ? flagMarkup(row.exit_node) : "—"}</strong></td>
     <td>${escape(row.chain?.join(" → ") || "—")}</td>
     <td><div class="live-row-actions">${quickRouteSelect(row.host, row.id, live ? row.process : "")}
       ${live && row.id ? `<button type="button" class="quiet destructive" data-close-connection="${escape(row.id)}">断开</button>` : ""}
     </div></td>
-  </tr>`).join("") || `<tr><td colspan="5" class="empty">${query ? "暂无匹配的连接。" : liveRequest && !data ? "正在读取连接…" : "暂无连接记录。"}</td></tr>`;
+  </tr>`).join("") || `<tr><td colspan="5" class="empty">${query || recent && liveFilter !== "all" ? "暂无匹配的连接。" : liveRequest && !data ? "正在读取连接…" : "暂无连接记录。"}</td></tr>`;
   if (markup !== liveRowsMarkup) {
     liveRowsMarkup = markup;
     replaceMarkup($("#live-rows"), markup);
@@ -2807,7 +2917,7 @@ async function pollSiteConnections(force = false) {
   } finally {
     if (liveRequest === controller) {
       liveRequest = undefined;
-      renderSiteConnections();
+      renderSiteConnections(force);
     }
   }
 }
@@ -2875,10 +2985,30 @@ $("#live-close-all").onclick = async (event) => {
   }
 };
 $("#live-rows").onclick = (event) => {
+  const rule = event.target.closest("[data-locate-rule]");
+  if (rule) return locateConnectionRule(rule);
   const button = event.target.closest("[data-close-connection]");
   if (button) return disconnectLive(button.dataset.closeConnection, button);
 };
-$("#live-search").oninput = renderSiteConnections;
+$("#live-search").oninput = () => renderSiteConnections();
+bindFilters("#live-filter", (filter) => {
+  liveFilter = filter;
+  renderSiteConnections();
+});
+liveTable.addEventListener("pointermove", (event) => {
+  if (livePointerInspecting || !event.isTrusted || event.pointerType !== "mouse") return;
+  livePointerInspecting = true;
+  renderSiteConnections();
+});
+liveTable.addEventListener("pointerleave", () => {
+  if (!livePointerInspecting) return;
+  livePointerInspecting = false;
+  renderSiteConnections();
+});
+liveTable.addEventListener("focusin", () => renderSiteConnections());
+liveTable.addEventListener("focusout", () => queueMicrotask(() => {
+  if (siteVisible) renderSiteConnections();
+}));
 $("#flush-dns").onclick = (event) => {
   if (!canProbeSites() || !clashEngine()) return;
   void perform(async () => notify(await api("flush-dns", {})), event.currentTarget);

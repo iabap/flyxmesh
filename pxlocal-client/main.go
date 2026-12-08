@@ -38,7 +38,12 @@ func run(minimized, waitRestart bool) error {
 	if err != nil {
 		return err
 	}
-	release, err := lockInstance(filepath.Dir(exe), minimized, waitRestart)
+	exe = liveExecutablePath(exe)
+	dataDir, err := clientDataDir(exe)
+	if err != nil {
+		return err
+	}
+	release, err := lockInstance(dataDir, minimized, waitRestart)
 	if err != nil {
 		return err
 	}
@@ -47,14 +52,17 @@ func run(minimized, waitRestart bool) error {
 	}
 	defer release()
 
-	path := filepath.Join(filepath.Dir(exe), "pxlocal.json")
-	platform := platform{exe: exe, backupPath: filepath.Join(filepath.Dir(exe), "proxy-backup.json")}
+	if err := migrateClientData(exe, dataDir); err != nil {
+		return fmt.Errorf("迁移旧版配置失败: %w", err)
+	}
+	path := filepath.Join(dataDir, "pxlocal.json")
+	platform := platform{exe: exe, backupPath: filepath.Join(dataDir, "proxy-backup.json")}
 	if err := platform.apply(Settings{}, ""); err != nil {
 		return err
 	}
 	cfg, err := loadConfig(path)
 	if err != nil {
-		return fmt.Errorf("无法读取程序目录中的 pxlocal.json: %w", err)
+		return fmt.Errorf("无法读取配置文件 %s: %w", path, err)
 	}
 	if err := cfg.validate(); err != nil {
 		return err

@@ -327,6 +327,15 @@ func TestSiteControlTokenAndDiagnostics(t *testing.T) {
 		len(tracking.Recent) != 1 || tracking.Recent[0].Host != privateTarget || tracking.Recent[0].ExitNode != "仅当前记录可见" {
 		t.Fatalf("recent connections: %d %q", w.Code, w.Body)
 	}
+	a.cfg.Mode = "global"
+	if _, err := a.dial(t.Context(), "203.0.113.42:443", &proxyTraffic{}); err == nil {
+		t.Fatal("proxy with no node unexpectedly connected")
+	}
+	w = request("GET", "/api/connections", "", true)
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &tracking) != nil ||
+		len(tracking.Recent) != 2 || tracking.Recent[0].Error != "请选择上游节点" || tracking.Recent[1].Error != "" {
+		t.Fatalf("recent connection failure: %d %q", w.Code, w.Body)
+	}
 	w = request("GET", "/api/diagnostics", "", true)
 	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), privateTarget) || strings.Contains(w.Body.String(), "仅当前记录可见") {
 		t.Fatalf("diagnostics: %d %q", w.Code, w.Body)

@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -36,8 +38,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.flyxmesh.android.core.*
-import java.text.DateFormat
+import java.net.SocketTimeoutException
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 
 private val Light = lightColorScheme(
     primary = Color(0xFF2855B3), onPrimary = Color.White, primaryContainer = Color(0xFFDFE8FF), onPrimaryContainer = Color(0xFF17376F),
@@ -112,7 +116,7 @@ internal fun <T> Segments(items: List<T>, selected: T, label: (T) -> String, onS
         items.forEach { item ->
             val active = selected == item
             Surface(
-                modifier = Modifier.weight(1f).heightIn(min = 38.dp), onClick = { onSelect(item) },
+                modifier = Modifier.weight(1f).heightIn(min = 38.dp).semantics { this.selected = active }, onClick = { onSelect(item) },
                 color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                 shape = RoundedCornerShape(9.dp)
             ) {
@@ -164,13 +168,28 @@ internal fun SettingRow(title: String, detail: String? = null, onClick: (() -> U
 }
 
 @Composable
-internal fun Latency(value: Int?, running: Boolean = false) {
+internal fun Latency(value: Int?, running: Boolean = false, failure: Throwable? = null) {
     val colors = MaterialTheme.colorScheme
-    val label = when { running -> "测速中"; value == null -> "—"; value < 0 -> "超时"; else -> "$value ms" }
-    val color = when { value == null || running -> colors.onSurfaceVariant; value < 0 -> colors.error
-        value < 180 -> colors.secondary; else -> colors.primary }
+    val label = when {
+        running -> "测速中"
+        failure is SocketTimeoutException -> "超时"
+        failure != null -> "失败"
+        value == null -> "未测速"
+        else -> "$value ms"
+    }
+    val color = when {
+        running -> colors.onSurfaceVariant
+        failure != null -> colors.error
+        value == null -> colors.onSurfaceVariant
+        value < 180 -> colors.secondary
+        else -> colors.primary
+    }
     Text(label, color = color, style = MaterialTheme.typography.labelMedium, maxLines = 1, fontFamily = FontFamily.Monospace)
 }
+
+@Composable
+internal fun NodeLatency(result: Result<Int>?, running: Boolean) =
+    Latency(result?.getOrNull(), running, result?.exceptionOrNull())
 
 @Composable
 internal fun Quota(meta: SubscriptionMeta) {
@@ -184,7 +203,7 @@ internal fun Quota(meta: SubscriptionMeta) {
         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(8.dp)))
     } else if (meta.used > 0) Muted("已用 ${byteCount(meta.used)}")
     meta.expireTime?.takeIf { it in 1..253402300799L }?.let {
-        Muted("到期 · ${DateFormat.getDateInstance().format(Date(it * 1000))}")
+        Muted("到期 · ${SimpleDateFormat("yyyy年M月d日", Locale.SIMPLIFIED_CHINESE).format(Date(it * 1000))}")
     }
     meta.notices.orEmpty().take(2).forEach { Muted(it, maxLines = 2) }
 }

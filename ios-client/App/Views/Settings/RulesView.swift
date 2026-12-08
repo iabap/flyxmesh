@@ -9,6 +9,13 @@ struct RulesView: View {
     @State private var editingMode: EditMode = .inactive
     @State private var search = ""
     @State private var sheet: Sheet?
+    private let focus: RouteDecision?
+
+    init(focus: RouteDecision? = nil) {
+        self.focus = focus
+        _section = State(initialValue: focus?.layer == .feed ? .feed : .custom)
+        _search = State(initialValue: focus?.layer == .feed ? focus?.ruleValue ?? "" : "")
+    }
 
     private enum RuleSection: String, CaseIterable {
         case custom = "自定义规则"
@@ -26,6 +33,15 @@ struct RulesView: View {
     }
 
     var body: some View {
+        ScrollViewReader { scroll in
+            rulesList
+                .task {
+                    if let id = focus?.ruleID { scroll.scrollTo(id, anchor: .center) }
+                }
+        }
+    }
+
+    private var rulesList: some View {
         List {
             Section {
                 Picker("规则来源", selection: $section) {
@@ -53,6 +69,7 @@ struct RulesView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .flyxScrollBottomMargin()
         .scrollContentBackground(.hidden)
         .background(FlyxTheme.canvas)
         .environment(\.editMode, $editingMode)
@@ -116,6 +133,8 @@ struct RulesView: View {
                     .accessibilityIdentifier("rules.enabled.\(rule.id)")
                 }
                 .flyxListRow()
+                .listRowBackground(rule.id == focus?.ruleID ? FlyxTheme.accent.opacity(0.14) : FlyxTheme.surface)
+                .id(rule.id)
                 .swipeActions(allowsFullSwipe: false) {
                     Button("删除", systemImage: "trash", role: .destructive) { store.deleteRule(rule.id) }
                     Button("编辑", systemImage: "pencil") { sheet = .editor(rule) }.tint(FlyxTheme.accent)
@@ -139,6 +158,13 @@ struct RulesView: View {
                 .accessibilityIdentifier("rules.feedSearch")
         }
         let groups = store.config.feeds.compactMap { feed -> (SubscriptionFeed, [FeedRule])? in
+            if let focus, focus.layer == .feed, query == focus.ruleValue {
+                guard feed.id == focus.feedID else { return nil }
+                let matches = feed.rules.filter {
+                    $0.type == focus.ruleType && $0.value == focus.ruleValue && $0.target == focus.target
+                }
+                return matches.isEmpty ? nil : (feed, matches)
+            }
             let rules = feed.rules.filter {
                 query.isEmpty || $0.value.localizedCaseInsensitiveContains(query) ||
                     $0.type.title.localizedCaseInsensitiveContains(query) ||

@@ -10,11 +10,12 @@ import (
 )
 
 type logEntry struct {
-	At      time.Time `json:"at"`
-	Level   string    `json:"level"`
-	Target  string    `json:"target,omitempty"`
-	Message string    `json:"message"`
-	route   siteRoute
+	At              time.Time `json:"at"`
+	Level           string    `json:"level"`
+	Target          string    `json:"target,omitempty"`
+	Message         string    `json:"message"`
+	route           siteRoute
+	connectionError string
 }
 
 type logBuffer struct {

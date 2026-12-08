@@ -5,6 +5,7 @@ package main
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
 #cgo LDFLAGS: -framework Cocoa -framework WebKit
+#include <libproc.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -14,11 +15,15 @@ void flyxDesktopStop(void);
 void flyxDesktopSetTheme(const char *theme);
 void flyxDesktopShowTray(int running, int switching);
 void flyxDesktopAlert(const char *message);
+int flyxClashPartyPID(void);
+int flyxQuitClashParty(int pid, const char *bundlePath);
 */
 import "C"
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/cgo"
 	"time"
@@ -26,6 +31,31 @@ import (
 )
 
 func init() { runtime.LockOSThread() }
+
+func liveExecutablePath(fallback string) string {
+	if path := darwinProcessPath(os.Getpid()); path != "" {
+		return path
+	}
+	return fallback
+}
+
+func darwinProcessPath(pid int) string {
+	var path [C.PROC_PIDPATHINFO_MAXSIZE]C.char
+	if C.proc_pidpath(C.int(pid), unsafe.Pointer(&path[0]), C.uint32_t(len(path))) > 0 {
+		if current := C.GoString(&path[0]); filepath.IsAbs(current) {
+			return current
+		}
+	}
+	return ""
+}
+
+func quitClashParty(pid int, bundle string) bool {
+	path := C.CString(bundle)
+	defer C.free(unsafe.Pointer(path))
+	return C.flyxQuitClashParty(C.int(pid), path) != 0
+}
+
+func clashPartyPID() int { return int(C.flyxClashPartyPID()) }
 
 type darwinDesktop struct {
 	ctx  context.Context

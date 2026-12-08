@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -42,12 +43,20 @@ func coreBinaryName(engine string) string {
 	return engine
 }
 
+func (a *app) coreDir() string {
+	dir := filepath.Dir(a.path)
+	if a.platform.exe != "" {
+		dir = filepath.Dir(liveExecutablePath(a.platform.exe))
+	}
+	return filepath.Join(dir, "cores")
+}
+
 func (a *app) coreBinary(engine string) (string, error) {
 	name := coreBinaryName(engine)
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	path := filepath.Join(filepath.Dir(a.path), "cores", name)
+	path := filepath.Join(a.coreDir(), name)
 	if !profileExists(path) {
 		return "", errors.New("未找到 cores/" + name + "，可切换至内置 HTTPS 或其他已安装内核")
 	}
@@ -131,7 +140,7 @@ func (a *app) probeCoreVersion(ctx context.Context, engine string) string {
 	if err := cmd.Run(); err == nil {
 		version = parseCoreVersion(engine, output.String())
 	}
-	if latest, err := os.Stat(path); ctx.Err() == nil && err == nil {
+	if latest, err := os.Stat(path); version != "" && ctx.Err() == nil && err == nil {
 		entry := coreVersionEntry{path: path, size: info.Size(), modTime: info.ModTime(), version: version}
 		if entry.matches(path, latest) {
 			a.coreVersionMu.Lock()
@@ -205,6 +214,15 @@ func reservePorts(ports ...int) ([]net.Listener, error) {
 	return reserveProxyPorts(false, 0, ports...)
 }
 
+type proxyPortConflict struct {
+	port    int
+	network string
+}
+
+func (e *proxyPortConflict) Error() string {
+	return fmt.Sprintf("本地 %s 端口 %d 已被占用。请退出占用端口的应用，再重试启动。", e.network, e.port)
+}
+
 // Only the first proxyPortCount ports are data-plane listeners.
 func reserveProxyPorts(allowLAN bool, proxyPortCount int, ports ...int) ([]net.Listener, error) {
 	deadline := time.Now().Add(1500 * time.Millisecond)
@@ -213,70 +231,35 @@ func reserveProxyPorts(allowLAN bool, proxyPortCount int, ports ...int) ([]net.L
 		address := net.JoinHostPort(proxyListenHost(allowLAN && i < proxyPortCount), strconv.Itoa(port))
 		for {
 			listener, err := net.Listen("tcp4", address)
+			network := "TCP"
+			if err == nil && i < proxyPortCount && port != 0 {
+				network = "UDP"
+				var packet net.PacketConn
+				packet, err = net.ListenPacket("udp4", address)
+				if err == nil {
+					_ = packet.Close()
+				} else {
+					_ = listener.Close()
+				}
+			}
 			if err == nil {
 				listeners = append(listeners, listener)
 				break
 			}
 			remaining := time.Until(deadline)
-			if remaining <= 0 {
+			inUse := errors.Is(err, syscall.EADDRINUSE) ||
+				runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10048)) // WSAEADDRINUSE
+			if remaining <= 0 || !inUse {
 				closeListeners(listeners)
-				return nil, fmt.Errorf("无法分配本地代理端口 %d", port)
+				if inUse && i < proxyPortCount {
+					return nil, &proxyPortConflict{port: port, network: network}
+				}
+				return nil, fmt.Errorf("无法监听本地 %s 端口 %d: %w", network, port, err)
 			}
 			time.Sleep(min(50*time.Millisecond, remaining))
 		}
 	}
 	return listeners, nil
-}
-
-func portAvailable(allowLAN bool, port int) bool {
-	if !validPort(port) {
-		return false
-	}
-	hosts := []string{"127.0.0.1"}
-	if allowLAN {
-		hosts = append(hosts, "0.0.0.0")
-	}
-	for _, host := range hosts {
-		addr := net.JoinHostPort(host, strconv.Itoa(port))
-		l, err := net.Listen("tcp4", addr)
-		if err != nil {
-			return false
-		}
-		_ = l.Close()
-		u, err := net.ListenPacket("udp4", addr)
-		if err != nil {
-			return false
-		}
-		_ = u.Close()
-	}
-	return true
-}
-
-func resolveAvailableProxyPort(allowLAN bool, preferred int, exclude ...int) (int, error) {
-	excluded := func(p int) bool {
-		for _, item := range exclude {
-			if p == item {
-				return true
-			}
-		}
-		return false
-	}
-	if validPort(preferred) && !excluded(preferred) && portAvailable(allowLAN, preferred) {
-		return preferred, nil
-	}
-	host := proxyListenHost(allowLAN)
-	for range 32 {
-		l, err := net.Listen("tcp4", net.JoinHostPort(host, "0"))
-		if err != nil {
-			return 0, err
-		}
-		candidate := listenerPort(l)
-		_ = l.Close()
-		if !excluded(candidate) && portAvailable(allowLAN, candidate) {
-			return candidate, nil
-		}
-	}
-	return 0, fmt.Errorf("无法分配可用本地代理端口")
 }
 
 func listenerPort(listener net.Listener) int {

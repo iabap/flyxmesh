@@ -57,7 +57,7 @@ func installStagedUpdate(stageDir, extractDir, currentExe string) error {
 	if currentExe == "" {
 		return errors.New("无法定位当前应用路径")
 	}
-	targetApp, err := currentAppBundle(currentExe)
+	targetApp, err := currentAppBundle(liveExecutablePath(currentExe))
 	if err != nil {
 		return err
 	}

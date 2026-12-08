@@ -40,7 +40,7 @@ type app struct {
 	run       proxyEngine
 	closing   bool
 	switching bool
-	fault     string
+	fault     error
 	logs      logBuffer
 
 	failoverCancel      context.CancelFunc
@@ -102,7 +102,7 @@ func (a *app) statusLocked() string {
 	if a.switching {
 		return "switching"
 	}
-	if a.fault != "" {
+	if a.fault != nil {
 		return "error"
 	}
 	if a.run != nil {
@@ -253,7 +253,7 @@ func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error
 		runErr := rollback()
 		if settingsErr != nil || configErr != nil {
 			a.mu.Lock()
-			a.fault = "系统代理设置恢复失败，请查看 proxy-backup.json"
+			a.fault = errors.New("系统代理设置恢复失败，请查看 proxy-backup.json")
 			a.mu.Unlock()
 		}
 		return errors.Join(err, settingsErr, configErr, runErr)
@@ -267,8 +267,9 @@ func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error
 		}
 	}
 	a.cfg, a.rules, a.run, a.switching = next, compiled, run, false
-	if restart || engineChanged {
-		a.fault = ""
+	var conflict *proxyPortConflict
+	if restart || engineChanged || errors.As(a.fault, &conflict) && conflict.port != next.HTTPPort && conflict.port != next.SOCKSPort {
+		a.fault = nil
 	}
 	a.advanceRevisionLocked()
 	a.mu.Unlock()
@@ -292,7 +293,7 @@ func (a *app) detachRuntime() proxyEngine {
 	return run
 }
 
-func (a *app) commitRuntime(run proxyEngine, fault string) {
+func (a *app) commitRuntime(run proxyEngine, fault error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.run, a.fault, a.switching = run, fault, false
@@ -313,13 +314,14 @@ func (a *app) restoreEngine(old Config, run proxyEngine) error {
 	}
 	restored, err := a.startEngine(old)
 	if err != nil {
-		const fault = "恢复原代理内核失败"
-		a.logs.add("ERROR", "", fault)
+		const message = "恢复原代理内核失败"
+		fault := fmt.Errorf("%s: %w", message, err)
+		a.logs.add("ERROR", "", message)
 		err = errors.Join(err, a.platform.apply(Settings{}, ""))
 		a.commitRuntime(nil, fault)
 		return err
 	}
-	a.commitRuntime(restored, "")
+	a.commitRuntime(restored, nil)
 	return nil
 }
 
@@ -350,14 +352,14 @@ func (a *app) changeRunning(enabled bool) error {
 		return fmt.Errorf("%s 正在退出", appName)
 	}
 	if !enabled {
-		return a.stopRuntime("")
+		return a.stopRuntime(nil)
 	}
 	if run != nil {
 		return nil
 	}
 	a.detachRuntime()
 	fail := func(err error) error {
-		a.commitRuntime(nil, err.Error())
+		a.commitRuntime(nil, err)
 		a.logs.add("ERROR", "", "启动本地代理失败")
 		return err
 	}
@@ -367,22 +369,18 @@ func (a *app) changeRunning(enabled bool) error {
 	if cfg.Settings.TUN && !processElevated() {
 		a.logs.add("WARN", "", "当前未以管理员身份运行，已跳过 TUN 透明代理")
 	}
-	origHTTP, origSOCKS := cfg.HTTPPort, cfg.SOCKSPort
-	if httpPort, err := resolveAvailableProxyPort(cfg.AllowLAN, cfg.HTTPPort, a.controlPort); err == nil {
-		cfg.HTTPPort = httpPort
-	}
-	if socksPort, err := resolveAvailableProxyPort(cfg.AllowLAN, cfg.SOCKSPort, a.controlPort, cfg.HTTPPort); err == nil {
-		cfg.SOCKSPort = socksPort
-	}
-	if cfg.HTTPPort != origHTTP || cfg.SOCKSPort != origSOCKS {
-		a.logs.add("WARN", "", fmt.Sprintf("本地端口 %d/%d 已被占用，已自动切换至 %d/%d", origHTTP, origSOCKS, cfg.HTTPPort, cfg.SOCKSPort))
-		_ = writeJSON(a.path, cfg)
-		a.mu.Lock()
-		a.cfg.HTTPPort, a.cfg.SOCKSPort = cfg.HTTPPort, cfg.SOCKSPort
-		a.advanceRevisionLocked()
-		a.mu.Unlock()
-	}
 	run, err := a.startEngine(cfg)
+	var conflict *proxyPortConflict
+	if errors.As(err, &conflict) {
+		name, takeoverErr := takeOverProxyPort(conflict.port)
+		if takeoverErr != nil {
+			return fail(errors.Join(err, takeoverErr))
+		}
+		if name != "" {
+			a.logs.add("INFO", "", fmt.Sprintf("已关闭 %s，正在接管本地代理端口", name))
+			run, err = a.startEngine(cfg)
+		}
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -390,7 +388,7 @@ func (a *app) changeRunning(enabled bool) error {
 		run.close()
 		return fail(errors.Join(err, a.platform.apply(Settings{}, "")))
 	}
-	a.commitRuntime(run, "")
+	a.commitRuntime(run, nil)
 	a.logs.add("INFO", "", "本地代理已启动")
 	return nil
 }
@@ -452,7 +450,7 @@ func (a *app) shutdown() error {
 
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
-	return a.stopRuntime("")
+	return a.stopRuntime(nil)
 }
 
 func (a *app) requestAdminRestart() error {
@@ -482,12 +480,12 @@ func (a *app) listenerFailed(run proxyEngine, message string) {
 	current := a.run == run && !a.closing
 	a.mu.Unlock()
 	if current {
-		_ = a.stopRuntime(message)
+		_ = a.stopRuntime(errors.New(message))
 		a.logs.add("ERROR", "", message)
 	}
 }
 
-func (a *app) stopRuntime(fault string) error {
+func (a *app) stopRuntime(fault error) error {
 	if run := a.detachRuntime(); run != nil {
 		run.close()
 		a.logs.add("INFO", "", "本地代理已停止")
@@ -496,8 +494,8 @@ func (a *app) stopRuntime(fault string) error {
 	if err != nil {
 		const restoreFault = "恢复系统代理设置失败"
 		a.logs.add("ERROR", "", restoreFault)
-		if fault == "" {
-			fault = restoreFault
+		if fault == nil {
+			fault = errors.New(restoreFault)
 		}
 	}
 	a.commitRuntime(nil, fault)

@@ -11,11 +11,11 @@ struct FlyxPage<Content: View>: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) { content }
                 .frame(maxWidth: 700)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, FlyxTheme.pageGutter)
                 .padding(.top, 8)
-                .padding(.bottom, 26)
                 .frame(maxWidth: .infinity)
         }
+        .flyxScrollBottomMargin(26)
         .scrollDismissesKeyboard(.interactively)
         .background(FlyxTheme.canvas)
     }
@@ -35,6 +35,16 @@ struct FlyxCard<Content: View>: View {
 }
 
 extension View {
+    func flyxScrollBottomMargin(_ defaultMargin: CGFloat = 0) -> some View {
+        let margin: CGFloat
+        if #available(iOS 26.0, *) {
+            margin = 72
+        } else {
+            margin = defaultMargin
+        }
+        return contentMargins(.bottom, margin, for: .scrollContent)
+    }
+
     func flyxCardSurface() -> some View {
         background(FlyxTheme.surface, in: RoundedRectangle(cornerRadius: FlyxTheme.radius))
             .overlay(RoundedRectangle(cornerRadius: FlyxTheme.radius)
@@ -174,7 +184,7 @@ struct FlyxPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.subheadline.weight(.semibold))
             .foregroundStyle(FlyxTheme.onAccent)
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: FlyxTheme.touchHeight)
             .background(FlyxTheme.accent.opacity(isEnabled ? 1 : 0.45), in: RoundedRectangle(cornerRadius: 10))
             .opacity(configuration.isPressed ? 0.84 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
@@ -185,25 +195,37 @@ struct FlyxPrimaryButtonStyle: ButtonStyle {
 struct FlyxSearch: View {
     let prompt: String
     @Binding var text: String
+    @FocusState private var fieldFocused: Bool
 
     var body: some View {
-        HStack(spacing: 9) {
-            Image(systemName: "magnifyingglass").foregroundStyle(FlyxTheme.textMuted)
+        HStack(spacing: 0) {
+            Button {
+                fieldFocused = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(FlyxTheme.textMuted)
+                    .frame(width: FlyxTheme.touchHeight, height: FlyxTheme.touchHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
             TextField(prompt, text: $text)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
+                .focused($fieldFocused)
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(FlyxTheme.textMuted)
-                        .frame(minWidth: 28, minHeight: 24)
+                        .frame(width: FlyxTheme.touchHeight, height: FlyxTheme.touchHeight)
+                        .contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("清除搜索")
             }
         }
         .font(.subheadline)
-        .frame(minHeight: 24)
-        .flyxInputSurface()
+        .padding(.trailing, text.isEmpty ? 12 : 0)
+        .background(FlyxTheme.inset, in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -230,14 +252,16 @@ struct FlyxEmpty: View {
 
 struct LatencyBadge: View {
     var result: NodeLatencyResult?
+    var testing = false
 
     var body: some View {
-        if let result, let milliseconds = result.latencyMS {
-            FlyxBadge(title: "\(milliseconds) ms", tone: result.error == nil ? FlyxTheme.latency(milliseconds) : FlyxTheme.amber)
-                .accessibilityHint(result.error ?? "")
-        } else if let result {
-            FlyxBadge(title: result.isTimeout ? "超时" : "失败", tone: FlyxTheme.bad)
-                .accessibilityHint(result.error ?? "")
+        if testing {
+            FlyxBadge(title: "测速中")
+        } else if let result, let error = result.error {
+            FlyxBadge(title: result.isTimeout ? "超时" : "失败", tone: result.isTimeout ? FlyxTheme.orange : FlyxTheme.bad)
+                .accessibilityHint(error)
+        } else if let milliseconds = result?.latencyMS {
+            FlyxBadge(title: "\(milliseconds) ms", tone: FlyxTheme.latency(milliseconds))
         } else {
             FlyxBadge(title: "未测速")
         }

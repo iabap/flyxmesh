@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -365,6 +366,8 @@ func (a *app) saveFeed(feed Feed, bodies feedBodies, nodes []Profile, replaceNod
 	}
 	if exists {
 		feed.AutoSync = old.AutoSync
+		feed.SyncSummary = old.SyncSummary
+		feed.SyncNodeChanges = old.SyncNodeChanges
 		if feed.SyncedAt.IsZero() {
 			feed.SyncedAt = old.SyncedAt
 		}
@@ -421,10 +424,114 @@ func (a *app) saveFeed(feed Feed, bodies feedBodies, nodes []Profile, replaceNod
 		if activateNew {
 			c.switchSource(feed.ID)
 		}
+		if exists && feed.URL != "" && feed.SyncedAt.After(old.SyncedAt) {
+			feed.SyncSummary, feed.SyncNodeChanges = a.subscriptionChanges(cfg, *c, feed.ID)
+			c.storeFeed(feed)
+		}
 		return nil
 	})
 	committed = err == nil
 	return err
+}
+
+type subscriptionChanges struct {
+	Added   []string `json:"added,omitempty"`
+	Removed []string `json:"removed,omitempty"`
+}
+
+func (a *app) subscriptionChanges(before, after Config, id string) (string, *subscriptionChanges) {
+	oldNames := a.subscriptionNodeNames(before, id)
+	newNames := a.subscriptionNodeNames(after, id)
+	changes := subscriptionChanges{}
+	for name := range newNames {
+		if !oldNames[name] {
+			changes.Added = append(changes.Added, name)
+		}
+	}
+	for name := range oldNames {
+		if !newNames[name] {
+			changes.Removed = append(changes.Removed, name)
+		}
+	}
+	summary := "节点名单无变化"
+	if len(changes.Added)+len(changes.Removed) > 0 {
+		slices.Sort(changes.Added)
+		slices.Sort(changes.Removed)
+		summary = fmt.Sprintf("新增 %d · 移除 %d", len(changes.Added), len(changes.Removed))
+	}
+	if before.sourceID() == id && after.sourceID() == id && before.Mode != "direct" {
+		oldNode, newNode := a.savedSubscriptionNode(before), a.savedSubscriptionNode(after)
+		if oldNode != newNode {
+			summary += fmt.Sprintf(" · 保存的节点选择：%s → %s", firstName(oldNode, "未选定"), firstName(newNode, "未选定"))
+		}
+	}
+	if len(changes.Added)+len(changes.Removed) == 0 {
+		return summary, nil
+	}
+	return summary, &changes
+}
+
+func (a *app) subscriptionNodeNames(cfg Config, id string) map[string]bool {
+	names := make(map[string]bool)
+	for _, profile := range cfg.Profiles {
+		if profile.Feed == id {
+			names[profile.Name] = true
+		}
+	}
+	feed, _ := cfg.feed(id)
+	for _, node := range a.readXrayNodes(feed) {
+		names[node.Name] = true
+	}
+	cfg.ActiveFeedID = id
+	for _, engine := range []string{"mihomo", "singbox"} {
+		cfg.Engine = engine
+		proxies, _ := a.offlineClashProxies(cfg)
+		for name, proxy := range proxies {
+			if !subscriptionPolicyGroup(proxy) && !clashDirect(proxy.Type) && !clashReject(proxy.Type) &&
+				!strings.EqualFold(proxy.Type, "dns") {
+				names[name] = true
+			}
+		}
+	}
+	return names
+}
+
+func subscriptionPolicyGroup(proxy mihomoProxy) bool {
+	switch strings.ToLower(clashGroupType(proxy.Type)) {
+	case "selector", "urltest", "fallback", "loadbalance", "relay":
+		return true
+	default:
+		return len(proxy.All) != 0
+	}
+}
+
+func (a *app) savedSubscriptionNode(cfg Config) string {
+	switch cfg.Engine {
+	case "mihomo", "singbox":
+		proxies, _ := a.offlineClashProxies(cfg)
+		name, _ := trayMainGroup(cfg.Mode, proxies)
+		seen := make(map[string]bool)
+		for name != "" && !seen[name] {
+			seen[name] = true
+			group, exists := proxies[name]
+			if !exists {
+				return ""
+			}
+			if !subscriptionPolicyGroup(group) {
+				return name
+			}
+			if name != "GLOBAL" && !policySelector(group.Type) {
+				return ""
+			}
+			name = group.Now
+		}
+		return ""
+	case "xray":
+		return selectedXrayNode(cfg.XrayActive, a.xrayNodes(cfg)).Name
+	default:
+		profile, _ := cfg.profile(cfg.Active)
+		return profile.Name
+	}
 }
 
 func profileExists(path string) bool {

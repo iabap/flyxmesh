@@ -10,6 +10,7 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
     public var activeNodeID: String?
     public var activeNodeName: String?
     public var activeFeedID: String?
+    public var activeFeedSyncedAt: Date?
     public var policyMembers: [String: String]?
     public var localProxyPort: UInt16?
     public var startedAt: Date?

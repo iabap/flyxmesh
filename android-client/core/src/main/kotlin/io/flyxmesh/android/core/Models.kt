@@ -129,6 +129,9 @@ data class PolicyGroup(
 )
 
 @Serializable
+data class SubscriptionNodeChanges(val added: List<String>, val removed: List<String>)
+
+@Serializable
 data class SubscriptionFeed(
     val id: String = "",
     val name: String,
@@ -143,7 +146,9 @@ data class SubscriptionFeed(
     @SerialName("clash_groups") val clashGroups: List<PolicyGroup>? = null,
     val rules: List<FeedRule> = emptyList(),
     @SerialName("default_action") val defaultAction: RuleAction? = null,
-    @SerialName("default_target") val defaultTarget: String? = null
+    @SerialName("default_target") val defaultTarget: String? = null,
+    @SerialName("sync_summary") val syncSummary: String? = null,
+    @SerialName("sync_node_changes") val syncNodeChanges: SubscriptionNodeChanges? = null
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -190,6 +195,18 @@ data class AppConfig(
     val activeGroups get() = groupsFor(engine)
     val primaryGroup get() = primaryGroupIn(activeGroups, activeFeed)
     val testURL get() = delayTestURL.ifBlank { DEFAULT_DELAY_URL }
+
+    fun activeFeedHasEngineFormat(): Boolean {
+        val feed = activeFeed ?: return true
+        return when (engine) {
+            ProxyEngine.HTTPS -> true
+            ProxyEngine.MIHOMO -> feed.kind == "clash" || feed.clashGroups != null ||
+                sourceNodes.any { it.source == "clash" }
+            ProxyEngine.SINGBOX -> feed.kind == "singbox" || (feed.kind == "flyx" && feed.groups.isNotEmpty()) ||
+                sourceNodes.any { it.source == "singbox" }
+            ProxyEngine.XRAY -> feed.kind in setOf("base64", "xray") || sourceNodes.any { it.source == "xray" }
+        }
+    }
 
     fun profilesFor(engine: ProxyEngine): List<ProxyProfile> {
         val candidates = sourceNodes.filter { it.compatible(engine) }
@@ -244,17 +261,22 @@ data class AppConfig(
             ?: live[group.name] ?: group.current?.takeIf { it in group.members }
             ?: group.members.firstOrNull().takeIf { group.type == GroupKind.SELECTOR }
 
+    fun resolvedMember(group: PolicyGroup, live: Map<String, String> = emptyMap()): String? {
+        val groups = activeGroups.associateBy { it.name }
+        val visited = mutableSetOf<String>()
+        var current = group
+        while (visited.add(current.name)) {
+            val member = selectedMember(current, live)?.takeIf { it.isNotEmpty() } ?: return null
+            current = groups[member] ?: return member
+        }
+        return null
+    }
+
     fun displayedNode(live: Map<String, String> = emptyMap()): String? {
         if (mode == RoutingMode.DIRECT) return "DIRECT"
         if (mode == RoutingMode.GLOBAL) return activeProfile?.name
-        val groups = activeGroups.associateBy { it.name }
-        val visited = mutableSetOf<String>()
-        var name = primaryGroup?.name ?: return activeProfile?.name
-        while (visited.add(name)) {
-            val group = groups[name] ?: return name
-            name = selectedMember(group, live) ?: return group.name
-        }
-        return name
+        val group = primaryGroup ?: return activeProfile?.name
+        return resolvedMember(group, live)
     }
 
     companion object {

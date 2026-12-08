@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -290,13 +291,19 @@ func TestReservePortsRetriesUntilReleased(t *testing.T) {
 	}
 }
 
-func TestStartAutoSwitchesOccupiedPorts(t *testing.T) {
+func TestStartKeepsConfiguredPortsAfterConflict(t *testing.T) {
 	occHTTP, err := net.Listen("tcp4", localAddress(0))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer occHTTP.Close()
-	occSOCKS, err := net.Listen("tcp4", localAddress(0))
+	socks, err := net.Listen("tcp4", localAddress(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	socksPort := listenerPort(socks)
+	occSOCKS, err := net.ListenPacket("udp4", localAddress(socksPort))
+	_ = socks.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,21 +315,38 @@ func TestStartAutoSwitchesOccupiedPorts(t *testing.T) {
 	cfg.Mode = "direct"
 	cfg.Settings.SystemProxy = false
 	cfg.HTTPPort = listenerPort(occHTTP)
-	cfg.SOCKSPort = listenerPort(occSOCKS)
+	cfg.SOCKSPort = socksPort
 	a := &app{cfg: cfg, path: filepath.Join(dir, "pxlocal.json"),
 		platform: platform{backupPath: filepath.Join(dir, "proxy-backup.json")}}
 	defer func() { _ = a.shutdown() }()
 
+	if err := writeJSON(a.path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	checkConflict := func(network string, port int) {
+		t.Helper()
+		err := a.setRunning(true)
+		var conflict *proxyPortConflict
+		if !errors.As(err, &conflict) || conflict.port != port || conflict.network != network {
+			t.Fatalf("expected %s port %d conflict, got %v", network, port, err)
+		}
+		if snapshot := a.statusLockedSnapshot(); snapshot.Running || !snapshot.PortConflict {
+			t.Fatalf("expected a stopped proxy with a port conflict, got %+v", snapshot)
+		}
+		saved, err := loadConfig(a.path)
+		if err != nil || saved.HTTPPort != cfg.HTTPPort || saved.SOCKSPort != cfg.SOCKSPort {
+			t.Fatalf("configured ports changed: %d/%d, %v", saved.HTTPPort, saved.SOCKSPort, err)
+		}
+	}
+	checkConflict("TCP", cfg.HTTPPort)
+	_ = occHTTP.Close()
+	checkConflict("UDP", cfg.SOCKSPort)
+	_ = occSOCKS.Close()
 	if err := a.setRunning(true); err != nil {
-		t.Fatalf("expected auto port fallback to succeed, got: %v", err)
+		t.Fatalf("could not reclaim the configured ports: %v", err)
 	}
-	active, _ := a.routing()
-	if active.HTTPPort == listenerPort(occHTTP) || active.SOCKSPort == listenerPort(occSOCKS) {
-		t.Fatalf("expected ports to switch away from occupied %d/%d, still got %d/%d",
-			listenerPort(occHTTP), listenerPort(occSOCKS), active.HTTPPort, active.SOCKSPort)
-	}
-	if active.HTTPPort == active.SOCKSPort || !listenerReady(t.Context(), active.HTTPPort) || !listenerReady(t.Context(), active.SOCKSPort) {
-		t.Fatalf("switched ports %d/%d not listening", active.HTTPPort, active.SOCKSPort)
+	if !listenerReady(t.Context(), cfg.HTTPPort) || !listenerReady(t.Context(), cfg.SOCKSPort) {
+		t.Fatalf("configured ports %d/%d not listening", cfg.HTTPPort, cfg.SOCKSPort)
 	}
 }
 
@@ -344,10 +368,25 @@ func TestHTTPSProbeErrorDoesNotFlipStatusToError(t *testing.T) {
 		t.Fatalf("expected running status despite single probe error, got %q", got)
 	}
 	a.mu.Lock()
-	a.fault = "监听端口失败"
+	a.fault = errors.New("监听端口失败")
 	gotFault := a.statusLocked()
 	a.mu.Unlock()
 	if gotFault != "error" {
 		t.Fatalf("expected error status when fault is set, got %q", gotFault)
+	}
+}
+
+func TestSystemProxyStatusRequiresRunningProxy(t *testing.T) {
+	a := &app{cfg: defaults(), run: &proxyRuntime{}}
+	if snapshot := a.statusLockedSnapshot(); !snapshot.Running || snapshot.SystemProxyActive {
+		t.Fatalf("local listener should run independently of system proxy: %+v", snapshot)
+	}
+	a.cfg.Settings.SystemProxy = true
+	if snapshot := a.statusLockedSnapshot(); snapshot.SystemProxyActive != systemProxySupported {
+		t.Fatalf("system proxy should be active only on supported platforms: %+v", snapshot)
+	}
+	a.run = nil
+	if snapshot := a.statusLockedSnapshot(); snapshot.SystemProxyActive {
+		t.Fatalf("a saved preference should not show as active while stopped: %+v", snapshot)
 	}
 }

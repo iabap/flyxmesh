@@ -46,11 +46,28 @@ data class SubscriptionImport(
             else config.feeds.map { if (it.id == feed.id) updatedFeed else it },
             profiles = config.profiles.filterNot { it.feed == feed.id } + updatedProfiles,
             active = replacements[config.active] ?: config.active, sourceSelections = stored)
-        return when {
+        val activated = when {
             next.activeFeedID == null && existing == null && activateOnFirstImport -> next.activateFeed(feed.id)
             next.activeFeedID == feed.id -> next.activateFeed(feed.id)
             else -> next
         }
+        if (existing == null || feed.url == null) return activated
+        val oldNames = previous.mapTo(mutableSetOf()) { it.name }
+        val newNames = updatedProfiles.mapTo(mutableSetOf()) { it.name }
+        val added = (newNames - oldNames).sorted()
+        val removed = (oldNames - newNames).sorted()
+        val changes = SubscriptionNodeChanges(added, removed).takeIf { added.isNotEmpty() || removed.isNotEmpty() }
+        val summary = buildString {
+            append(if (changes == null) "节点名单无变化" else "新增 ${added.size} · 移除 ${removed.size}")
+            if (config.activeFeedID == feed.id && config.mode != RoutingMode.DIRECT) {
+                val before = config.displayedNode()
+                val after = activated.displayedNode()
+                if (after != before) append(" · 保存的节点选择：${before ?: "未选定"} → ${after ?: "未选定"}")
+            }
+        }
+        return activated.copy(feeds = activated.feeds.map {
+            if (it.id == feed.id) it.copy(syncSummary = summary, syncNodeChanges = changes) else it
+        })
     }
 }
 

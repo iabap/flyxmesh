@@ -90,23 +90,45 @@ class IPPrefix private constructor(private val network: ByteArray, val length: I
     }
 }
 
+@Serializable
+data class ConnectionRule(
+    val type: String,
+    val value: String = "",
+    val customID: String? = null,
+    val source: String? = null,
+    val feedID: String? = null
+) {
+    fun matches(ruleType: RuleType, ruleValue: String): Boolean =
+        (type.filter(Char::isLetter).equals(ruleType.label.filter(Char::isLetter), ignoreCase = true) ||
+            RuleType.parse(type) == ruleType) &&
+            value.equals(ruleValue, ignoreCase = true)
+}
+
 class RuleEngine(private val config: AppConfig) {
-    private data class Match(val type: RuleType, val value: String, val action: RuleAction, val prefix: IPPrefix? = IPPrefix.parse(value))
+    private data class Match(val type: RuleType, val value: String, val action: RuleAction, val customID: String? = null,
+                             val prefix: IPPrefix? = IPPrefix.parse(value))
     private val rules = config.customRules.filter { it.enabled }.mapNotNull { rule ->
-        runCatching { Match(rule.type, normalizeRule(rule.type, rule.value), rule.action) }.getOrNull()
+        runCatching { Match(rule.type, normalizeRule(rule.type, rule.value), rule.action, rule.id) }.getOrNull()
     } + config.activeFeed?.rules.orEmpty().map { Match(it.type, it.value, it.action) }
     private val bypass = bypassEntries(config.settings.proxyBypass).map { item ->
         item to Regex(Regex.escape(item).replace("*", "\\E.*\\Q").replace("?", "\\E.\\Q"), RegexOption.IGNORE_CASE)
     }
 
-    fun evaluate(host: String, resolvedAddresses: List<InetAddress> = emptyList()): RuleAction {
+    fun evaluate(host: String, resolvedAddresses: List<InetAddress> = emptyList()): RuleAction =
+        decision(host, resolvedAddresses).first
+
+    fun decision(host: String, resolvedAddresses: List<InetAddress> = emptyList()): Pair<RuleAction, ConnectionRule> {
         val name = canonicalHost(host)
-        if (config.mode == RoutingMode.DIRECT || isLocal(name) || resolvedAddresses.any(::isPrivate) ||
-            bypass.any { (entry, pattern) -> if (entry == "<local>") '.' !in name else pattern.matches(name) }) return RuleAction.DIRECT
-        if (config.mode == RoutingMode.GLOBAL) return RuleAction.PROXY
+        if (config.mode == RoutingMode.DIRECT) return RuleAction.DIRECT to ConnectionRule("全局直连")
+        if (isLocal(name) || resolvedAddresses.any(::isPrivate)) return RuleAction.DIRECT to ConnectionRule("局域网保护")
+        val exception = bypass.firstOrNull { (entry, pattern) ->
+            if (entry == "<local>") '.' !in name else pattern.matches(name)
+        }
+        if (exception != null) return RuleAction.DIRECT to ConnectionRule("代理绕过", exception.first)
+        if (config.mode == RoutingMode.GLOBAL) return RuleAction.PROXY to ConnectionRule("全局代理")
         val address = literalAddress(name)
         val addresses = listOfNotNull(address) + resolvedAddresses
-        return rules.firstOrNull {
+        val matched = rules.firstOrNull {
             when (it.type) {
                 RuleType.DOMAIN -> name == it.value
                 RuleType.DOMAIN_SUFFIX -> name == it.value || name.endsWith(".${it.value}")
@@ -114,11 +136,15 @@ class RuleEngine(private val config: AppConfig) {
                 RuleType.IP_CIDR -> addresses.any { address -> it.prefix?.contains(address) == true }
                 RuleType.PROCESS_NAME -> false
             }
-        }?.action ?: when (config.ruleFallback) {
+        }
+        if (matched != null) return matched.action to ConnectionRule(matched.type.label, matched.value, matched.customID,
+            if (matched.customID != null) "custom" else "feed", config.activeFeedID.takeIf { matched.customID == null })
+        val fallback = when (config.ruleFallback) {
             RuleFallback.PROXY -> RuleAction.PROXY
             RuleFallback.DIRECT -> RuleAction.DIRECT
             RuleFallback.FEED -> config.activeFeed?.defaultAction ?: RuleAction.DIRECT
         }
+        return fallback to ConnectionRule("未命中规则", fallback.title)
     }
 
     companion object {

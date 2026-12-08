@@ -160,6 +160,11 @@ public struct SubscriptionMeta: Codable, Equatable, Sendable {
     }
 }
 
+public struct SubscriptionNodeChanges: Codable, Equatable, Sendable {
+    public let added: [String]
+    public let removed: [String]
+}
+
 public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var name: String
@@ -170,6 +175,8 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
     public var syncedAt: Date?
     public var attemptedAt: Date?
     public var syncError: String?
+    public var syncSummary: String?
+    public var syncNodeChanges: SubscriptionNodeChanges?
     public var groups: [PolicyGroup]
     public var clashGroups: [PolicyGroup]?
     public var rules: [FeedRule]
@@ -201,7 +208,8 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
         case id, name, url, kind, groups, rules
         case clashGroups = "clash_groups"
         case meta = "subscription", autoSync = "auto_sync", syncedAt = "synced_at"
-        case attemptedAt = "attempted_at", syncError = "sync_error"
+        case attemptedAt = "attempted_at", syncError = "sync_error", syncSummary = "sync_summary"
+        case syncNodeChanges = "sync_node_changes"
         case defaultAction = "default_action", defaultTarget = "default_target"
     }
 }
@@ -388,14 +396,21 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var displayedNodeName: String? { displayedNodeName(liveMembers: [:]) }
 
     public func displayedNodeName(liveMembers: [String: String]) -> String? {
-        var group = primaryPolicyGroup
+        if mode == .direct { return "DIRECT" }
+        guard let primary = primaryPolicyGroup else { return activeProfile?.name }
+        return resolvedMember(in: primary, liveMembers: liveMembers)
+    }
+
+    public func resolvedMember(in group: PolicyGroup, liveMembers: [String: String]) -> String? {
         var visited = Set<String>()
         let groups = activePolicyGroups
-        while let current = group, visited.insert(current.name).inserted, let member = selectedMember(in: current, liveMembers: liveMembers) {
-            group = groups.first { $0.name == member }
-            if group == nil { return member }
+        var name = group.name
+        while visited.insert(name).inserted {
+            guard let group = groups.first(where: { $0.name == name }) else { return name }
+            guard let member = selectedMember(in: group, liveMembers: liveMembers), !member.isEmpty else { return nil }
+            name = member
         }
-        return group?.name ?? primaryPolicyGroup?.name ?? activeProfile?.name
+        return nil
     }
 
     public func profiles(for engine: ProxyEngine) -> [ProxyProfile] {

@@ -181,7 +181,9 @@ struct SubscriptionsView: View {
                 .accessibilityAddTraits(active ? .isSelected : [])
                 .accessibilityIdentifier("subscriptions.activate.\(feed.id)")
                 Menu {
-                    Button("查看节点", systemImage: "point.3.connected.trianglepath.dotted") { store.showNodes(for: feed) }
+                    if active {
+                        Button("查看节点", systemImage: "point.3.connected.trianglepath.dotted") { store.showNodes() }
+                    }
                     Button("删除订阅", systemImage: "trash", role: .destructive) { deleting = feed }
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.body).frame(width: 32, height: 24)
@@ -199,6 +201,22 @@ struct SubscriptionsView: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(FlyxTheme.textMuted)
             } else {
                 Text("等待同步").font(.caption).foregroundStyle(FlyxTheme.textMuted)
+            }
+            if let summary = feed.syncSummary {
+                Text("上次保存 · \(summary)").font(.caption).foregroundStyle(FlyxTheme.textMuted)
+                Text("运行状态 · \(applicationStatus(feed, active: active))")
+                    .font(.caption).foregroundStyle(FlyxTheme.textMuted)
+            }
+            if let changes = feed.syncNodeChanges {
+                DisclosureGroup("查看节点变化（+\(changes.added.count) / -\(changes.removed.count)）") {
+                    if !changes.added.isEmpty {
+                        Text("新增\n" + changes.added.joined(separator: "\n"))
+                    }
+                    if !changes.removed.isEmpty {
+                        Text("移除\n" + changes.removed.joined(separator: "\n"))
+                    }
+                }
+                .font(.footnote)
             }
             Divider().overlay(FlyxTheme.hairline)
             if feed.url != nil {
@@ -219,12 +237,36 @@ struct SubscriptionsView: View {
                     .accessibilityIdentifier("subscriptions.sync.\(feed.id)")
                 }
                 Spacer()
-                Button("查看节点") { store.showNodes(for: feed) }
-                    .accessibilityIdentifier("subscriptions.viewNodes.\(feed.id)")
+                if active {
+                    Button("查看节点") { store.showNodes() }
+                        .accessibilityIdentifier("subscriptions.viewNodes.\(feed.id)")
+                }
             }
             .font(.subheadline.weight(.medium))
         }
         .accessibilityIdentifier("subscriptions.feed.\(feed.id)")
+    }
+
+    private func applicationStatus(_ feed: SubscriptionFeed, active: Bool) -> String {
+        guard active else { return "订阅未启用" }
+        let snapshot = store.tunnel.snapshot
+        if snapshot.state == .starting { return "等待内核启动" }
+        if snapshot.state == .failed { return "内核运行异常" }
+        guard snapshot.state == .running else { return "启动代理后应用" }
+        let requiredFormat: SubscriptionFormat? = switch store.config.engine {
+        case .mihomo: .clash
+        case .singbox: .singbox
+        case .https, .xray: nil
+        }
+        if store.config.mode != .direct, let requiredFormat,
+           !store.hasSubscriptionConfig(feedID: feed.id, format: requiredFormat) {
+            return "当前内核没有此订阅配置"
+        }
+        if snapshot.activeFeedID == feed.id, snapshot.engine == store.config.engine, snapshot.mode == store.config.mode,
+           let syncedAt = feed.syncedAt, snapshot.activeFeedSyncedAt == syncedAt {
+            return snapshot.mode == .direct ? "当前为直连模式" : "已应用到运行中的内核"
+        }
+        return snapshot.lastError == nil ? "等待内核确认" : "内核更新未确认"
     }
 
     private var maintenance: some View {

@@ -17,6 +17,8 @@ enum FlyxTheme {
     static let orange = adaptive(0x99501B, 0xF0AB7C)
     static let bad = adaptive(0xA12C3D, 0xF6A1AE)
     static let radius: CGFloat = 14
+    static let pageGutter: CGFloat = 16
+    static let touchHeight: CGFloat = 44
 
     private static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(uiColor: UIColor { trait in

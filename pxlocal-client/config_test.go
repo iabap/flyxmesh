@@ -12,7 +12,31 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestSubscriptionSyncRecordsNodeChangesAndFallback(t *testing.T) {
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
+	feed := Feed{ID: uniqueID(), Name: "Test", URL: "https://subscription.example", SyncedAt: time.Now()}
+	old := []Profile{{Name: "Tokyo", Host: "tokyo.example", Port: 443}}
+	if err := a.saveFeed(feed, feedBodies{}, old, true, false); err != nil {
+		t.Fatal(err)
+	}
+	feed.SyncedAt = feed.SyncedAt.Add(time.Second)
+	next := []Profile{
+		{Name: "Oslo", Host: "oslo.example", Port: 443},
+		{Name: "Oslo", Host: "oslo2.example", Port: 443},
+	}
+	if err := a.saveFeed(feed, feedBodies{}, next, true, true); err != nil {
+		t.Fatal(err)
+	}
+	saved, _ := a.cfg.feed(feed.ID)
+	if saved.SyncNodeChanges == nil || !slices.Equal(saved.SyncNodeChanges.Added, []string{"Oslo"}) ||
+		!slices.Equal(saved.SyncNodeChanges.Removed, []string{"Tokyo"}) ||
+		!strings.Contains(saved.SyncSummary, "Tokyo → Oslo") {
+		t.Fatalf("unexpected sync result: %q, %+v", saved.SyncSummary, saved.SyncNodeChanges)
+	}
+}
 
 func TestEmbeddedControlPopover(t *testing.T) {
 	const host = "127.0.0.1:7892"

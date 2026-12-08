@@ -27,6 +27,7 @@ struct RootTabView: View {
         .preferredColorScheme(store.config.theme.colorScheme)
         .onChange(of: store.tunnel.snapshot.state) { store.invalidateExitDiagnostics() }
         .onChange(of: store.tunnel.snapshot.activeNodeID) { store.invalidateExitDiagnostics() }
+        .onChange(of: store.tunnel.snapshot.activeNodeName) { store.invalidateExitDiagnostics() }
         .alert(item: $store.notice) { notice in
             Alert(title: Text(notice.title), message: Text(notice.message), dismissButton: .default(Text("好")))
         }

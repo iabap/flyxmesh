@@ -12,21 +12,27 @@
   <header class="topbar">
     <img src="/brand.svg" width="24" height="24" alt="">
     <h1>FlyxMesh</h1>
-    <span id="state" class="state" data-state="loading">载入中…</span>
-    <button id="run" class="action run" type="button" disabled>启动</button>
     <button class="action" type="button" data-open="overview">主窗口 ↗</button>
   </header>
   <main>
     <section class="card metrics" aria-label="实时状态">
+      <div class="current-head">
+        <small>当前节点</small>
+        <span id="state" class="state" role="status" data-state="loading">载入中…</span>
+      </div>
+      <div class="current-row">
+        <p id="active-node" class="truncate">正在读取…</p>
+        <button id="run" class="action run" type="button" disabled>启动</button>
+      </div>
+      <div class="current-detail">
+        <p id="runtime" class="muted truncate"></p>
+        <button id="current-delay" class="delay" type="button" aria-label="测试当前节点延迟" disabled hidden><span id="delay-value">未测速</span></button>
+      </div>
+      <p id="routing-state" class="muted" hidden></p>
       <div class="readings">
         <div class="reading"><small>↑ 上行</small><strong id="up">—</strong></div>
         <div class="reading"><small>↓ 下行</small><strong id="down">—</strong></div>
-        <button id="current-delay" class="reading delay" type="button" aria-label="测试当前节点延迟" disabled>
-          <small>当前延迟</small><strong id="delay-value">—</strong>
-        </button>
       </div>
-      <p id="runtime" class="muted"></p>
-      <p id="active-node" class="truncate" hidden></p>
     </section>
 
     <section class="routing" aria-label="代理设置">
@@ -62,9 +68,10 @@
       <div class="section-head">
         <h2 id="subscription-label">订阅</h2>
         <span id="feed-name" class="truncate" hidden></span>
-        <select id="feeds" aria-label="查看订阅配额" hidden></select>
-        <button id="sync" class="action icon" type="button" aria-label="同步订阅" title="同步订阅" hidden>↻</button>
-        <button id="import" class="link" type="button" data-open="subscriptions" hidden>导入订阅 →</button>
+        <div class="subscription-actions">
+          <button id="sync" class="action icon" type="button" aria-label="同步订阅" title="同步订阅" hidden>↻</button>
+          <button id="import" class="link" type="button" data-open="subscriptions" hidden>导入订阅 →</button>
+        </div>
       </div>
       <div id="quota" hidden>
         <div class="quota-line"><strong id="remaining"></strong><span id="usage"></span></div>

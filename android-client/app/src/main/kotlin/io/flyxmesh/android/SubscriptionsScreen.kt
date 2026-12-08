@@ -3,6 +3,7 @@ package io.flyxmesh.android
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,11 +16,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.flyxmesh.android.core.*
-import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 
 @Composable
-internal fun SubscriptionsScreen(config: AppConfig, model: FlyxViewModel, nodes: () -> Unit, modifier: Modifier) {
+internal fun SubscriptionsScreen(config: AppConfig, status: TunnelSnapshot, model: FlyxViewModel, nodes: () -> Unit, modifier: Modifier) {
     var link by rememberSaveable { mutableStateOf("") }
     var format by rememberSaveable { mutableStateOf<SubscriptionFormat?>(null) }
     var offline by rememberSaveable { mutableStateOf(false) }
@@ -27,12 +29,28 @@ internal fun SubscriptionsScreen(config: AppConfig, model: FlyxViewModel, nodes:
     var secrets by rememberSaveable { mutableStateOf(false) }
     var editDelay by rememberSaveable { mutableStateOf(false) }
     var delete by remember { mutableStateOf<SubscriptionFeed?>(null) }
+    var nodeChanges by remember { mutableStateOf<SubscriptionNodeChanges?>(null) }
     val busy by model.syncBusy.collectAsState()
     val context = LocalContext.current
     val paste = rememberPaste()
     val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { result -> result?.let(model::importBackup) }
     val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { result ->
         result?.let { model.exportBackup(it, secrets) }
+    }
+    nodeChanges?.let { changes ->
+        AlertDialog(
+            onDismissRequest = { nodeChanges = null },
+            title = { Text("节点变化") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (changes.added.isNotEmpty()) item { Text("新增", fontWeight = FontWeight.SemiBold) }
+                    items(changes.added) { Muted(it) }
+                    if (changes.removed.isNotEmpty()) item { Text("移除", fontWeight = FontWeight.SemiBold) }
+                    items(changes.removed) { Muted(it) }
+                }
+            },
+            confirmButton = { TextButton({ nodeChanges = null }) { Text("关闭") } }
+        )
     }
     Page(modifier) {
         item { PageTitle("订阅") }
@@ -81,9 +99,30 @@ internal fun SubscriptionsScreen(config: AppConfig, model: FlyxViewModel, nodes:
                     Muted(redacted, maxLines = 1)
                 }
                 feed.meta?.let { Quota(it) }
-                feed.syncedAt?.let { Muted("上次同步 · ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                    .format(Date(((it + 978307200) * 1000).toLong()))}") }
+                feed.syncedAt?.let {
+                    val date = Date(((it + 978307200) * 1000).toLong())
+                    val formatted = SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.SIMPLIFIED_CHINESE).format(date)
+                    Muted("上次同步 · $formatted")
+                }
                 feed.syncError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+                feed.syncSummary?.let { Muted("上次保存 · $it") }
+                if (active || feed.syncSummary != null) {
+                    val state = when {
+                        !active -> "订阅未启用"
+                        status.state == TunnelState.STARTING -> "等待内核启动"
+                        status.state == TunnelState.STOPPED ->
+                            if (status.lastError == null) "启动代理后应用" else "内核运行异常"
+                        !status.matchesRunningConfig(config) || feed.syncedAt == null ||
+                            status.activeFeedSyncedAt != feed.syncedAt -> "等待内核确认"
+                        status.mode == RoutingMode.DIRECT -> "当前为直连模式"
+                        !config.activeFeedHasEngineFormat() -> "当前内核没有此订阅配置"
+                        else -> "已应用到运行中的内核"
+                    }
+                    Muted("运行状态 · $state")
+                }
+                feed.syncNodeChanges?.let { changes ->
+                    TextButton({ nodeChanges = changes }) { Text("查看节点变化（+${changes.added.size} / -${changes.removed.size}）") }
+                }
                 if (feed.url != null) {
                     SettingRow("自动同步") {
                         Switch(feed.autoSync, { value ->

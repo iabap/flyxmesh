@@ -7,12 +7,21 @@ public struct RouteDecision: Codable, Equatable, Sendable {
     public let matchedRuleDescription: String
     public let layer: Layer
     public let target: String?
+    public let ruleType: RuleType?
+    public let ruleValue: String?
+    public let ruleID: String?
+    public let feedID: String?
 
-    public init(action: RuleAction, matchedRuleDescription: String, layer: Layer, target: String? = nil) {
+    public init(action: RuleAction, matchedRuleDescription: String, layer: Layer, target: String? = nil,
+                ruleType: RuleType? = nil, ruleValue: String? = nil, ruleID: String? = nil, feedID: String? = nil) {
         self.action = action
         self.matchedRuleDescription = matchedRuleDescription
         self.layer = layer
         self.target = target
+        self.ruleType = ruleType
+        self.ruleValue = ruleValue
+        self.ruleID = ruleID
+        self.feedID = feedID
     }
 }
 
@@ -23,6 +32,7 @@ public struct RuleEngine: Sendable {
     public let fallback: RuleFallback
     public let feedDefault: RuleAction?
     public let feedDefaultTarget: String?
+    private let feedID: String?
 
     static let localSuffixes = ["localhost", "local"]
     static let privateCIDRs = [
@@ -33,20 +43,21 @@ public struct RuleEngine: Sendable {
 
     public init(mode: RoutingMode = .rule, customRules: [CustomRule] = [], feedRules: [FeedRule] = [],
                 fallback: RuleFallback = .followFeed, feedDefault: RuleAction? = nil,
-                feedDefaultTarget: String? = nil) {
+                feedDefaultTarget: String? = nil, feedID: String? = nil) {
         self.mode = mode
         self.customRules = customRules.compactMap { try? $0.normalized() }
         self.feedRules = feedRules.compactMap { try? $0.normalized() }
         self.fallback = fallback
         self.feedDefault = feedDefault
         self.feedDefaultTarget = feedDefaultTarget
+        self.feedID = feedID
     }
 
     public init(config: AppConfig, feed: SubscriptionFeed? = nil) {
         let feed = feed ?? config.activeFeed
         self.init(mode: config.mode, customRules: config.customRules, feedRules: feed?.rules ?? [],
                   fallback: config.ruleFallback, feedDefault: feed?.defaultAction,
-                  feedDefaultTarget: feed?.defaultTarget)
+                  feedDefaultTarget: feed?.defaultTarget, feedID: feed?.id)
     }
 
     public func evaluate(host: String, resolvedAddresses: [String] = []) -> RouteDecision {
@@ -63,11 +74,12 @@ public struct RuleEngine: Sendable {
         }
 
         for rule in customRules where rule.enabled && matches(rule.type, rule.value, host, literal, addresses) {
-            return RouteDecision(action: rule.action, matchedRuleDescription: "Custom · \(rule.type.label) · \(rule.value)", layer: .custom)
+            return RouteDecision(action: rule.action, matchedRuleDescription: "Custom · \(rule.type.label) · \(rule.value)", layer: .custom,
+                                 ruleType: rule.type, ruleValue: rule.value, ruleID: rule.id)
         }
         for rule in feedRules where matches(rule.type, rule.value, host, literal, addresses) {
             return RouteDecision(action: rule.action, matchedRuleDescription: "Feed · \(rule.type.label) · \(rule.value)",
-                                 layer: .feed, target: rule.target)
+                                 layer: .feed, target: rule.target, ruleType: rule.type, ruleValue: rule.value, feedID: feedID)
         }
         switch fallback {
         case .followFeed:

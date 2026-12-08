@@ -82,12 +82,18 @@ final class StorageTests: XCTestCase {
         let config = AppConfig(mode: .global, customRules: [CustomRule(type: .domain, value: "example.org", action: .reject)])
         try first.saveConfig(config)
         XCTAssertEqual(try second.loadConfig(), config)
+        try first.saveFeedBody(Data(), feedID: "fixture", format: .singbox)
+        XCTAssertFalse(second.hasFeedBody(feedID: "fixture", format: .singbox))
         for format in SubscriptionFormat.allCases {
             let body = Data(format.rawValue.utf8)
             try first.saveFeedBody(body, feedID: "fixture", format: format)
             XCTAssertEqual(try second.loadFeedBody(feedID: "fixture", format: format), body)
+            XCTAssertTrue(second.hasFeedBody(feedID: "fixture", format: format))
         }
         XCTAssertThrowsError(try first.saveFeedBody(Data(), feedID: "../escape", format: .singbox))
+        try second.removeFeedBody(feedID: "fixture", format: .singbox)
+        XCTAssertFalse(first.hasFeedBody(feedID: "fixture", format: .singbox))
+        XCTAssertTrue(first.hasFeedBody(feedID: "fixture", format: .clash))
         try second.removeFeedBodies(feedID: "fixture")
         try second.removeFeedBodies(feedID: "fixture")
         XCTAssertNil(try first.loadFeedBody(feedID: "fixture", format: .singbox))

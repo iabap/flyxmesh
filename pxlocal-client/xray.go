@@ -72,7 +72,7 @@ func (a *app) readXrayNodes(feed Feed) []xrayNode {
 }
 
 func (a *app) xrayAssets() (dir string, hasGeosite, hasGeoip bool) {
-	dir = filepath.Join(filepath.Dir(a.path), "cores")
+	dir = a.coreDir()
 	if absolute, err := filepath.Abs(dir); err == nil {
 		dir = absolute
 	}

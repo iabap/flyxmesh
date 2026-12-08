@@ -2,17 +2,20 @@ package io.flyxmesh.android
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +23,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,20 +39,24 @@ import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import io.flyxmesh.android.core.*
+import java.net.SocketTimeoutException
 
-private enum class NodeFilter(val label: String) { ALL("全部"), OK("可用"), TIMEOUT("超时") }
+private enum class NodeFilter(val label: String) { ALL("全部"), OK("可用"), TIMEOUT("超时"), FAILED("失败") }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NodesScreen(config: AppConfig, status: TunnelSnapshot, model: FlyxViewModel, modifier: Modifier) {
-    var search by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf(NodeFilter.ALL) }
+    var search by rememberSaveable(config.activeFeedID) { mutableStateOf("") }
+    var filter by rememberSaveable(config.activeFeedID) { mutableStateOf(NodeFilter.ALL) }
     var sorted by rememberSaveable { mutableStateOf(false) }
     var addMenu by remember { mutableStateOf(false) }
     var editor by remember { mutableStateOf<ProxyProfile?>(null) }
     var linkSheet by rememberSaveable { mutableStateOf(false) }
     var delete by remember { mutableStateOf<ProxyProfile?>(null) }
     var openNodes by rememberSaveable { mutableStateOf(true) }
-    var expanded by remember(config.activeFeedID) { mutableStateOf(setOf<String>()) }
+    val primaryName = config.primaryGroup?.name
+    var expanded by remember(config.activeFeedID, config.engine, primaryName) { mutableStateOf(setOfNotNull(primaryName)) }
+    val liveMembers = status.policyMembers.takeIf { status.matchesRunningConfig(config) }.orEmpty()
     val qrScan = rememberLauncherForActivityResult(ScanContract()) { result ->
         result.contents?.let { model.importLinks(it) {} }
     }
@@ -57,14 +73,19 @@ internal fun NodesScreen(config: AppConfig, status: TunnelSnapshot, model: FlyxV
     fun show(name: String, node: ProxyProfile? = lookup[name]): Boolean {
         val delay = node?.id?.let(delays::get)
         return (search.isBlank() || name.contains(search, true) || node?.host?.contains(search, true) == true) &&
-            when (filter) { NodeFilter.ALL -> true; NodeFilter.OK -> delay != null && delay > 0; NodeFilter.TIMEOUT -> delay != null && delay < 0 }
+            when (filter) {
+                NodeFilter.ALL -> true
+                NodeFilter.OK -> delay?.isSuccess == true
+                NodeFilter.TIMEOUT -> delay?.exceptionOrNull() is SocketTimeoutException
+                NodeFilter.FAILED -> delay?.isFailure == true && delay.exceptionOrNull() !is SocketTimeoutException
+            }
     }
-    fun ordering(node: ProxyProfile?) = node?.id?.let(delays::get)?.takeIf { it > 0 } ?: Int.MAX_VALUE
+    fun ordering(node: ProxyProfile?) = node?.id?.let(delays::get)?.getOrNull() ?: Int.MAX_VALUE
     val visible = activeNodes.filter { show(it.name, it) }.let { if (sorted) it.sortedBy(::ordering) else it }
     val groupList = config.activeGroups.filter { group ->
         (search.isBlank() && filter == NodeFilter.ALL) || (filter == NodeFilter.ALL && group.name.contains(search, true)) ||
             group.members.any { show(it) }
-    }
+    }.sortedBy { it.name != primaryName }
 
     Page(modifier) {
         item {
@@ -86,55 +107,33 @@ internal fun NodesScreen(config: AppConfig, status: TunnelSnapshot, model: FlyxV
             }
         }
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    val manualActive = config.activeFeedID == null
-                    FilterChip(manualActive, { model.update { it.activateFeed(null) } }, {
-                        Text(if (manualActive) "● 手动节点" else "手动节点")
-                    })
-                }
-                items(config.feeds, key = { it.id }) { feed ->
-                    val feedActive = config.activeFeedID == feed.id
-                    FilterChip(feedActive, { model.update { it.activateFeed(feed.id) } }, {
-                        Text(if (feedActive) "● ${feed.name}" else feed.name,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
-                    })
-                }
-            }
-        }
-        item {
+            Muted("当前来源 · ${config.activeFeed?.name ?: "手动节点"}", maxLines = 2)
             Field(search, { search = it }, "搜索节点或策略组")
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NodeFilter.entries.forEach { item ->
                     FilterChip(filter == item, { filter = item }, { Text(item.label) })
                 }
-                Spacer(Modifier.weight(1f))
-                TextButton({ sorted = !sorted }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                    Text(if (sorted) "延迟 ↑" else "延迟排序", maxLines = 1)
+            }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                TextButton({ sorted = !sorted }) {
+                    Text(if (sorted) "延迟 ↑" else "延迟排序")
                 }
-                TextButton({ model.test(visible.ifEmpty { activeNodes }) }, enabled = activeNodes.isNotEmpty(),
-                    contentPadding = PaddingValues(horizontal = 3.dp)) { Text("测速", maxLines = 1) }
+                TextButton({ model.test(visible) }, enabled = visible.any { it.id !in testing }) { Text("测速") }
             }
         }
         items(groupList, key = { "group:${it.name}" }) { group ->
-            val open = group.name in expanded || search.isNotBlank()
-            val current = config.selectedMember(group, status.policyMembers.takeIf { status.state == TunnelState.RUNNING }.orEmpty())
-            val currentNode = current?.let(lookup::get)
+            val filterExpanded = search.isNotBlank() || filter != NodeFilter.ALL
+            val open = group.name in expanded || filterExpanded
+            val current = config.selectedMember(group, liveMembers)
+            val resolved = config.resolvedMember(group, liveMembers)
+            val currentNode = resolved?.let(lookup::get)
             val eligible = groupNodes(group.name)
-            Panel(Modifier.animateContentSize()) {
-                SettingRow(
-                    (when (group.type) { GroupKind.SELECTOR -> "◈"; GroupKind.URLTEST -> "↯"; GroupKind.FALLBACK -> "⇆"; GroupKind.DIRECT -> "◎" }) +
-                        "  ${group.name}",
-                    current?.let(CountryFlag::labeledName) ?: "自动选择",
-                    { expanded = if (group.name in expanded) expanded - group.name else expanded + group.name }
-                ) {
-                    currentNode?.let { Latency(delays[it.id], it.id in testing); Spacer(Modifier.width(7.dp)) }
-                    if (group.type != GroupKind.SELECTOR) Badge(group.type.title)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Muted("${group.members.size} 个成员", Modifier.weight(1f))
-                    TextButton({ model.test(eligible) }, enabled = eligible.isNotEmpty()) { Text("组内测速") }
-                }
+            Panel {
+                GroupHeader(group, resolved ?: current, open, filterExpanded,
+                    canTest = eligible.any { it.id !in testing }, groupTesting = eligible.any { it.id in testing },
+                    toggle = { expanded = if (group.name in expanded) expanded - group.name else expanded + group.name },
+                    test = { model.test(eligible) },
+                    latency = { currentNode?.let { NodeLatency(delays[it.id], it.id in testing) } })
                 AnimatedVisibility(open) {
                     val members = group.members.filter { show(it) || (filter == NodeFilter.ALL && search.isNotBlank() && group.name.contains(search, true)) }
                         .let { if (sorted) it.sortedBy { name -> ordering(lookup[name]) } else it }
@@ -145,7 +144,7 @@ internal fun NodesScreen(config: AppConfig, status: TunnelSnapshot, model: FlyxV
                         for (row in members.chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             row.forEach { member ->
                                 val node = lookup[member]
-                                NodeTile(member, member == current, node?.id?.let(delays::get), node?.id in testing,
+                                NodeTile(member, member == current, node != null, node?.id?.let(delays::get), node?.id in testing,
                                     { model.selectGroup(group, member) }, node?.let { item -> { editor = item } }, Modifier.weight(1f))
                             }
                             if (row.size < 2) Spacer(Modifier.weight(1f))
@@ -197,35 +196,109 @@ internal fun NodesScreen(config: AppConfig, status: TunnelSnapshot, model: FlyxV
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NodeTile(name: String, selected: Boolean, delay: Int?, testing: Boolean,
-                     select: () -> Unit, edit: (() -> Unit)?, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
-    Column(modifier.clip(Compact).background(if (selected) colors.primaryContainer else colors.surfaceContainer)
-        .combinedClickable(onClick = select, onLongClick = edit).padding(horizontal = 8.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(CountryFlag.labeledName(name), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.bodySmall, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
-        Latency(delay, testing)
+private fun GroupHeader(group: PolicyGroup, memberName: String?, expanded: Boolean, filterExpanded: Boolean,
+                        canTest: Boolean, groupTesting: Boolean, toggle: () -> Unit, test: () -> Unit,
+                        latency: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).clip(Compact).heightIn(min = 48.dp)
+                .clickable(enabled = !filterExpanded, role = Role.Button, onClickLabel = if (expanded) "收起" else "展开", onClick = toggle)
+                .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
+                .padding(end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(group.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Muted("${group.members.size} 个成员", maxLines = 1)
+                }
+                val member = when (memberName) {
+                    "DIRECT" -> "直连"
+                    "REJECT", "REJECT-DROP" -> "拒绝"
+                    null -> if (group.type == GroupKind.SELECTOR) "未选择" else "自动选择"
+                    else -> CountryFlag.labeledName(memberName)
+                }
+                Muted(
+                    if (group.type == GroupKind.SELECTOR || memberName == null) member else "$member · ${group.type.title}",
+                    maxLines = 1
+                )
+            }
+            latency()
+            if (!filterExpanded) {
+                Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = null)
+            }
+        }
+        IconButton(test, modifier = Modifier.size(48.dp).semantics {
+            contentDescription = "测试 ${group.name} 延迟"
+            if (groupTesting) stateDescription = "测速中"
+        }, enabled = canTest) {
+            if (groupTesting) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else {
+                LatencyTestIcon()
+            }
+        }
+    }
+}
+
+@Composable
+private fun LatencyTestIcon() {
+    val color = LocalContentColor.current
+    Canvas(Modifier.size(24.dp)) {
+        val unit = size.width / 24f
+        val strokeWidth = 2 * unit
+        drawArc(
+            color = color, startAngle = 145f, sweepAngle = 250f, useCenter = false,
+            topLeft = Offset(3 * unit, 4 * unit), size = Size(18 * unit, 18 * unit),
+            style = Stroke(strokeWidth, cap = StrokeCap.Round)
+        )
+        drawLine(color, Offset(12 * unit, 13 * unit), Offset(16 * unit, 9 * unit), strokeWidth, StrokeCap.Round)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NodeRow(node: ProxyProfile, selected: Boolean, delay: Int?, testing: Boolean, select: () -> Unit,
+private fun NodeTile(name: String, selected: Boolean, testable: Boolean, delay: Result<Int>?, testing: Boolean,
+                     select: () -> Unit, edit: (() -> Unit)?, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Column(modifier.clip(Compact).background(if (selected) colors.primaryContainer else colors.surfaceContainer).heightIn(min = 48.dp)
+        .combinedClickable(role = Role.Button, onClick = select, onLongClick = edit).semantics { this.selected = selected }
+        .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(CountryFlag.labeledName(name), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+        if (testable || selected) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (testable) NodeLatency(delay, testing)
+                if (selected) {
+                    Spacer(Modifier.weight(1f))
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NodeRow(node: ProxyProfile, selected: Boolean, delay: Result<Int>?, testing: Boolean, select: () -> Unit,
                     test: () -> Unit, speed: () -> Unit, edit: () -> Unit, delete: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().clip(Compact).background(if (selected) colors.primaryContainer else colors.surface)
-        .combinedClickable(onClick = select, onLongClick = { menu = true }).padding(start = 12.dp, end = 3.dp, top = 4.dp, bottom = 4.dp),
+        .combinedClickable(role = Role.Button, onClick = select, onLongClick = { menu = true }).semantics { this.selected = selected }
+        .padding(start = 12.dp, end = 3.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(CountryFlag.flag(node.name), style = MaterialTheme.typography.titleLarge)
         Column(Modifier.weight(1f).padding(start = 3.dp)) {
             Text(CountryFlag.unflaggedName(node.name), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
             Muted("${node.protocolName.uppercase()}  ·  ${node.host}:${node.port}", maxLines = 1)
         }
-        Latency(delay, testing)
+        if (selected) Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.primary)
+        NodeLatency(delay, testing)
         Box {
             IconButton({ menu = true }, Modifier.size(44.dp)) { Icon(Icons.Default.MoreVert, "节点操作") }
             DropdownMenu(menu, { menu = false }) {

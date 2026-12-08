@@ -189,11 +189,23 @@ class FlyxVpnService : VpnService() {
         totals = currentTotals
         measuredAt = timestamp
         val members = telemetry?.members ?: previous.policyMembers
+        val connections = telemetry?.connections?.map { record ->
+            val rule = record.rule ?: return@map record
+            if (rule.source != null) return@map record
+            val custom = config.customRules.filter { it.enabled && rule.matches(it.type, it.value) }
+            val feed = config.activeFeed?.takeIf { it.rules.any { row -> rule.matches(row.type, row.value) } }
+            when {
+                custom.size == 1 && feed == null -> record.copy(rule = rule.copy(source = "custom", customID = custom.single().id))
+                custom.isEmpty() && feed != null -> record.copy(rule = rule.copy(source = "feed", feedID = feed.id))
+                else -> record
+            }
+        }
         publishIfCurrent(ticket, previous.copy(
             state = TunnelState.RUNNING, updatedAt = System.currentTimeMillis(), mode = config.mode, engine = config.engine,
             activeNodeName = config.displayedNode(members), activeNodeID = config.activeProfile?.id,
+            activeFeedSyncedAt = config.activeFeed?.syncedAt,
             policyMembers = members, totals = currentTotals, samples = (previous.samples + sample).takeLast(60)
-        ), telemetry?.connections)
+        ), connections)
         val latest = FlyxState.config.value
         if (latest.autoFailover && timestamp - lastFailoverCheck >= 60_000 && runtimeKey(latest) == runtimeKey(config)) {
             lastFailoverCheck = timestamp
@@ -274,7 +286,8 @@ class FlyxVpnService : VpnService() {
     }
 
     private fun snapshot(config: AppConfig, state: TunnelState) = TunnelSnapshot(state, config.engine, config.mode,
-        config.displayedNode(), config.activeProfile?.id, config.activeFeedID)
+        config.displayedNode(), config.activeProfile?.id, config.activeFeedID,
+        activeFeedSyncedAt = config.activeFeed?.syncedAt.takeIf { state == TunnelState.RUNNING })
 
     private fun notification(snapshot: TunnelSnapshot): Notification {
         val title = "FlyxMesh · ${snapshot.state.label}"
@@ -382,7 +395,7 @@ class FlyxVpnService : VpnService() {
 
         private fun runtimeKey(config: AppConfig?): List<Any?>? = config?.let {
             val feed = it.activeFeed?.let { value -> listOf(value.id, value.kind, value.rules, value.groups, value.clashGroups,
-                value.defaultAction, value.defaultTarget) }
+                value.defaultAction, value.defaultTarget, value.syncedAt.takeIf { _ -> it.engine == ProxyEngine.SINGBOX }) }
             listOf(it.engine, it.mode, it.activeProfile, it.activeProfiles, feed, it.groupSelections, it.xrayGroups,
                 it.settings.httpPort, it.settings.socksPort, it.settings.proxyBypass, it.customRules,
                 it.ruleFallback, it.perAppMode, it.perAppPackages, it.delayTestURL)

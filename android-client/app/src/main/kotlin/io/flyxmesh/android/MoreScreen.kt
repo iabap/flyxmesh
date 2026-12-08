@@ -48,6 +48,10 @@ internal fun MoreScreen(config: AppConfig, model: FlyxViewModel, detail: (Detail
                 PanelHeader("代理设置")
                 SettingRow("本地代理端口和绕过列表", "HTTP ${config.settings.httpPort}  ·  SOCKS ${config.settings.socksPort}", { editNetwork = true })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingRow("自动故障转移", "测试备用节点并在当前节点不可用时切换") {
+                    Switch(config.autoFailover, { checked -> model.update(reload = false) { it.copy(autoFailover = checked) } })
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingRow("分应用代理", config.perAppMode.title, { detail(Detail.PER_APP) })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingRow("自定义规则", "${config.customRules.count { it.enabled }} 条已启用", { detail(Detail.RULES) })
@@ -199,8 +203,13 @@ internal fun PerAppScreen(config: AppConfig, model: FlyxViewModel, back: () -> U
 }
 
 @Composable
-internal fun RulesScreen(config: AppConfig, model: FlyxViewModel, back: () -> Unit, modifier: Modifier) {
-    var editing by remember { mutableStateOf<CustomRule?>(null) }
+internal fun RulesScreen(config: AppConfig, model: FlyxViewModel, back: () -> Unit, modifier: Modifier,
+                         focus: ConnectionRule? = null) {
+    var editing by remember(focus) {
+        mutableStateOf(focus?.let { reference ->
+            config.customRules.firstOrNull { it.id == reference.customID && reference.matches(it.type, it.value) }
+        })
+    }
     var deleting by remember { mutableStateOf<CustomRule?>(null) }
     val rules = config.customRules
     fun fallbackTitle(item: RuleFallback) = when (item) {
@@ -211,6 +220,17 @@ internal fun RulesScreen(config: AppConfig, model: FlyxViewModel, back: () -> Un
             PageTitle("自定义规则", back) {
                 FilledTonalIconButton({ editing = CustomRule(type = RuleType.DOMAIN_SUFFIX, value = "", action = RuleAction.PROXY, enabled = true) }) {
                     Icon(Icons.Default.Add, "添加规则")
+                }
+            }
+        }
+        if (focus?.feedID != null) {
+            item {
+                Panel {
+                    PanelHeader("订阅中的匹配规则")
+                    config.feeds.firstOrNull { it.id == focus.feedID }?.rules
+                        ?.filter { focus.matches(it.type, it.value) }.orEmpty().forEach { rule ->
+                        SettingRow(rule.value, listOfNotNull(rule.type.label, rule.target ?: rule.action.title).joinToString(" · "))
+                    }
                 }
             }
         }

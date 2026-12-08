@@ -17,7 +17,7 @@ import java.util.Locale
 
 @Serializable
 enum class TunnelState(val label: String) {
-    STOPPED("已断开"), STARTING("连接中"), RUNNING("已连接")
+    STOPPED("未连接"), STARTING("连接中"), RUNNING("已连接")
 }
 
 @Serializable
@@ -38,9 +38,13 @@ data class TunnelSnapshot(
     val totals: TrafficTotals = TrafficTotals(),
     val samples: List<TrafficSample> = emptyList(),
     val lastError: String? = null,
-    val transport: String? = null
+    val transport: String? = null,
+    val activeFeedSyncedAt: Double? = null
 ) {
     val speed get() = samples.lastOrNull() ?: TrafficSample(0, 0)
+    fun matchesRunningConfig(config: AppConfig) =
+        state == TunnelState.RUNNING && engine == config.engine && mode == config.mode && activeFeedID == config.activeFeedID
+
     fun fresh(now: Long = System.currentTimeMillis()) = if (state != TunnelState.STOPPED &&
         (now - updatedAt !in 0..45_000)) copy(state = TunnelState.STOPPED, localProxyPort = null, samples = emptyList()) else this
 }

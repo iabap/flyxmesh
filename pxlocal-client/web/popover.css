@@ -1,3 +1,12 @@
+/* Twemoji (Twitter, Inc. and contributors), CC BY 4.0
+   https://creativecommons.org/licenses/by/4.0/
+   Unmodified subset from https://github.com/talkjs/country-flag-emoji-polyfill. */
+@font-face {
+  font-family: "Twemoji Country Flags";
+  src: url("/TwemojiCountryFlags.woff2") format("woff2");
+  unicode-range: U+1F1E6-1F1FF;
+}
+
 :root {
   color-scheme: light;
   --text: #172034;
@@ -76,7 +85,7 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); o
   padding: 10px 0 8px;
 }
 .topbar img { flex: none; }
-.topbar .run { margin-inline-start: auto; }
+.topbar > button { margin-inline-start: auto; }
 .run[data-running="false"]:enabled { background: var(--selection); color: var(--accent); }
 .state {
   display: inline-flex;
@@ -109,15 +118,17 @@ main {
 }
 main > section { flex: none; min-width: 0; }
 .card { border: 1px solid var(--line); border-radius: 11px; background: var(--card); }
-.metrics { padding: 6px 8px 5px; }
-.readings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.reading { min-width: 0; padding: 2px 7px; text-align: left; }
-.reading + .reading { border-inline-start: 1px solid var(--line); }
+.metrics { display: grid; gap: 4px; padding: 7px 10px; }
+.current-head, .current-row, .current-detail { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.current-detail { justify-content: flex-start; }
+.readings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding-top: 5px; border-top: 1px solid var(--line); }
+.reading { min-width: 0; text-align: left; }
 .reading small, .reading strong { display: block; }
 .reading strong { font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.reading.delay { border-radius: 0 5px 5px 0; }
-#runtime { margin: 4px 7px 1px; }
-#active-node { margin: 2px 7px 0; font-weight: 600; }
+.delay { min-height: 24px; padding: 2px 5px; color: var(--subtle); background: var(--control); font-size: 11px; font-variant-numeric: tabular-nums; }
+#active-node { font-size: 15px; font-weight: 650; }
+#routing-state { padding-bottom: 3px; }
+[data-tone="testing"] { color: var(--accent); }
 .routing { display: grid; gap: 5px; }
 .segment-row {
   display: grid;
@@ -165,10 +176,9 @@ main > section { flex: none; min-width: 0; }
 
 .subscription { padding: 6px 8px 7px; }
 .section-head { display: flex; align-items: center; gap: 7px; min-height: 26px; }
-.section-head > button:last-child { margin-inline-start: auto; }
-#sync { margin-inline-start: auto; }
-#feed-name { color: var(--subtle); }
-#feeds { max-width: 100%; background: var(--control); padding: 2px 4px; }
+#feed-name { flex: 1 1 0; min-width: 0; color: var(--subtle); }
+.subscription-actions { display: flex; flex: none; align-items: center; gap: 7px; }
+.section-head > #test { margin-inline-start: auto; }
 .icon { min-width: 26px; padding: 0; font-size: 17px; line-height: 1; }
 #quota { padding-top: 4px; }
 .quota-line { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 8px; }

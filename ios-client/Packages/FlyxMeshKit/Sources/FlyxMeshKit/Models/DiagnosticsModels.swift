@@ -81,9 +81,13 @@ public struct ConnectionRecord: Codable, Equatable, Identifiable, Sendable {
     public var uploadedBytes: Int64
     public var downloadedBytes: Int64
     public var error: String?
+    public var observedRule: String?
+    public var inferred: Bool?
+    public var chain: [String]?
 
     public init(id: UUID = UUID(), date: Date = Date(), host: String, port: Int, decision: RouteDecision,
-                nodeName: String? = nil, uploadedBytes: Int64 = 0, downloadedBytes: Int64 = 0, error: String? = nil) {
+                nodeName: String? = nil, uploadedBytes: Int64 = 0, downloadedBytes: Int64 = 0, error: String? = nil,
+                observedRule: String? = nil, inferred: Bool? = nil, chain: [String]? = nil) {
         self.id = id
         self.date = date
         self.host = host
@@ -93,6 +97,9 @@ public struct ConnectionRecord: Codable, Equatable, Identifiable, Sendable {
         self.uploadedBytes = uploadedBytes
         self.downloadedBytes = downloadedBytes
         self.error = error
+        self.observedRule = observedRule
+        self.inferred = inferred
+        self.chain = chain
     }
 }
 
