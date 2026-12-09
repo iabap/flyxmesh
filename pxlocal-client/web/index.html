@@ -333,8 +333,13 @@
         <div id="matrix-table" class="rule-table" tabindex="0" aria-label="节点对比结果，可左右滚动" hidden>
           <table>
             <thead><tr>
-              <th scope="col">节点</th><th scope="col">地区</th><th scope="col">Google</th><th scope="col">ChatGPT</th>
-              <th scope="col">Gemini</th><th scope="col">Claude</th><th scope="col">Netflix</th><th scope="col">操作</th>
+              <th scope="col">节点</th><th scope="col">地区</th>
+              <th scope="col" data-site-header="google">Google</th>
+              <th scope="col" data-site-header="chatgpt">ChatGPT</th>
+              <th scope="col" data-site-header="gemini">Gemini</th>
+              <th scope="col" data-site-header="claude">Claude</th>
+              <th scope="col" data-site-header="netflix">Netflix</th>
+              <th scope="col">操作</th>
             </tr></thead>
             <tbody id="matrix-results"></tbody>
           </table>

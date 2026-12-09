@@ -2316,6 +2316,75 @@ const sitePresets = [
   ["netflix", "Netflix", "www.netflix.com"],
   ["disney", "Disney+", "www.disneyplus.com"],
 ].map(([id, name, host]) => ({ id, name, host }));
+let siteIconSeq = 0;
+
+function siteBrandGlyph(id) {
+  switch (id) {
+    case "google":
+      return `<g fill="none" stroke-width="3.2">
+        <path stroke="#34A853" d="M14.201 13.063 A6.6 6.6 0 0 1 4.333 13.667"/>
+        <path stroke="#FBBC05" d="M4.333 13.667 A6.6 6.6 0 0 1 3.119 6.004"/>
+        <path stroke="#EA4335" d="M3.119 6.004 A6.6 6.6 0 0 1 13.748 4.415"/>
+        <path stroke="currentColor" d="M15.6 9 A6.6 6.6 0 0 1 13.905 13.416"/>
+      </g><rect x="9" y="7.6" width="8.2" height="3.1"/>`;
+    case "chatgpt":
+      return `<g transform="translate(9 9)" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+        ${[0, 60, 120, 180, 240, 300].map((angle) => `<path transform="rotate(${angle})"
+          d="M0.3 -3.1 L-2.7 -1.5 V-4.8 Q-1.5 -10.3 4.1 -6.9 Q5.1 -6.2 5.3 -4.4"/>`).join("")}
+      </g>`;
+    case "openai":
+      return `<g fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="9,0.9 16.3,5.1 16.3,12.9 9,17.1 1.7,12.9 1.7,5.1"/>
+        <path d="M5.3 6.4 L8 9 L5.3 11.6 M9.7 11.6 H12.8"/>
+      </g>`;
+    case "gemini": {
+      const gradientId = `site-gemini-grad-${++siteIconSeq}`;
+      return `<defs><linearGradient id="${gradientId}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="18" y2="18">
+        <stop offset="0" stop-color="currentColor"/>
+        <stop offset="1" stop-color="#9B72CB"/>
+      </linearGradient></defs>
+      <path fill="url(#${gradientId})" d="M9 0.2 Q10.6 7.4 17.8 9 Q10.6 10.6 9 17.8 Q7.4 10.6 0.2 9 Q7.4 7.4 9 0.2 Z"/>`;
+    }
+    case "claude":
+      return `<g transform="translate(9 9)" fill="none" stroke="currentColor" stroke-linecap="round">
+        ${[8, 6.7, 8.2, 7.4, 8.1, 7, 8, 7.6, 6.7, 8.2].map((length, index) => `<path
+          transform="rotate(${index * 36 - 14})" stroke-width="${index % 3 === 0 ? 1.9 : 1.45}"
+          d="M-0.7 0.2 L${length} 0"/>`).join("")}
+      </g>`;
+    case "github":
+      return `<path d="M2.9 6.4 Q2.1 4.4 2.9 2 Q4.4 1.8 6.5 3.4 Q9 2.8 11.5 3.4 Q13.9 1.8 15.1 2 Q15.9 4.5 15.1 6.4
+        C18.1 10.1 15 12.4 11.5 12.6 Q12.6 13.5 12.6 15.1 V17 H5.9 V15.7 C3.4 16.7 2.6 15.3 1.8 13.9
+        Q1.3 13 0.6 12.7 C1.7 11.9 2.7 13.4 4 14 Q4.7 14.5 6 14.2 Q6.2 13.3 6.5 12.6 C2.6 12.3 0.4 9.5 2.9 6.4 Z"/>`;
+    case "youtube":
+      return `<rect x="0" y="3" width="18" height="12" rx="3.2"/>
+        <polygon points="7,6 12.8,9 7,12" fill="white"/>`;
+    case "netflix":
+      return `<g fill="#B20710">
+        <rect x="4.2" y="0.8" width="3.4" height="16.4"/>
+        <rect x="10.4" y="0.8" width="3.4" height="16.4"/>
+      </g><polygon points="4.2,0.8 7.8,0.8 13.8,17.2 10.1,16.8"/>`;
+    case "disney":
+      return `<g fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+        <path stroke-opacity="0.8" d="M1.2 9 C4.9 2.5 12.6 1.6 16.1 8.5"/>
+        <path d="M10.1 12.1 H17.1 M13.6 8.6 V15.6 M1.6 13 Q5.9 9.3 7.1 11.7 Q9.1 14.4 3.4 16.1 M3.6 11.4 L3.2 16.5"/>
+      </g>`;
+    default:
+      return `<g fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round">
+        <circle cx="9" cy="9" r="7.2"/>
+        <ellipse cx="9" cy="9" rx="3.3" ry="7.2"/>
+        <path d="M1.8 9 H16.2"/>
+      </g>`;
+  }
+}
+
+function siteBrandIcon(id, size) {
+  return `<span class="site-icon${size === "sm" ? " site-icon-sm" : ""}" data-site="${escape(id)}" aria-hidden="true">
+    <svg class="site-glyph" viewBox="0 0 18 18" fill="currentColor">${siteBrandGlyph(id)}</svg>
+  </span>`;
+}
+
+// Keep icon markup stable across probe renders so unchanged cards retain their controls.
+const siteProbeIcons = new Map(sitePresets.map(({ id }) => [id, siteBrandIcon(id)]));
 const siteRouteActions = new Set([
   "engine", "fallback", "run", "mode", "select", "xray-select", "xray-group-select", "mihomo-select", "active-feed",
   "subscribe", "sync", "import-flyx", "import-mihomo", "import-singbox", "import-xray", "delete-feed",
@@ -2341,7 +2410,12 @@ let liveFilter = "all";
 let liveRowsMarkup;
 const liveTable = $("#live-table");
 
-const matrixSites = ["google", "chatgpt", "gemini", "claude", "netflix"];
+const matrixSites = all("#matrix-table [data-site-header]").map((header) => {
+  const id = header.dataset.siteHeader;
+  const label = escape(header.textContent);
+  header.innerHTML = `<span class="matrix-site-head">${siteBrandIcon(id, "sm")}<span>${label}</span></span>`;
+  return id;
+});
 const matrixLimit = 8;
 const matrixExcludedTypes = new Set(["", "direct", "reject", "reject-drop", "block", "dns", "pass", "compatible",
   "selector", "urltest", "url-test", "load-balance", "loadbalance", "fallback", "relay"]);
@@ -2623,8 +2697,16 @@ function renderSiteProbes() {
     const routeMode = siteRouteMode(result);
     const routeDetail = result?.attribution === "inferred" ? "规则推断" : result?.attribution === "local" ? "本地规则" : "";
     return `<article class="surface probe-card" data-custom="${isCustom}">
-      <header><div><h2>${isCustom ? "自定义站点" : escape(target.name)}</h2><p class="small">${escape(result?.host || target.host)}</p></div>
-        <span class="badge probe-state" data-state="${state}">${label}</span></header>
+      <header>
+        <div class="probe-site">
+          ${siteProbeIcons.get(target.id) ?? siteBrandIcon(target.id)}
+          <div class="probe-site-meta">
+            <h2>${isCustom ? "自定义站点" : escape(target.name)}</h2>
+            <p class="small">${escape(result?.host || target.host)}</p>
+          </div>
+        </div>
+        <span class="badge probe-state" data-state="${state}">${label}</span>
+      </header>
       <div class="probe-route">
         ${reason ? `<p class="small request-reason" title="${escape(reason)}">${escape(reason)}</p>` : ""}
         <div><span class="small">出口节点</span><strong class="route-exit" data-route="${routeMode}">${escape(result?.exit_node || "—")}</strong></div>
@@ -2781,11 +2863,12 @@ function connectionRuleMarkup(row) {
   const customExists = row.rule_id && customRules().some((rule) => rule.enabled && rule.id === row.rule_id &&
     ruleTypeKey(rule.type) === ruleTypeKey(row.rule_type) && rule.value === row.rule_value);
   const feedAvailable = row.rule_feed_id && row.rule_feed_id === activeNodeFeedId();
-  if (!row.rule_type || !row.rule_value || (row.rule_layer === "custom" ? !customExists : !feedAvailable)) {
-    return `${label} ${provenance}`;
-  }
-  return `<button type="button" class="quiet" data-locate-rule data-kind="${escape(row.rule_type)}"
-    data-value="${escape(row.rule_value)}" data-id="${escape(row.rule_id)}" title="定位规则">${label}</button> ${provenance}`;
+  const canLocate = row.rule_type && row.rule_value && (row.rule_layer === "custom" ? customExists : feedAvailable);
+  const rule = canLocate
+    ? `<button type="button" class="quiet" data-locate-rule data-kind="${escape(row.rule_type)}"
+        data-value="${escape(row.rule_value)}" data-id="${escape(row.rule_id)}" title="定位规则">${label}</button>`
+    : `<span class="live-rule-text">${label}</span>`;
+  return `<div class="live-rule">${rule}${provenance}</div>`;
 }
 
 function locateConnectionRule(button) {
