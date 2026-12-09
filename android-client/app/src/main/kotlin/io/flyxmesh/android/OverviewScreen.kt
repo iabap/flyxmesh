@@ -1,6 +1,7 @@
 package io.flyxmesh.android
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -44,8 +45,9 @@ internal fun OverviewScreen(config: AppConfig, status: TunnelSnapshot, model: Fl
     Page(modifier) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.size(42.dp).clip(Compact).background(color.primary), contentAlignment = Alignment.Center) {
-                    FlyxBrandMark(color.onPrimary, Modifier.size(32.dp))
+                Box(Modifier.size(42.dp).clip(Compact).background(color.surfaceContainerHigh)
+                    .border(1.dp, color.outlineVariant, Compact), contentAlignment = Alignment.Center) {
+                    FlyxBrandMark(color.onSurface, Modifier.size(32.dp))
                 }
                 Column(Modifier.weight(1f)) {
                     Text("FlyxMesh", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
