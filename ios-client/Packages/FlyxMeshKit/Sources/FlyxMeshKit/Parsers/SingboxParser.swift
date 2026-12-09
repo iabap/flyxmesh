@@ -115,7 +115,7 @@ public enum SingboxParser {
             let fields = Set(entry.keys).subtracting(metadata)
             if fields.isEmpty { return (rules, target) }
             // Multi-field rules that also constrain an IP, protocol or port remain intact in the core config.
-            guard fields == ["ip_cidr"] || fields.isSubset(of: domainFields) else { continue }
+            guard fields == ["ip_cidr"] || fields == ["process_name"] || fields.isSubset(of: domainFields) else { continue }
             for key in fields.sorted() {
                 guard let type = RuleType(rawValue: key) else { continue }
                 let values = entry[key] as? [String] ?? (entry[key] as? String).map { [$0] } ?? []

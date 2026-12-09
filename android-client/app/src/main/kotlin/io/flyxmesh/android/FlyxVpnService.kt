@@ -64,8 +64,15 @@ class FlyxVpnService : VpnService() {
             ACTION_STOP -> stopImmediately()
             ACTION_RELOAD -> submitCurrent { ticket ->
                 val config = FlyxState.config.value
-                if (runtimeKey(applied) != runtimeKey(config)) replaceRuntime(ticket, config)
-                else applied = config
+                val previous = applied
+                if (runtimeKey(previous) == runtimeKey(config)) {
+                    applied = config
+                } else if (previous != null && reloadHttpsRouting(previous, config)) {
+                    applied = config
+                    tick(ticket)
+                } else {
+                    replaceRuntime(ticket, config)
+                }
             }
             ACTION_GROUP -> {
                 val group = intent.getStringExtra(EXTRA_GROUP)
@@ -80,6 +87,7 @@ class FlyxVpnService : VpnService() {
                     val switched = runtimeKey(previous.copy(groupSelections = known)) == runtimeKey(config) &&
                         runCatching { session.switch(group, member) }.getOrDefault(false)
                     if (switched) {
+                        if (config.interruptOnSwitch) runCatching { session.closeConnections() }
                         applied = config
                         FlyxState.log("info", "$group → ${member ?: "自动"}")
                         tick(ticket)
@@ -98,6 +106,16 @@ class FlyxVpnService : VpnService() {
     }
 
     private fun current(ticket: Long) = synchronized(transition) { alive && requested && generation == ticket }
+
+    private fun reloadHttpsRouting(previous: AppConfig, config: AppConfig): Boolean {
+        if (previous.engine != ProxyEngine.HTTPS || config.engine != ProxyEngine.HTTPS ||
+            previous.settings != config.settings ||
+            previous.perAppMode != config.perAppMode || previous.perAppPackages != config.perAppPackages) return false
+        val changed = previous.mode != config.mode || previous.activeProfile != config.activeProfile ||
+            previous.activeFeedID != config.activeFeedID
+        return runCatching { runtime?.reloadRouting(config, config.interruptOnSwitch && changed) == true }
+            .getOrDefault(false)
+    }
 
     private fun replaceRuntime(ticket: Long, config: AppConfig) {
         if (!current(ticket)) return
@@ -189,11 +207,12 @@ class FlyxVpnService : VpnService() {
         totals = currentTotals
         measuredAt = timestamp
         val members = telemetry?.members ?: previous.policyMembers
+        val enabledFeedRules = config.enabledFeedRules()
         val connections = telemetry?.connections?.map { record ->
             val rule = record.rule ?: return@map record
             if (rule.source != null) return@map record
             val custom = config.customRules.filter { it.enabled && rule.matches(it.type, it.value) }
-            val feed = config.activeFeed?.takeIf { it.rules.any { row -> rule.matches(row.type, row.value) } }
+            val feed = config.activeFeed?.takeIf { enabledFeedRules.any { row -> rule.matches(row.type, row.value) } }
             when {
                 custom.size == 1 && feed == null -> record.copy(rule = rule.copy(source = "custom", customID = custom.single().id))
                 custom.isEmpty() && feed != null -> record.copy(rule = rule.copy(source = "feed", feedID = feed.id))
@@ -398,7 +417,7 @@ class FlyxVpnService : VpnService() {
                 value.defaultAction, value.defaultTarget, value.syncedAt.takeIf { _ -> it.engine == ProxyEngine.SINGBOX }) }
             listOf(it.engine, it.mode, it.activeProfile, it.activeProfiles, feed, it.groupSelections, it.xrayGroups,
                 it.settings.httpPort, it.settings.socksPort, it.settings.proxyBypass, it.customRules,
-                it.ruleFallback, it.perAppMode, it.perAppPackages, it.delayTestURL)
+                it.activeGroups, it.disabledFeedRuleSignatures, it.ruleFallback, it.perAppMode, it.perAppPackages, it.delayTestURL)
         }
 
         private fun redactError(message: String) = message.replace(Regex("(?i)(https?://[^\\s?]+)\\?[^\\s]+"), "$1?…").take(300)

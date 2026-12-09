@@ -66,6 +66,17 @@ type xrayRouting struct {
 	fallback  xrayTarget
 }
 
+func standaloneXrayPolicy(active xrayNode, nodes []xrayNode) xrayPolicy {
+	policy := xrayPolicy{main: active.Name, nodes: make(map[string]xrayNode), proxies: make(map[string]xrayProxyView)}
+	for _, node := range nodes {
+		if policy.nodes[node.Name].ID == "" || node.ID == active.ID {
+			policy.nodes[node.Name] = node
+			policy.proxies[node.Name] = xrayProxyView{Type: node.Protocol, NodeID: node.ID}
+		}
+	}
+	return policy
+}
+
 func (p xrayPolicy) targetName(name string) string {
 	if _, ok := p.proxies[name]; ok {
 		return name
@@ -147,10 +158,13 @@ func newXrayRouting(c Config, p xrayPolicy, compiled rules) *xrayRouting {
 		}
 		r.automatic[group] = target
 	}
-	for _, rule := range compiled.feed {
-		addNode(p.targetName(rule.target))
+	for _, list := range [][]compiledRule{compiled.custom, compiled.feed} {
+		for _, rule := range list {
+			addNode(p.targetName(rule.target))
+		}
 	}
 	addNode(p.targetName(compiled.feedTarget))
+	addNode(p.main)
 	r.fallback = r.resolve("DIRECT")
 	switch c.RuleFallback {
 	case "proxy":
@@ -158,7 +172,11 @@ func newXrayRouting(c Config, p xrayPolicy, compiled rules) *xrayRouting {
 	case "direct":
 	default:
 		if compiled.feedTarget != "" {
-			r.fallback = r.resolve(p.targetName(compiled.feedTarget))
+			if name := p.targetName(compiled.feedTarget); name != "" {
+				r.fallback = r.resolve(name)
+			} else if compiled.defaultProxy {
+				r.fallback = r.resolve(p.main)
+			}
 		}
 	}
 	return r
@@ -206,9 +224,14 @@ func (r *xrayRouting) resolve(name string) xrayTarget {
 
 func (r *xrayRouting) ruleTarget(item compiledRule) xrayTarget {
 	if item.source == "feed" {
-		return r.resolve(r.policy.targetName(item.target))
+		if name := r.policy.targetName(item.target); name != "" {
+			return r.resolve(name)
+		}
 	}
 	if item.action == "proxy" {
+		if item.source == "custom" && item.target != "" && r.policy.proxies[item.target].Type != "" {
+			return r.resolve(item.target)
+		}
 		return r.resolve(r.policy.main)
 	}
 	return r.resolve(strings.ToUpper(item.action))
@@ -222,7 +245,13 @@ func (r *xrayRouting) siteRoute(c Config, host string, addresses []netip.Addr) s
 	for _, list := range [][]compiledRule{r.compiled.custom, r.compiled.feed} {
 		for _, item := range list {
 			if item.matches(host, addresses) {
-				return xraySiteRoute(c, r.ruleTarget(item), item.label())
+				route := xraySiteRoute(c, r.ruleTarget(item), item.label())
+				route.RuleType, route.RuleValue, route.RuleLayer = item.kind, item.value, item.source
+				route.RuleID = item.id
+				if item.source == "feed" {
+					route.RuleFeedID = r.compiled.feedID
+				}
+				return route
 			}
 		}
 	}

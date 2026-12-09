@@ -23,8 +23,11 @@ public enum XrayConfigCompiler {
                 }
             }
         }
-        let nodes = config.profiles(for: .xray).filter { $0.feed == (feed?.id ?? "") }
-        let active = config.activeProfile(for: .xray)
+        let source = feed?.id ?? ""
+        let nodes = config.profiles(for: .xray, overriding: feed).filter { $0.feed == source }
+        let hasFeedNodes = config.profiles.contains { $0.feed == source }
+        let activeSource = config.activeFeedID ?? (hasFeedNodes ? source : "")
+        let active = config.activeProfile(for: .xray, feed: feed, sourceID: activeSource)
         if config.mode != .direct, active == nil {
             throw FlyxMeshError.invalid("No Xray-compatible node selected")
         }
@@ -36,23 +39,26 @@ public enum XrayConfigCompiler {
             route("ip", RuleEngine.privateCIDRs, "direct")
         ]
         let groups = feed.map { config.groups(for: .xray, feed: $0) } ?? []
+        let customTargets = Set(groups.map(\.name) + nodes.map(\.name) + [active?.name].compactMap { $0 })
         var nodeTags: [String: String] = [:]
-        func proxyTag(_ name: String) throws -> String {
+        func proxyTag(_ name: String) throws -> String? {
             var target = name
             var seen = Set<String>()
-            while seen.insert(target).inserted, let group = groups.first(where: { $0.name == target }) {
+            while let group = groups.first(where: { $0.name == target }) {
+                guard seen.insert(target).inserted else { return nil }
                 if group.type == .direct { return "direct" }
-                guard let member = config.xrayGroups[target] ?? config.groupSelections[target] ?? group.current
-                    ?? group.members.first else { return "proxy" }
+                let saved = config.xrayGroups[target].flatMap { group.members.contains($0) ? $0 : nil }
+                guard let member = saved ?? config.selectedMember(in: group) ?? group.members.first else { return nil }
                 target = member
             }
-            switch feedAction(target) {
-            case .direct: return "direct"
-            case .reject: return "reject"
-            case .proxy: break
+            guard let node = nodes.first(where: { $0.name == target }) else {
+                switch feedAction(target) {
+                case .direct: return "direct"
+                case .reject: return "reject"
+                case .proxy: return nil
+                }
             }
-            guard let node = nodes.first(where: { $0.name == target && (feed == nil || $0.feed == feed?.id) }),
-                  node.id != active?.id else { return "proxy" }
+            if node.id == active?.id { return "proxy" }
             if let tag = nodeTags[node.id] { return tag }
             let tag = "node-" + stableID(node.id)
             var item = try outbound(for: node)
@@ -62,17 +68,18 @@ public enum XrayConfigCompiler {
             return tag
         }
 
-        let selected = config.mode == .direct ? "direct" : try config.selectedGroup.map(proxyTag) ?? "proxy"
+        let selected = config.mode == .direct ? "direct" : try config.selectedGroup.flatMap(proxyTag) ?? "proxy"
         if config.mode == .global {
             routes.append(route("network", "tcp,udp", selected))
         } else if config.mode == .rule {
             let ordered = try config.customRules.filter { $0.enabled && $0.type != .processName }.map {
                 let rule = try $0.normalized()
-                return FeedRule(type: rule.type, value: rule.value, action: rule.action)
-            } + (feed?.rules ?? [])
+                let target = rule.target.flatMap { customTargets.contains($0) ? $0 : nil }
+                return FeedRule(type: rule.type, value: rule.value, action: rule.action, target: target)
+            } + config.enabledFeedRules(in: feed)
             for input in ordered where input.type != .processName {
                 let rule = try input.normalized()
-                let tag = try rule.action == .proxy ? rule.target.map(proxyTag) ?? selected : rule.action.rawValue
+                let tag = try rule.action == .proxy ? rule.target.flatMap(proxyTag) ?? selected : rule.action.rawValue
                 switch rule.type {
                 case .domain: routes.append(route("domain", ["full:" + rule.value], tag))
                 case .domainSuffix: routes.append(route("domain", ["domain:" + rule.value], tag))
@@ -87,7 +94,7 @@ public enum XrayConfigCompiler {
             case .proxy: final = selected
             case .followFeed:
                 final = try feed?.defaultAction == .proxy
-                    ? feed?.defaultTarget.map(proxyTag) ?? selected
+                    ? feed?.defaultTarget.flatMap(proxyTag) ?? selected
                     : feed?.defaultAction?.rawValue ?? "direct"
             }
             if final != "direct" { routes.append(route("network", "tcp,udp", final)) }

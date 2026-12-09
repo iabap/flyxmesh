@@ -1,8 +1,20 @@
 package io.flyxmesh.android.core
 
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.UnknownHostException
+import java.util.concurrent.Callable
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import javax.net.ssl.SSLException
 
 data class ProbeResult(val status: Int, val delay: Int, val bytes: Long = 0, val bytesPerSecond: Long = 0) {
     val reachable get() = status in 200..499
@@ -16,6 +28,118 @@ object Diagnostics {
         Site("Telegram", "https://telegram.org/"), Site("X", "https://x.com/"),
         Site("Netflix", "https://www.netflix.com/"), Site("Apple", "https://www.apple.com/library/test/success.html")
     )
+
+    private val dnsWorkers = ThreadPoolExecutor(0, 2, 30, TimeUnit.SECONDS, SynchronousQueue()) { task ->
+        Thread(task, "flyx-trace-dns").apply { isDaemon = true }
+    }
+    private val proxyDnsWarning = "本地未返回公网 IP，代理模式下交由节点/内核解析"
+    private val reservedNetworks = listOf("192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24",
+        "203.0.113.0/24", "240.0.0.0/4", "100::/64", "2001:db8::/32").mapNotNull(IPPrefix::parse)
+
+    fun traceDomain(target: String, config: AppConfig, localPort: Int? = null,
+                    liveMembers: Map<String, String> = emptyMap()): DomainTraceResult {
+        val start = System.nanoTime()
+        val uri = runCatching { traceURI(target) }.getOrElse {
+            return DomainTraceResult("", "", config.engine, config.mode,
+                DomainTraceResult.Dns(elapsedMs(start), emptyList(), error = "请输入有效的域名或 HTTP(S) 地址"),
+                totalMs = elapsedMs(start), ok = false, failedStage = "dns")
+        }
+        val host = canonicalHost(uri.host)
+        val url = uri.toASCIIString()
+        val proxied = config.mode != RoutingMode.DIRECT
+        val dnsStart = System.nanoTime()
+        val lookup = runCatching { resolveDomain(host) }
+        val addresses = lookup.getOrDefault(emptyList())
+        val publicAddresses = addresses.filterNot { address ->
+            RuleEngine.isPrivate(address) || reservedNetworks.any { it.contains(address) }
+        }
+        val dnsError = when {
+            lookup.exceptionOrNull() is TimeoutException -> "DNS 解析超时"
+            lookup.exceptionOrNull() is RejectedExecutionException -> "DNS 解析繁忙"
+            addresses.isEmpty() -> "DNS 解析失败"
+            else -> null
+        }
+        val dns = DomainTraceResult.Dns(elapsedMs(dnsStart), addresses.take(4).mapNotNull { it.hostAddress },
+            warning = proxyDnsWarning.takeIf { proxied && publicAddresses.isEmpty() }, error = dnsError.takeUnless { proxied })
+        fun result(rule: DomainTraceResult.Rule? = null, route: DomainTraceResult.Route? = null,
+                   handshake: DomainTraceResult.Handshake? = null, failedStage: String? = null) =
+            DomainTraceResult(host, url, config.engine, config.mode, dns, rule, route, handshake,
+                totalMs = elapsedMs(start), ok = failedStage == null, failedStage = failedStage)
+
+        if (dns.error != null) return result(failedStage = "dns")
+        val (action, match) = RuleEngine(config).decision(host, if (proxied) publicAddresses else addresses)
+        val label = listOf(match.type, match.value).filter(String::isNotBlank).joinToString(" · ")
+        val estimated = proxied && config.engine != ProxyEngine.HTTPS
+        val rule = DomainTraceResult.Rule(label, match.source.orEmpty(), action, match.target, estimated)
+        if (action == RuleAction.REJECT && !estimated) return result(rule, failedStage = "rule")
+        val route = traceRoute(config, match.target, liveMembers)
+        val handshakeStart = System.nanoTime()
+        if (proxied && localPort == null) {
+            return result(rule, route, DomainTraceResult.Handshake(0, error = "代理未连接，无法进行握手检测"), "handshake")
+        }
+        val handshake = try {
+            val probe = probe(url, localPort.takeIf { proxied })
+            DomainTraceResult.Handshake(probe.delay.toLong(), probe.status.takeIf { it in 100..599 },
+                when {
+                    probe.reachable && probe.status != 407 -> null
+                    probe.status in 100..599 -> "HTTP ${probe.status}"
+                    else -> "无有效 HTTP 响应"
+                }, viaLocalProxy = proxied)
+        } catch (error: Exception) {
+            val status = Regex("(?i)\\bHTTP(?:/\\d(?:\\.\\d)?)?\\s+(\\d{3})\\b")
+                .find(error.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+            val reason = when (error) {
+                is SocketTimeoutException -> "请求超时"
+                is ConnectException -> "连接被拒绝或无法建立"
+                is SSLException -> "TLS 握手失败"
+                is UnknownHostException -> "握手时域名解析失败"
+                else -> status?.let { "代理握手返回 HTTP $it" } ?: "无法完成 HTTP 握手"
+            }
+            DomainTraceResult.Handshake(elapsedMs(handshakeStart), status, reason, viaLocalProxy = proxied)
+        }
+        return result(rule, route, handshake, "handshake".takeIf { handshake.error != null })
+    }
+
+    private fun traceURI(target: String): URI {
+        val input = target.trim()
+        val uri = subscriptionURI(when {
+            "://" in input -> input
+            ':' in input && literalAddress(input) != null -> "https://[$input]"
+            else -> "https://$input"
+        })
+        require(validHost(canonicalHost(uri.host))) { "无效的域名" }
+        return uri
+    }
+
+    private fun resolveDomain(host: String): List<InetAddress> {
+        literalAddress(host)?.let { return listOf(it) }
+        val lookup = dnsWorkers.submit(Callable { InetAddress.getAllByName(host).toList() })
+        return try {
+            lookup.get(1500, TimeUnit.MILLISECONDS)
+        } finally {
+            lookup.cancel(true)
+        }
+    }
+
+    private fun traceRoute(config: AppConfig, target: String?, liveMembers: Map<String, String>): DomainTraceResult.Route {
+        if (target == null) return DomainTraceResult.Route(emptyList(), "没有可用的出口节点")
+        if (config.mode != RoutingMode.RULE || target in NodeExclusions.builtins) return DomainTraceResult.Route(listOf(target))
+        val groups = supportedGroups(config.activeGroups, config.activeProfiles).associateBy { it.name }
+        val chain = mutableListOf<String>()
+        val visited = mutableSetOf<String>()
+        var member: String = target
+        var warning: String? = null
+        while (visited.add(member)) {
+            chain += member
+            val group = groups[member] ?: return DomainTraceResult.Route(chain, warning)
+            member = config.selectedMember(group, liveMembers) ?: group.members.first().also {
+                warning = "未获取实时策略，显示配置中的首选成员"
+            }
+        }
+        return DomainTraceResult.Route(chain + member, "策略组存在循环依赖")
+    }
+
+    private fun elapsedMs(start: Long) = (System.nanoTime() - start) / 1_000_000
 
     fun probe(url: String, port: Int? = null, timeoutMs: Int = 5000, bytesLimit: Int = 0): ProbeResult {
         val target = subscriptionURI(url)

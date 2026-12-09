@@ -68,7 +68,8 @@ func (a *app) readXrayNodes(feed Feed) []xrayNode {
 		return nil
 	}
 	nodes, _ := parseXraySubscription(body, feed.ID)
-	return nodes
+	filter := compileExcludeKeywords(feed.ExcludeKeywords)
+	return slices.DeleteFunc(nodes, func(node xrayNode) bool { return filter.matches(node.Name) })
 }
 
 func (a *app) xrayAssets() (dir string, hasGeosite, hasGeoip bool) {
@@ -108,16 +109,24 @@ func (a *app) engineNeedsRestart(old, next Config) bool {
 	case "mihomo", "singbox":
 		prev, current := old.clashFeed(old.Engine), next.clashFeed(next.Engine)
 		return prev.ID != current.ID || prev.clashVersion(old.Engine) != current.clashVersion(next.Engine) ||
-			!slices.Equal(old.CustomRules, next.CustomRules)
+			!slices.Equal(old.CustomRules, next.CustomRules) || !slices.Equal(prev.ExcludeKeywords, current.ExcludeKeywords) ||
+			!slices.Equal(prev.DisabledFeedRules, current.DisabledFeedRules) ||
+			!slices.Equal(old.DisabledFeedRules, next.DisabledFeedRules) ||
+			next.Engine == "singbox" && (next.InterruptOnSwitch != old.InterruptOnSwitch ||
+				next.InterruptOnSwitch && next.Mode != old.Mode)
 	case "xray":
 		if next.sourceID() != old.sourceID() || next.Mode != old.Mode || next.RuleFallback != old.RuleFallback ||
 			!maps.Equal(old.XrayGroups, next.XrayGroups) ||
 			!localCustomRulesEqual(old.CustomRules, next.CustomRules) || next.XrayActive != old.XrayActive ||
+			!slices.Equal(old.DisabledFeedRules, next.DisabledFeedRules) ||
 			a.activeRuleFeedSignature(old) != a.activeRuleFeedSignature(next) {
 			return true
 		}
 		prev, _ := old.feed(old.sourceID())
 		current, _ := next.feed(next.sourceID())
+		if !slices.Equal(prev.ExcludeKeywords, current.ExcludeKeywords) {
+			return true
+		}
 		feedsChanged := prev.Base64 != current.Base64
 		if next.Mode == "rule" && (feedsChanged || next.DelayTestURL != old.DelayTestURL) {
 			for _, cfg := range []Config{old, next} {
@@ -138,7 +147,7 @@ func (a *app) startXray(c Config) (proxyEngine, error) {
 	}
 	node, policy, compiled, _ := a.xrayRuleConfig(c)
 	var routing *xrayRouting
-	if c.Mode == "rule" && len(policy.groups) != 0 {
+	if c.Mode == "rule" && policy.main != "" {
 		routing = newXrayRouting(c, policy, compiled)
 	}
 	listeners, err := reserveProxyPorts(c.AllowLAN, 2, c.HTTPPort, c.SOCKSPort, 0)

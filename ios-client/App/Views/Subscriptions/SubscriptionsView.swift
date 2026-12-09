@@ -14,9 +14,15 @@ struct SubscriptionsView: View {
     @State private var exportingBackup = false
     @State private var document: FlyxJSONDocument?
 
-    private enum Sheet: String, Identifiable {
-        case offline, qr
-        var id: String { rawValue }
+    private enum Sheet: Identifiable {
+        case offline, qr, nodeFilter(SubscriptionFeed)
+        var id: String {
+            switch self {
+            case .offline: "offline"
+            case .qr: "qr"
+            case let .nodeFilter(feed): "filter.\(feed.id)"
+            }
+        }
     }
 
     var body: some View {
@@ -58,6 +64,7 @@ struct SubscriptionsView: View {
         .sheet(item: $sheet) { item in
             switch item {
             case .offline: OfflineImportSheet()
+            case let .nodeFilter(feed): FeedNodeFilterSheet(feed: feed)
             case .qr:
                 QRScannerSheet(title: "扫描订阅二维码") { value in
                     guard let url = FlyxFormat.webURL(value) else { return "二维码中没有有效的 HTTP 或 HTTPS 订阅地址。" }
@@ -159,6 +166,7 @@ struct SubscriptionsView: View {
 
     private func feedCard(_ feed: SubscriptionFeed) -> some View {
         let count = store.config.profiles.lazy.filter { $0.feed == feed.id }.count
+        let excluded = store.config.excludedNodeNames(in: feed).count
         let syncing = store.syncing.contains(feed.id)
         let active = store.config.activeFeedID == feed.id
         return FlyxCard(spacing: 12) {
@@ -227,6 +235,13 @@ struct SubscriptionsView: View {
                 .accessibilityIdentifier("subscriptions.autoSync.\(feed.id)")
             }
             HStack {
+                Button {
+                    sheet = .nodeFilter(feed)
+                } label: {
+                    Label(feed.excludeKeywords.isEmpty ? "节点过滤" : "已过滤 \(excluded) 个节点", systemImage: "line.3.horizontal.decrease")
+                }
+                .accessibilityIdentifier("subscriptions.nodeFilter.\(feed.id)")
+                Spacer()
                 if feed.url != nil {
                     Button {
                         Task { await store.sync(feed) }
@@ -236,7 +251,6 @@ struct SubscriptionsView: View {
                     .disabled(syncing)
                     .accessibilityIdentifier("subscriptions.sync.\(feed.id)")
                 }
-                Spacer()
                 if active {
                     Button("查看节点") { store.showNodes() }
                         .accessibilityIdentifier("subscriptions.viewNodes.\(feed.id)")
@@ -318,6 +332,59 @@ struct SubscriptionsView: View {
                 if address == draft { address = "" }
             } catch {
                 if !(error is CancellationError) { store.report(error, title: "拉取订阅失败") }
+            }
+        }
+    }
+}
+
+struct FeedNodeFilterSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var input: String
+    @State private var error: String?
+    let feed: SubscriptionFeed
+
+    init(feed: SubscriptionFeed) {
+        self.feed = feed
+        _input = State(initialValue: feed.excludeKeywords.joined(separator: "\n"))
+    }
+
+    private var keywords: [String] { input.split(whereSeparator: \.isNewline).map(String.init) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(feed.name) {
+                    TextEditor(text: $input)
+                        .font(.system(.subheadline, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .frame(minHeight: 130)
+                        .accessibilityLabel("排除关键词")
+                    Button("流量 / 到期 / 官网 / 重置", systemImage: "plus.circle") {
+                        let current = keywords
+                        input = (current + NodeExclusionMatcher.preset.filter { !current.contains($0) }).joined(separator: "\n")
+                    }
+                    .buttonStyle(.bordered)
+                    Button("清空过滤条件") { input = ""; error = nil }
+                        .disabled(input.isEmpty)
+                }
+                Section {
+                    Text("每行一个关键词，匹配节点名称且忽略大小写。可使用 /正则表达式/。")
+                        .foregroundStyle(.secondary)
+                    if let error { Text(error).foregroundStyle(FlyxTheme.bad) }
+                }
+            }
+            .navigationTitle("节点过滤")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: dismiss.callAsFunction) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        do { try store.setExcludeKeywords(keywords, feed: feed); dismiss() }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }
             }
         }
     }

@@ -165,6 +165,46 @@ public struct SubscriptionNodeChanges: Codable, Equatable, Sendable {
     public let removed: [String]
 }
 
+public struct NodeExclusionMatcher {
+    public static let preset = ["流量", "到期", "官网", "重置"]
+    static let builtins: Set<String> = ["DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "PASS-RULE"]
+
+    private let keywords: [String]
+    private let regexes: [NSRegularExpression]
+
+    public static func validate(_ inputs: [String]) throws -> [String] {
+        var seen = Set<String>()
+        let keywords = inputs.map(\.trimmed).filter { !$0.isEmpty && seen.insert($0).inserted }
+        for keyword in keywords where isRegex(keyword) {
+            guard (try? regex(keyword)) != nil else {
+                throw FlyxMeshError.invalid("无效的正则表达式：\(keyword)")
+            }
+        }
+        return keywords
+    }
+
+    init(_ inputs: [String]) {
+        let inputs = inputs.map(\.trimmed).filter { !$0.isEmpty }
+        keywords = inputs.filter { !Self.isRegex($0) }
+        regexes = inputs.filter(Self.isRegex).compactMap { try? Self.regex($0) }
+    }
+
+    func excludes(_ name: String, protecting groupNames: Set<String>) -> Bool {
+        guard !Self.builtins.contains(name.uppercased()), !groupNames.contains(name) else { return false }
+        if keywords.contains(where: { name.range(of: $0, options: .caseInsensitive) != nil }) { return true }
+        let range = NSRange(name.startIndex..<name.endIndex, in: name)
+        return regexes.contains { $0.firstMatch(in: name, range: range) != nil }
+    }
+
+    private static func isRegex(_ input: String) -> Bool {
+        input.count > 2 && input.first == "/" && input.last == "/"
+    }
+
+    private static func regex(_ input: String) throws -> NSRegularExpression {
+        try NSRegularExpression(pattern: String(input.dropFirst().dropLast()), options: .caseInsensitive)
+    }
+}
+
 public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var name: String
@@ -182,12 +222,14 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
     public var rules: [FeedRule]
     public var defaultAction: RuleAction?
     public var defaultTarget: String?
+    public var excludeKeywords: [String] = []
+    public var disabledFeedRules: [String] = []
 
     public init(id: String = UUID().uuidString, name: String, url: String? = nil, kind: String = "",
                 meta: SubscriptionMeta? = nil, autoSync: Bool = false, syncedAt: Date? = nil,
                 attemptedAt: Date? = nil, syncError: String? = nil, groups: [PolicyGroup] = [],
                 rules: [FeedRule] = [], defaultAction: RuleAction? = nil, defaultTarget: String? = nil,
-                clashGroups: [PolicyGroup]? = nil) {
+                clashGroups: [PolicyGroup]? = nil, excludeKeywords: [String] = [], disabledFeedRules: [String] = []) {
         self.id = id
         self.name = name
         self.url = url
@@ -202,6 +244,8 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
         self.rules = rules
         self.defaultAction = defaultAction
         self.defaultTarget = defaultTarget
+        self.excludeKeywords = excludeKeywords
+        self.disabledFeedRules = disabledFeedRules
     }
 
     enum CodingKeys: String, CodingKey {
@@ -211,7 +255,28 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
         case attemptedAt = "attempted_at", syncError = "sync_error", syncSummary = "sync_summary"
         case syncNodeChanges = "sync_node_changes"
         case defaultAction = "default_action", defaultTarget = "default_target"
+        case excludeKeywords = "exclude_keywords"
+        case disabledFeedRules = "disabled_feed_rules"
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(String.self, forKey: .id), name: try c.decode(String.self, forKey: .name),
+                  url: try c.decodeIfPresent(String.self, forKey: .url), kind: try c.value(.kind, ""),
+                  meta: try c.decodeIfPresent(SubscriptionMeta.self, forKey: .meta), autoSync: try c.value(.autoSync, false),
+                  syncedAt: try c.decodeIfPresent(Date.self, forKey: .syncedAt),
+                  attemptedAt: try c.decodeIfPresent(Date.self, forKey: .attemptedAt),
+                  syncError: try c.decodeIfPresent(String.self, forKey: .syncError), groups: try c.value(.groups, []),
+                  rules: try c.value(.rules, []), defaultAction: try c.decodeIfPresent(RuleAction.self, forKey: .defaultAction),
+                  defaultTarget: try c.decodeIfPresent(String.self, forKey: .defaultTarget),
+                  clashGroups: try c.decodeIfPresent([PolicyGroup].self, forKey: .clashGroups),
+                  excludeKeywords: try c.value(.excludeKeywords, []),
+                  disabledFeedRules: try c.value(.disabledFeedRules, []))
+        syncSummary = try c.decodeIfPresent(String.self, forKey: .syncSummary)
+        syncNodeChanges = try c.decodeIfPresent(SubscriptionNodeChanges.self, forKey: .syncNodeChanges)
+    }
+
+    var groupNames: Set<String> { Set(groups.map(\.name) + (clashGroups ?? []).map(\.name)) }
 }
 
 public struct ProxySettings: Codable, Equatable, Sendable {
@@ -245,6 +310,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var settings: ProxySettings
     public var delayTestURL: String
     public var autoFailover: Bool
+    public var interruptOnSwitch: Bool = false
     public var active: String
     public var activeFeedID: String?
     public var selectedGroup: String?
@@ -252,6 +318,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var profiles: [ProxyProfile]
     public var feeds: [SubscriptionFeed]
     public var customRules: [CustomRule]
+    public var disabledFeedRules: [String] = []
     public var ruleFallback: RuleFallback
     public var desktopEngine: String?
     public var xrayGroups: [String: String]
@@ -263,7 +330,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
                 selectedGroup: String? = nil, groupSelections: [String: String] = [:],
                 profiles: [ProxyProfile] = [], feeds: [SubscriptionFeed] = [], customRules: [CustomRule] = [],
                 ruleFallback: RuleFallback = .followFeed, desktopEngine: String? = nil,
-                xrayGroups: [String: String] = [:]) {
+                xrayGroups: [String: String] = [:], interruptOnSwitch: Bool = false, disabledFeedRules: [String] = []) {
         self.version = version
         self.engine = engine
         self.mode = mode
@@ -271,6 +338,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.settings = settings
         self.delayTestURL = delayTestURL
         self.autoFailover = autoFailover
+        self.interruptOnSwitch = interruptOnSwitch
         self.active = active
         self.activeFeedID = activeFeedID
         self.selectedGroup = selectedGroup
@@ -278,9 +346,33 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.profiles = profiles
         self.feeds = feeds
         self.customRules = customRules
+        self.disabledFeedRules = disabledFeedRules
         self.ruleFallback = ruleFallback
         self.desktopEngine = desktopEngine
         self.xrayGroups = xrayGroups
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, engine, mode, theme, settings, delayTestURL, autoFailover, active, activeFeedID
+        case selectedGroup, groupSelections, profiles, feeds, customRules, ruleFallback, desktopEngine, xrayGroups, sourceSelections
+        case interruptOnSwitch = "interrupt_on_switch", disabledFeedRules = "disabled_feed_rules"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(version: try c.value(.version, 1), engine: try c.value(.engine, .https),
+                  mode: try c.value(.mode, .rule), theme: try c.value(.theme, .system),
+                  settings: try c.value(.settings, .init()), delayTestURL: try c.value(.delayTestURL, ""),
+                  autoFailover: try c.value(.autoFailover, false), active: try c.value(.active, ""),
+                  activeFeedID: try c.decodeIfPresent(String.self, forKey: .activeFeedID),
+                  selectedGroup: try c.decodeIfPresent(String.self, forKey: .selectedGroup),
+                  groupSelections: try c.value(.groupSelections, [:]), profiles: try c.value(.profiles, []),
+                  feeds: try c.value(.feeds, []), customRules: try c.value(.customRules, []),
+                  ruleFallback: try c.value(.ruleFallback, .followFeed),
+                  desktopEngine: try c.decodeIfPresent(String.self, forKey: .desktopEngine),
+                  xrayGroups: try c.value(.xrayGroups, [:]), interruptOnSwitch: try c.value(.interruptOnSwitch, false),
+                  disabledFeedRules: try c.value(.disabledFeedRules, []))
+        sourceSelections = try c.decodeIfPresent([String: SourceSelection].self, forKey: .sourceSelections)
     }
 
     public var activeProfile: ProxyProfile? {
@@ -288,8 +380,12 @@ public struct AppConfig: Codable, Equatable, Sendable {
     }
 
     public func activeProfile(for engine: ProxyEngine) -> ProxyProfile? {
-        let candidates = activeProfiles(for: engine)
-        if let selected = profiles.first(where: { $0.id == active && $0.feed == (activeFeedID ?? "") }) {
+        activeProfile(for: engine, feed: nil, sourceID: activeFeedID ?? "")
+    }
+
+    func activeProfile(for engine: ProxyEngine, feed: SubscriptionFeed?, sourceID: String) -> ProxyProfile? {
+        let candidates = profiles(for: engine, overriding: feed).filter { $0.feed == sourceID }
+        if let selected = profiles.first(where: { $0.id == active && $0.feed == sourceID }) {
             if candidates.contains(where: { $0.id == selected.id }) { return selected }
             if let match = candidates.first(where: { $0.feed == selected.feed && $0.name == selected.name }) {
                 return match
@@ -317,7 +413,17 @@ public struct AppConfig: Codable, Equatable, Sendable {
         }
         selectedGroup = nil
         if let profile = activeProfile { active = profile.id }
-        else if !profiles.contains(where: { $0.id == active && $0.feed == (id ?? "") }) { active = "" }
+        else if let selected = profiles.first(where: { $0.id == active && $0.feed == (id ?? "") }) {
+            if let feed = activeFeed, excludedNodeNames(in: feed).contains(selected.name) { active = "" }
+        } else {
+            active = ""
+        }
+    }
+
+    public mutating func setExcludeKeywords(_ inputs: [String], forFeedID id: String) throws {
+        guard let index = feeds.firstIndex(where: { $0.id == id }) else { return }
+        feeds[index].excludeKeywords = try NodeExclusionMatcher.validate(inputs)
+        if activeFeedID == id { activateFeed(id) }
     }
 
     public mutating func removeFeedSelection(_ id: String) {
@@ -363,9 +469,14 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public func selectedMember(in group: PolicyGroup, liveMembers: [String: String] = [:]) -> String? {
         if group.type == .direct { return "DIRECT" }
         if let member = groupSelections[group.name], group.members.contains(member) { return member }
-        if let member = liveMembers[group.name] { return member }
+        if let member = liveMembers[group.name], validLiveMember(member, in: group) { return member }
         if let member = group.current, group.members.contains(member) { return member }
         return group.type == .selector ? group.members.first : nil
+    }
+
+    func validLiveMember(_ member: String, in group: PolicyGroup) -> Bool {
+        guard !group.members.contains(member), let feed = activeFeed, !feed.excludeKeywords.isEmpty else { return true }
+        return !NodeExclusionMatcher(feed.excludeKeywords).excludes(member, protecting: feed.groupNames)
     }
 
     @discardableResult
@@ -414,6 +525,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
     }
 
     public func profiles(for engine: ProxyEngine) -> [ProxyProfile] {
+        profiles(for: engine, overriding: nil)
+    }
+
+    func profiles(for engine: ProxyEngine, overriding feed: SubscriptionFeed?) -> [ProxyProfile] {
         let order: [String]
         switch engine {
         case .https: order = ["flyx", "clash", "singbox", "xray", "share"]
@@ -428,28 +543,72 @@ public struct AppConfig: Codable, Equatable, Sendable {
             let priority = rank[profile.source] ?? order.count
             preferred[profile.feed] = min(preferred[profile.feed] ?? priority, priority)
         }
-        return compatible.filter {
-            $0.feed.isEmpty || (rank[$0.source] ?? order.count) == preferred[$0.feed]
+        let feeds = feed.map { override in self.feeds.filter { $0.id != override.id } + [override] } ?? self.feeds
+        let excluded = feeds.reduce(into: [String: Set<String>]()) { result, feed in
+            if !feed.excludeKeywords.isEmpty { result[feed.id] = excludedNodeNames(in: feed) }
+        }
+        return compatible.filter { profile in
+            profile.feed.isEmpty || ((rank[profile.source] ?? order.count) == preferred[profile.feed]
+                && excluded[profile.feed]?.contains(profile.name) != true)
         }
     }
 
+    public func excludedNodeNames(in feed: SubscriptionFeed) -> Set<String> {
+        guard !feed.excludeKeywords.isEmpty else { return [] }
+        let matcher = NodeExclusionMatcher(feed.excludeKeywords)
+        let groupNames = feed.groupNames
+        return Set(profiles.lazy.filter { $0.feed == feed.id && matcher.excludes($0.name, protecting: groupNames) }.map(\.name))
+    }
+
     public func groups(for engine: ProxyEngine, feed: SubscriptionFeed) -> [PolicyGroup] {
+        let groups: [PolicyGroup]
         switch engine {
         case .https: return []
         case .mihomo:
-            return feed.clashGroups ?? (feed.kind == "clash" || feed.kind == "singbox" ? feed.groups : [])
+            groups = feed.clashGroups ?? (feed.kind == "clash" || feed.kind == "singbox" ? feed.groups : [])
         case .singbox:
             if feed.kind == "flyx", !profiles.contains(where: { $0.feed == feed.id && $0.source == "singbox" }) {
-                return feed.clashGroups ?? feed.groups
+                groups = feed.clashGroups ?? feed.groups
+            } else {
+                groups = feed.groups
             }
-            return feed.groups
         case .xray:
-            return feed.clashGroups ?? feed.groups
+            groups = feed.clashGroups ?? feed.groups
+        }
+        let excluded = excludedNodeNames(in: feed)
+        guard !excluded.isEmpty else { return groups }
+        return groups.map { input in
+            var group = input
+            group.members.removeAll(where: excluded.contains)
+            if group.members.isEmpty, !input.members.isEmpty { group.members = ["DIRECT"] }
+            if let current = group.current, excluded.contains(current) { group.current = nil }
+            return group
         }
     }
 
     public var activeFeed: SubscriptionFeed? {
         return feeds.first { $0.id == activeFeedID }
+    }
+
+    public var disabledFeedRuleSignatures: Set<String> {
+        disabledFeedRuleSignatures(in: activeFeed)
+    }
+
+    func disabledFeedRuleSignatures(in feed: SubscriptionFeed?) -> Set<String> {
+        Set((disabledFeedRules + (feed?.disabledFeedRules ?? [])).compactMap(FeedRule.canonicalSignature))
+    }
+
+    public mutating func setFeedRuleDisabled(_ disabled: Bool, rule: FeedRule) {
+        guard let index = feeds.firstIndex(where: { $0.id == activeFeedID }) else { return }
+        let signature = rule.signature
+        disabledFeedRules.removeAll { FeedRule.canonicalSignature($0) == signature }
+        feeds[index].disabledFeedRules.removeAll { FeedRule.canonicalSignature($0) == signature }
+        if disabled { feeds[index].disabledFeedRules.append(signature) }
+    }
+
+    func enabledFeedRules(in feed: SubscriptionFeed?) -> [FeedRule] {
+        let disabled = disabledFeedRuleSignatures(in: feed)
+        return (feed?.rules ?? []).filter { !disabled.contains($0.signature) }
     }
 }
 

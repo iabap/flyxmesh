@@ -81,6 +81,10 @@ type proxyRuntime struct {
 	httpListener net.Listener
 	socks        net.Listener
 	traffic      proxyTraffic
+	mu           sync.Mutex
+	conns        map[net.Conn]struct{}
+	generation   uint64
+	stopped      bool
 }
 
 func (run *proxyRuntime) close() {
@@ -88,6 +92,10 @@ func (run *proxyRuntime) close() {
 	_ = run.http.Close()
 	_ = run.httpListener.Close()
 	_ = run.socks.Close()
+	run.mu.Lock()
+	run.stopped = true
+	run.mu.Unlock()
+	run.closeAllConnections()
 }
 
 func (*proxyRuntime) setMode(string) error { return nil }
@@ -127,7 +135,7 @@ func (a *app) recordProbe(p Profile, elapsed time.Duration, err error) probeResu
 func (a *app) testNode(ctx context.Context, id string) (probeResult, error) {
 	cfg, _ := a.routing()
 	p, ok := cfg.profile(id)
-	if !ok {
+	if !ok || cfg.profileExcluded(p) {
 		return probeResult{}, errors.New("未找到节点")
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, connectTimeout)
@@ -185,6 +193,10 @@ func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error
 	if err := next.validate(); err != nil {
 		return err
 	}
+	if feed, ok := next.feed(next.sourceID()); ok && len(feed.ExcludeKeywords) != 0 {
+		next.XrayActive = selectedXrayNode(next.XrayActive, a.xrayNodes(next)).ID
+		next.rememberSource()
+	}
 	if next.Settings.TUN && !old.Settings.TUN {
 		if !processElevated() {
 			if runtime.GOOS == "darwin" {
@@ -217,6 +229,7 @@ func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error
 	}
 	modeChanged := run != nil && !restart && next.Mode != old.Mode
 	rulesChanged := !slices.Equal(old.CustomRules, next.CustomRules) || old.RuleFallback != next.RuleFallback ||
+		!slices.Equal(old.DisabledFeedRules, next.DisabledFeedRules) ||
 		a.activeRuleFeedSignature(old) != a.activeRuleFeedSignature(next)
 	oldNode, _ := old.profile(old.Active)
 	nextNode, _ := next.profile(next.Active)
@@ -273,6 +286,10 @@ func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error
 	}
 	a.advanceRevisionLocked()
 	a.mu.Unlock()
+	if run != nil && !restart && next.InterruptOnSwitch &&
+		(modeChanged || old.sourceID() != next.sourceID() || oldNode != nextNode) {
+		a.interruptConnections(context.Background(), run)
+	}
 	if engineChanged {
 		a.logs.add("INFO", "", "已切换到 "+engineName(next.Engine)+" 内核")
 	} else if restart {
@@ -411,7 +428,10 @@ func (a *app) startHTTPS(c Config) (proxyEngine, error) {
 	}
 	httpListener, socksListener := listeners[0], listeners[1]
 	ctx, cancel := context.WithCancel(context.Background())
-	run := &proxyRuntime{cancel: cancel, httpListener: httpListener, socks: socksListener}
+	run := &proxyRuntime{cancel: cancel}
+	run.httpListener = proxyListener{httpListener, run}
+	run.socks = proxyListener{socksListener, run}
+	ctx = context.WithValue(ctx, proxyRuntimeKey{}, run)
 	run.http = &http.Server{
 		Handler: a.httpProxy(ctx, &run.traffic), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -419,13 +439,13 @@ func (a *app) startHTTPS(c Config) (proxyEngine, error) {
 	go run.traffic.sample(ctx)
 	go func() {
 		defer httpListener.Close()
-		if err := run.http.Serve(httpListener); !errors.Is(err, http.ErrServerClosed) {
+		if err := run.http.Serve(run.httpListener); !errors.Is(err, http.ErrServerClosed) {
 			a.listenerFailed(run, "HTTP 监听中断")
 		}
 	}()
 	go func() {
 		for {
-			conn, err := socksListener.Accept()
+			conn, err := run.socks.Accept()
 			if err != nil {
 				if ctx.Err() == nil {
 					a.listenerFailed(run, "SOCKS5 监听中断")

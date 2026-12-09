@@ -41,17 +41,19 @@ public struct CustomRule: Codable, Equatable, Identifiable, Sendable {
     public var value: String
     public var action: RuleAction
     public var enabled: Bool
+    public var target: String?
 
     public init(id: String = UUID().uuidString, type: RuleType, value: String,
-                action: RuleAction, enabled: Bool = true) {
+                action: RuleAction, enabled: Bool = true, target: String? = nil) {
         self.id = id
         self.type = type
         self.value = value
         self.action = action
         self.enabled = enabled
+        self.target = action == .proxy ? target : nil
     }
 
-    private enum CodingKeys: String, CodingKey { case id, type, value, action, enabled }
+    private enum CodingKeys: String, CodingKey { case id, type, value, action, enabled, target }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -61,12 +63,20 @@ public struct CustomRule: Codable, Equatable, Identifiable, Sendable {
         }
         self.init(id: try c.decodeIfPresent(String.self, forKey: .id) ?? "", type: type,
                   value: try c.decode(String.self, forKey: .value), action: action,
-                  enabled: try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false)
+                  enabled: try c.value(.enabled, false), target: try c.decodeIfPresent(String.self, forKey: .target))
     }
 
     public func normalized() throws -> Self {
         var result = self
         result.value = try normalizedRuleValue(value, type: type)
+        let target = target?.trimmed ?? ""
+        result.target = nil
+        if action == .proxy, !target.isEmpty {
+            guard target.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw FlyxMeshError.invalid("无效的目标策略组或出口")
+            }
+            result.target = target
+        }
         return result
     }
 }
@@ -76,6 +86,18 @@ public struct FeedRule: Codable, Equatable, Sendable {
     public let value: String
     public let action: RuleAction
     public let target: String?
+    public var signature: String { Self.signature(type: type, value: value) }
+
+    public static func signature(type: RuleType, value: String) -> String {
+        let canonical = (try? normalizedRuleValue(value, type: type)) ?? value.trimmed
+        return "\(type.label),\(canonical)"
+    }
+
+    static func canonicalSignature(_ raw: String) -> String? {
+        let parts = raw.split(separator: ",", maxSplits: 1)
+        guard parts.count == 2, let type = RuleType(input: String(parts[0])) else { return nil }
+        return signature(type: type, value: String(parts[1]))
+    }
 
     public init(type: RuleType, value: String, action: RuleAction, target: String? = nil) {
         self.type = type

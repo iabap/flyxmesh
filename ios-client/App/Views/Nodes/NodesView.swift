@@ -19,13 +19,14 @@ struct NodesView: View {
     }
 
     private enum Sheet: Identifiable {
-        case editor(ProxyProfile?), share, qr
+        case editor(ProxyProfile?), share, qr, nodeFilter(SubscriptionFeed)
 
         var id: String {
             switch self {
             case let .editor(node): "editor.\(node?.id ?? "new")"
             case .share: "share"
             case .qr: "qr"
+            case let .nodeFilter(feed): "filter.\(feed.id)"
             }
         }
     }
@@ -53,6 +54,18 @@ struct NodesView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 filters(count: filtered.count)
+                if let feed = store.config.activeFeed {
+                    let excluded = store.config.excludedNodeNames(in: feed).count
+                    Button {
+                        sheet = .nodeFilter(feed)
+                    } label: {
+                        Label(feed.excludeKeywords.isEmpty ? "节点过滤" : "已过滤 \(excluded) 个节点",
+                              systemImage: "line.3.horizontal.decrease")
+                    }
+                    .buttonStyle(.bordered)
+                    .font(.caption)
+                    .accessibilityIdentifier("nodes.nodeFilter")
+                }
                 if let progress = store.batchProgress { progressRow(progress) }
                 if let id = store.bandwidthNodeID { bandwidthRow(id) }
                 if groups.isEmpty {
@@ -92,6 +105,15 @@ struct NodesView: View {
                     .accessibilityIdentifier("nodes.testAll")
 
                 Menu {
+                    Toggle("切换节点自动打断旧长连接",
+                           isOn: Binding(get: { store.config.interruptOnSwitch }, set: store.setInterruptOnSwitch))
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("节点切换设置")
+                .accessibilityIdentifier("nodes.switchSettings")
+
+                Menu {
                     Button("新增 HTTPS 节点", systemImage: "plus") { sheet = .editor(nil) }
                         .accessibilityIdentifier("nodes.addHTTPS")
                     Button("粘贴分享链接", systemImage: "link") { sheet = .share }
@@ -107,6 +129,7 @@ struct NodesView: View {
             switch item {
             case let .editor(node): NodeEditorSheet(node: node)
             case .share: ShareImportSheet()
+            case let .nodeFilter(feed): FeedNodeFilterSheet(feed: feed)
             case .qr:
                 QRScannerSheet(title: "扫描节点二维码") { text in
                     do { try store.importShare(text); return nil }

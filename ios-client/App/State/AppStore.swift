@@ -46,6 +46,8 @@ final class AppStore {
     private(set) var siteResults: [String: SiteProbeResult] = [:]
     private(set) var checkingSites: Set<String> = []
     private(set) var customSite: SiteTarget?
+    private(set) var domainTrace: DomainTraceResult?
+    private(set) var tracingDomain = false
     private(set) var matrixRows: [NodeMatrixRow] = []
     private(set) var comparing = false
 
@@ -302,6 +304,10 @@ final class AppStore {
 
     func setAutoFailover(_ enabled: Bool) {
         updateConfig { $0.autoFailover = enabled }
+    }
+
+    func setInterruptOnSwitch(_ enabled: Bool) {
+        updateConfig { $0.interruptOnSwitch = enabled }
     }
 
     func setOnDemand(_ enabled: Bool) async {
@@ -572,6 +578,13 @@ final class AppStore {
         if enabled, feed.syncedAt == nil { Task { await sync(feed, reportFailure: false) } }
     }
 
+    func setExcludeKeywords(_ keywords: [String], feed: SubscriptionFeed) throws {
+        var next = config
+        try next.setExcludeKeywords(keywords, forFeedID: feed.id)
+        guard next != config else { return }
+        try commit(next, reload: next.activeFeedID == feed.id)
+    }
+
     func deleteFeed(_ feed: SubscriptionFeed) {
         let removed = config.profiles.filter { $0.feed == feed.id }
         do {
@@ -676,6 +689,10 @@ final class AppStore {
         }
     }
 
+    func setFeedRuleDisabled(_ disabled: Bool, rule: FeedRule) {
+        updateConfig { $0.setFeedRuleDisabled(disabled, rule: rule) }
+    }
+
     func deleteRule(_ id: String) { updateConfig { $0.customRules.removeAll { $0.id == id } } }
 
     func reorderRules(_ ids: [String]) {
@@ -748,6 +765,7 @@ final class AppStore {
         exitInfo = nil
         exitError = nil
         siteResults = [:]
+        domainTrace = nil
     }
 
     func probeCustom(_ input: String) async throws {
@@ -780,6 +798,22 @@ final class AppStore {
             }
         }
         FlyxFeedback.completed()
+    }
+
+    func traceDomain(_ input: String) async {
+        guard !tracingDomain else { return }
+        tracingDomain = true
+        domainTrace = nil
+        defer { tracingDomain = false }
+        let revision = diagnosticRevision
+        let port = tunnel.isRunning ? tunnel.snapshot.localProxyPort : nil
+        var runningConfig = config
+        if let profile = activeProfile { runningConfig.active = profile.id }
+        let result = await diagnostics.traceDomain(input, config: runningConfig, localProxyPort: port, liveMembers: livePolicyMembers)
+        if revision == diagnosticRevision {
+            domainTrace = result
+            FlyxFeedback.completed(result.ok)
+        }
     }
 
     func toggleConnectionsPaused() {
@@ -897,7 +931,9 @@ final class AppStore {
         if next.engine != config.engine || next.activeProfile != config.activeProfile ||
             next.activeFeedID != config.activeFeedID || next.selectedGroup != config.selectedGroup ||
             next.groupSelections != config.groupSelections || next.mode != config.mode ||
-            next.ruleFallback != config.ruleFallback || next.customRules != config.customRules {
+            next.ruleFallback != config.ruleFallback || next.customRules != config.customRules ||
+            next.disabledFeedRules != config.disabledFeedRules || next.activeFeed != config.activeFeed ||
+            next.settings.proxyBypass != config.settings.proxyBypass || next.xrayGroups != config.xrayGroups {
             invalidateExitDiagnostics()
         }
         if next.engine != config.engine || next.activeFeedID != config.activeFeedID {

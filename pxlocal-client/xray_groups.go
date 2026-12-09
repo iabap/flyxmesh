@@ -48,6 +48,7 @@ func (a *app) readXrayPolicy(c Config, feed Feed, active xrayNode, nodes []xrayN
 	if err != nil {
 		return xrayPolicy{}, nil
 	}
+	filterMihomoNodes(config, feed.ExcludeKeywords)
 	groups, _ := config["proxy-groups"].([]any)
 	rows, _ := config["rules"].([]any)
 	if rows == nil {
@@ -58,7 +59,7 @@ func (a *app) readXrayPolicy(c Config, feed Feed, active xrayNode, nodes []xrayN
 
 func xrayBuiltin(name string) string {
 	switch strings.ToUpper(name) {
-	case "DIRECT":
+	case "DIRECT", "PASS", "COMPATIBLE":
 		return "DIRECT"
 	case "REJECT", "REJECT-DROP":
 		return "REJECT"

@@ -27,7 +27,8 @@ data class SubscriptionImport(
         val existing = config.feeds.find { it.id == feed.id }
         val now = swiftDateNow()
         val updatedFeed = feed.copy(autoSync = existing?.autoSync ?: feed.autoSync, syncedAt = now,
-            attemptedAt = now, syncError = null)
+            attemptedAt = now, syncError = null, excludeKeywords = existing?.excludeKeywords ?: feed.excludeKeywords,
+            disabledFeedRules = existing?.disabledFeedRules ?: feed.disabledFeedRules)
         val previous = config.profiles.filter { it.feed == feed.id }
         val previousById = previous.associateBy { it.id }
         val byEndpoint = previous.groupBy { listOf(it.name, it.host, it.port, it.sni, it.protocolName) }

@@ -24,28 +24,33 @@ type configBackup struct {
 }
 
 type backupData struct {
-	Engine       string            `json:"engine"`
-	Mode         string            `json:"mode"`
-	DelayTestURL string            `json:"delay_test_url,omitempty"`
-	AutoFailover bool              `json:"auto_failover,omitempty"`
-	Theme        string            `json:"theme"`
-	HTTPPort     int               `json:"http_port"`
-	SOCKSPort    int               `json:"socks_port"`
-	AllowLAN     bool              `json:"allow_lan"`
-	CustomRules  []CustomRule      `json:"custom_rules"`
-	XrayGroups   map[string]string `json:"xray_groups,omitempty"`
-	RuleFallback string            `json:"rule_fallback"`
-	ProxyBypass  string            `json:"proxy_bypass"`
-	Hotkeys      HotkeySettings    `json:"hotkeys,omitempty"`
-	Profiles     []Profile         `json:"profiles,omitempty"`
-	Feeds        []backupFeed      `json:"feeds,omitempty"`
+	Engine            string            `json:"engine"`
+	Mode              string            `json:"mode"`
+	DelayTestURL      string            `json:"delay_test_url,omitempty"`
+	AutoFailover      bool              `json:"auto_failover,omitempty"`
+	InterruptOnSwitch bool              `json:"interrupt_on_switch,omitempty"`
+	DisabledFeedRules []string          `json:"disabled_feed_rules,omitempty"`
+	Theme             string            `json:"theme"`
+	HTTPPort          int               `json:"http_port"`
+	SOCKSPort         int               `json:"socks_port"`
+	AllowLAN          bool              `json:"allow_lan"`
+	CustomRules       []CustomRule      `json:"custom_rules"`
+	XrayGroups        map[string]string `json:"xray_groups,omitempty"`
+	RuleFallback      string            `json:"rule_fallback"`
+	ProxyBypass       string            `json:"proxy_bypass"`
+	Hotkeys           HotkeySettings    `json:"hotkeys,omitempty"`
+	Profiles          []Profile         `json:"profiles,omitempty"`
+	Feeds             []backupFeed      `json:"feeds,omitempty"`
 }
 
 type backupFeed struct {
-	Name     string `json:"name"`
-	URL      string `json:"url"`
-	Kind     string `json:"kind"`
-	AutoSync bool   `json:"auto_sync"`
+	ID                string   `json:"id,omitempty"`
+	Name              string   `json:"name"`
+	URL               string   `json:"url,omitempty"`
+	Kind              string   `json:"kind"`
+	AutoSync          bool     `json:"auto_sync"`
+	ExcludeKeywords   []string `json:"exclude_keywords,omitempty"`
+	DisabledFeedRules []string `json:"disabled_feed_rules,omitempty"`
 }
 
 type backupRestore struct {
@@ -61,6 +66,7 @@ func (a *app) exportBackup(includeSecrets bool) configBackup {
 	data := backupData{
 		Engine: cfg.Engine, Mode: cfg.Mode, Theme: cfg.Theme,
 		DelayTestURL: cfg.DelayTestURL, AutoFailover: cfg.AutoFailover, Hotkeys: cfg.Settings.Hotkeys,
+		InterruptOnSwitch: cfg.InterruptOnSwitch, DisabledFeedRules: cfg.DisabledFeedRules,
 		HTTPPort: cfg.HTTPPort, SOCKSPort: cfg.SOCKSPort, AllowLAN: cfg.AllowLAN,
 		XrayGroups: maps.Clone(cfg.XrayGroups), CustomRules: cfg.CustomRules, RuleFallback: cfg.RuleFallback, ProxyBypass: cfg.Settings.ProxyBypass,
 	}
@@ -72,7 +78,11 @@ func (a *app) exportBackup(includeSecrets bool) configBackup {
 		}
 		for _, f := range cfg.Feeds {
 			if f.URL != "" {
-				data.Feeds = append(data.Feeds, backupFeed{Name: f.Name, URL: f.URL, Kind: f.Kind, AutoSync: f.AutoSync})
+				data.Feeds = append(data.Feeds, backupFeed{Name: f.Name, URL: f.URL, Kind: f.Kind, AutoSync: f.AutoSync,
+					ExcludeKeywords: f.ExcludeKeywords, DisabledFeedRules: f.DisabledFeedRules})
+			} else if (len(f.ExcludeKeywords) != 0 || len(f.DisabledFeedRules) != 0) && safeProfileID(f.ID) {
+				data.Feeds = append(data.Feeds, backupFeed{ID: f.ID, Name: f.Name, Kind: f.Kind,
+					ExcludeKeywords: f.ExcludeKeywords, DisabledFeedRules: f.DisabledFeedRules})
 			}
 		}
 	}
@@ -83,6 +93,11 @@ func (a *app) exportBackup(includeSecrets bool) configBackup {
 }
 
 func (f *backupFeed) normalize() error {
+	if f.URL == "" && safeProfileID(f.ID) && (len(f.ExcludeKeywords) != 0 || len(f.DisabledFeedRules) != 0) {
+		var err error
+		f.ExcludeKeywords, err = normalizeExcludeKeywords(f.ExcludeKeywords)
+		return err
+	}
 	u, err := subscriptionURL(f.URL)
 	if err != nil || strings.HasSuffix(u.Host, ":") {
 		return errors.New("请填写有效的 HTTP(S) 订阅链接")
@@ -109,7 +124,8 @@ func (f *backupFeed) normalize() error {
 		f.URL = flyxURL(u, "pxlocal")
 	}
 	f.Name = firstName(f.Name, u.Hostname())
-	return nil
+	f.ExcludeKeywords, err = normalizeExcludeKeywords(f.ExcludeKeywords)
+	return err
 }
 
 func (b configBackup) validate() (backupData, error) {
@@ -191,6 +207,7 @@ func (a *app) importBackup(backup configBackup) (backupRestore, error) {
 		}
 		c.Engine, c.Mode, c.Theme, c.AllowLAN = d.Engine, d.Mode, d.Theme, d.AllowLAN
 		c.DelayTestURL, c.AutoFailover = d.DelayTestURL, d.AutoFailover
+		c.InterruptOnSwitch, c.DisabledFeedRules = d.InterruptOnSwitch, d.DisabledFeedRules
 		c.XrayGroups = d.XrayGroups
 		c.Settings.Hotkeys = d.Hotkeys
 		if running {
@@ -226,9 +243,25 @@ func (a *app) importBackup(backup configBackup) (backupRestore, error) {
 		}
 		seen := make(map[string]bool, len(d.Feeds))
 		for _, entry := range d.Feeds {
+			if entry.URL == "" {
+				for i, feed := range c.Feeds {
+					if feed.ID == entry.ID && feed.URL == "" {
+						c.Feeds[i].ExcludeKeywords = entry.ExcludeKeywords
+						c.Feeds[i].DisabledFeedRules = entry.DisabledFeedRules
+						if !seen[entry.ID] {
+							result.FeedsExisting++
+						}
+						break
+					}
+				}
+				seen[entry.ID] = true
+				continue
+			}
 			if i, found := indices[entry.URL]; found {
 				f := &c.Feeds[i]
 				f.Name, f.Kind, f.AutoSync = entry.Name, entry.Kind, entry.AutoSync
+				f.ExcludeKeywords = entry.ExcludeKeywords
+				f.DisabledFeedRules = entry.DisabledFeedRules
 				if !seen[entry.URL] {
 					result.FeedsExisting++
 				}
@@ -236,6 +269,7 @@ func (a *app) importBackup(backup configBackup) (backupRestore, error) {
 				indices[entry.URL] = len(c.Feeds)
 				c.Feeds = append(c.Feeds, Feed{
 					ID: uniqueID(), Name: entry.Name, URL: entry.URL, Kind: entry.Kind, AutoSync: entry.AutoSync,
+					ExcludeKeywords: entry.ExcludeKeywords, DisabledFeedRules: entry.DisabledFeedRules,
 				})
 				result.FeedsAdded++
 			}

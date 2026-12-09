@@ -29,6 +29,23 @@ func mihomoRuntimeYAML(body []byte, c Config, controller, secret string) ([]byte
 	if err != nil {
 		return nil, err
 	}
+	feed := c.clashFeed("mihomo")
+	excluded := filterMihomoNodes(imported, feed.ExcludeKeywords)
+	targets := namedEntries(imported, "name", "proxies", "proxy-groups")
+	rows, hasRules := imported["rules"].([]any)
+	rows = filterClashFeedRules(rows, c.disabledRulesFor(feed))
+	if hasRules {
+		imported["rules"] = rows
+	}
+	proxyTarget := mihomoProxyTarget(imported)
+	if len(excluded) != 0 && !targets[proxyTarget] {
+		proxyTarget = "DIRECT"
+		for _, item := range clashProxies(imported) {
+			proxyTarget = item.name
+			break
+		}
+	}
+	replaceExcludedClashTargets(rows, excluded, proxyTarget)
 	// Keep routing configuration and rebuild all listener and controller settings.
 	config := make(map[string]any)
 	for _, key := range []string{
@@ -91,7 +108,7 @@ func mihomoRuntimeYAML(body []byte, c Config, controller, secret string) ([]byte
 			}
 		}
 	}
-	if custom := mihomoCustomRules(c.CustomRules, mihomoProxyTarget(imported)); len(custom) > 0 {
+	if custom := mihomoCustomRules(c.CustomRules, proxyTarget, targets); len(custom) > 0 {
 		existing, _ := config["rules"].([]any)
 		merged := make([]any, 0, len(custom)+len(existing))
 		for _, line := range custom {
@@ -148,7 +165,7 @@ func mihomoProxyTarget(imported map[string]any) string {
 	return "PROXY"
 }
 
-func mihomoCustomRules(custom []CustomRule, proxyTarget string) []string {
+func mihomoCustomRules(custom []CustomRule, proxyTarget string, targets ...map[string]bool) []string {
 	var lines []string
 	for _, rule := range custom {
 		if !rule.Enabled {
@@ -157,7 +174,7 @@ func mihomoCustomRules(custom []CustomRule, proxyTarget string) []string {
 		if err := rule.normalize(); err != nil {
 			continue
 		}
-		target := proxyTarget
+		target := customProxyTarget(rule.Target, proxyTarget, targets)
 		switch rule.Action {
 		case "direct":
 			target = "DIRECT"

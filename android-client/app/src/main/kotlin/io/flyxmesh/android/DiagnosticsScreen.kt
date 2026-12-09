@@ -1,9 +1,11 @@
 package io.flyxmesh.android
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -25,6 +27,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.flyxmesh.android.core.*
+import kotlinx.coroutines.launch
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -33,6 +36,7 @@ import javax.net.ssl.SSLException
 private enum class ProbeTab(val label: String) { HEALTH("出口体检"), CONNECTIONS("最近连接"), MATRIX("多节点对比") }
 private enum class ConnectionFilter(val label: String) { ALL("全部"), ACTIVE("活跃"), FAILED("失败") }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRule: (ConnectionRule) -> Unit, modifier: Modifier) {
     val exit by model.exit.collectAsState()
@@ -40,12 +44,17 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRu
     val exitBusy by model.exitBusy.collectAsState()
     val sites by model.sites.collectAsState()
     val siteBusy by model.siteBusy.collectAsState()
+    val trace by model.domainTrace.collectAsState()
+    val traceBusy by model.domainTraceBusy.collectAsState()
     val matrix by model.matrix.collectAsState()
     val matrixBusy by model.matrixBusy.collectAsState()
     val records by FlyxState.connections.collectAsState()
     var tab by rememberSaveable { mutableStateOf(ProbeTab.HEALTH) }
     var custom by rememberSaveable { mutableStateOf("") }
     var url by rememberSaveable { mutableStateOf("") }
+    var traceInput by rememberSaveable { mutableStateOf("") }
+    val pageState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     var showIp by remember(exit?.ip) { mutableStateOf(false) }
     var paused by remember(config.engine, config.activeFeedID) { mutableStateOf(false) }
     var hold by remember(config.engine, config.activeFeedID) { mutableStateOf<List<ConnectionRecord>>(emptyList()) }
@@ -68,8 +77,13 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRu
         } && (it.host.contains(query, true) || it.route.contains(query, true) || it.error?.contains(query, true) == true ||
             it.rule?.value?.contains(query, true) == true)
     }
+    fun traceSite(site: Diagnostics.Site) {
+        traceInput = site.url
+        model.traceDomain(site.url)
+        scope.launch { pageState.animateScrollToItem(2) }
+    }
 
-    Page(modifier) {
+    Page(modifier, pageState) {
         item { PageTitle("检测") }
         item {
             Segments(ProbeTab.entries, tab, ProbeTab::label) { next ->
@@ -78,6 +92,21 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRu
             }
         }
         if (tab == ProbeTab.HEALTH) {
+            item {
+                Panel {
+                    PanelHeader("域名链路诊断")
+                    Field(traceInput, { traceInput = it }, "域名或 URL", keyboard = KeyboardType.Uri)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("openai.com", "google.com", "github.com").forEach { domain ->
+                            AssistChip({ traceInput = domain }, { Text(domain) })
+                        }
+                    }
+                    Button({ model.traceDomain(traceInput) }, enabled = traceInput.isNotBlank() && !traceBusy) {
+                        Text(if (traceBusy) "诊断中…" else "开始诊断")
+                    }
+                    trace?.let { DomainTraceStages(it) }
+                }
+            }
             item {
                 Panel {
                     PanelHeader("出口信息") { TextButton(model::checkExit, enabled = !exitBusy) { Text(if (exitBusy) "查询中…" else "刷新") } }
@@ -115,8 +144,9 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRu
                         }, enabled = url.isNotBlank() && "自定义" !in siteBusy) { Text("检测") }
                     }
                     if (custom.isNotBlank()) {
-                        SiteTile(Diagnostics.Site("自定义", custom), sites["自定义"], "自定义" in siteBusy,
-                            { model.checkSites(listOf(Diagnostics.Site("自定义", custom))) }, Modifier.fillMaxWidth())
+                        val site = Diagnostics.Site("自定义", custom)
+                        SiteTile(site, sites[site.name], site.name in siteBusy,
+                            { model.checkSites(listOf(site)) }, { traceSite(site) }, !traceBusy, Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -124,7 +154,7 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRu
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     targetRow.forEach { target ->
                         SiteTile(target, sites[target.name], target.name in siteBusy,
-                            { model.checkSites(listOf(target)) }, Modifier.weight(1f))
+                            { model.checkSites(listOf(target)) }, { traceSite(target) }, !traceBusy, Modifier.weight(1f))
                     }
                 }
             }
@@ -251,19 +281,80 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRu
 }
 
 @Composable
+private fun DomainTraceStages(trace: DomainTraceResult) {
+    val dns = trace.dns
+    val rule = trace.rule
+    val route = trace.route
+    val handshake = trace.handshake
+    val layer = when (rule?.layer) {
+        "custom" -> "自定义规则"
+        "feed" -> "订阅规则"
+        "bypass" -> "绕过规则"
+        "fallback" -> "默认动作"
+        "mode" -> "代理模式"
+        else -> null
+    }
+    if (trace.domain.isNotBlank()) {
+        Muted("${trace.domain} · ${trace.engine.title} · ${trace.mode.title} · ${trace.totalMs} ms", maxLines = 2)
+    }
+    TraceStage("① DNS 解析", "${dns.latencyMs} ms") {
+        if (dns.ips.isNotEmpty()) Muted(dns.ips.joinToString(" · "), maxLines = 4)
+        dns.warning?.let { Muted(it, maxLines = 3) }
+        dns.error?.let { FailureText(it) }
+    }
+    TraceStage("② 规则匹配", listOfNotNull(layer, "依据配置推算".takeIf { rule?.estimated == true }).joinToString(" · ").ifBlank { null }) {
+        if (rule == null) Muted("已跳过")
+        else {
+            Muted(listOfNotNull(rule.label, rule.action.title, rule.target).joinToString(" · "), maxLines = 3)
+            if (trace.failedStage == "rule") FailureText("规则已拒绝连接")
+        }
+    }
+    TraceStage("③ 策略链", "依据配置推算".takeIf { rule?.estimated == true }) {
+        if (route == null) Muted("已跳过")
+        else {
+            if (route.chain.isNotEmpty()) Muted(route.chain.joinToString(" → "), maxLines = 5)
+            route.warning?.let { Muted(it, maxLines = 3) }
+        }
+    }
+    TraceStage("④ 握手状态", handshake?.let { "${it.latencyMs} ms" }) {
+        if (handshake == null) Muted("已跳过")
+        else {
+            if (handshake.status != null) Muted("HTTP ${handshake.status}")
+            if (trace.ok) Muted(if (handshake.viaLocalProxy) "经本地代理" else "直连")
+            handshake.error?.let { FailureText(it) }
+        }
+    }
+}
+
+@Composable
+private fun TraceStage(title: String, detail: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(listOfNotNull(title, detail).joinToString(" · "), style = MaterialTheme.typography.titleSmall)
+        content()
+    }
+}
+
+@Composable
 private fun SiteTile(target: Diagnostics.Site, check: Result<ProbeResult>?, checking: Boolean,
-                     onClick: () -> Unit, modifier: Modifier) {
-    Surface(onClick = onClick, enabled = !checking, modifier = modifier.heightIn(min = 89.dp),
+                     onClick: () -> Unit, trace: () -> Unit, canTrace: Boolean, modifier: Modifier) {
+    Surface(modifier = modifier.heightIn(min = 89.dp),
         shape = Compact, color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SiteBrandIcon(target.name, Modifier.size(22.dp))
-            Text(target.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val result = check?.getOrNull()
-            when {
-                checking -> Muted("检测中…")
-                result != null -> ProbeDetail(result)
-                check != null -> FailureText(networkFailure(check.exceptionOrNull()))
-                else -> Muted("未检测")
+        Column {
+            Column(Modifier.fillMaxWidth().clickable(enabled = !checking, onClickLabel = "检测站点", onClick = onClick)
+                .padding(horizontal = 8.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SiteBrandIcon(target.name, Modifier.size(22.dp))
+                Text(target.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val result = check?.getOrNull()
+                when {
+                    checking -> Muted("检测中…")
+                    result != null -> ProbeDetail(result)
+                    check != null -> FailureText(networkFailure(check.exceptionOrNull()))
+                    else -> Muted("未检测")
+                }
+            }
+            TextButton(trace, enabled = canTrace, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text("链路追踪", style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
         }
     }

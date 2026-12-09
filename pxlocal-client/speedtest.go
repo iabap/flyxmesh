@@ -72,7 +72,7 @@ func (a *app) openSpeedTestNode(ctx context.Context, id string, env matrixProbeE
 	} else {
 		profile, _ = cfg.profile(id)
 	}
-	if profile.ID == "" && node.ID == "" {
+	if (profile.ID == "" || cfg.profileExcluded(profile)) && node.ID == "" {
 		return nil, nil, errors.New("未找到可测速的真实节点")
 	}
 	client, stop, err := env.openNode(ctx, cfg.Engine, profile, node)

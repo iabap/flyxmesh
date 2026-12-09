@@ -136,13 +136,13 @@ func (a *app) siteSnapshot(parent context.Context) (siteRouting, context.Context
 	defer a.mu.Unlock()
 	snapshot := siteRouting{cfg: a.cfg, compiled: a.rules, run: a.run}
 	snapshot.active = a.run != nil && !a.switching && !a.siteChanging && !a.closing
-	if !snapshot.active {
-		return snapshot, parent, func() {}
-	}
 	if a.siteSlots == nil {
 		a.siteSlots = make(chan struct{}, siteProbeWorkers)
 	}
 	snapshot.slots = a.siteSlots
+	if !snapshot.active {
+		return snapshot, parent, func() {}
+	}
 	if a.siteCtx == nil {
 		a.siteCtx, a.siteCancel = context.WithCancel(context.Background())
 	}
@@ -375,7 +375,11 @@ func (s siteRouting) probe(parent context.Context, client *http.Client, target s
 				result.siteRoute = localSiteRoute(xray.compiled.decision(s.cfg.Mode, host, addresses), node, source)
 			}
 		} else {
-			result.siteRoute = localSiteRoute(s.compiled.decision(s.cfg.Mode, host, addresses), node, source)
+			decision := s.compiled.decision(s.cfg.Mode, host, addresses)
+			if profile, ok := s.cfg.routeProfile(decision); ok {
+				node, source = profile.Name, siteSource(s.cfg, profile.Feed)
+			}
+			result.siteRoute = localSiteRoute(decision, node, source)
 		}
 	}
 	var sourcePort string

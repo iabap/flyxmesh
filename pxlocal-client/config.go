@@ -95,45 +95,49 @@ func windowsProxyOverride(custom string) string {
 }
 
 type Feed struct {
-	ID              string               `json:"id"`
-	Name            string               `json:"name"`
-	URL             string               `json:"url,omitempty"`
-	Kind            string               `json:"kind,omitempty"`
-	YAML            string               `json:"yaml,omitempty"`
-	Singbox         string               `json:"singbox,omitempty"`
-	Base64          string               `json:"base64,omitempty"`
-	Meta            *subscriptionMeta    `json:"subscription,omitempty"`
-	AutoSync        bool                 `json:"auto_sync"`
-	SyncedAt        time.Time            `json:"synced_at"`
-	AttemptedAt     time.Time            `json:"attempted_at"`
-	SyncError       string               `json:"sync_error,omitempty"`
-	SyncSummary     string               `json:"sync_summary,omitempty"`
-	SyncNodeChanges *subscriptionChanges `json:"sync_node_changes,omitempty"`
+	ID                string               `json:"id"`
+	Name              string               `json:"name"`
+	URL               string               `json:"url,omitempty"`
+	Kind              string               `json:"kind,omitempty"`
+	YAML              string               `json:"yaml,omitempty"`
+	Singbox           string               `json:"singbox,omitempty"`
+	Base64            string               `json:"base64,omitempty"`
+	Meta              *subscriptionMeta    `json:"subscription,omitempty"`
+	AutoSync          bool                 `json:"auto_sync"`
+	SyncedAt          time.Time            `json:"synced_at"`
+	AttemptedAt       time.Time            `json:"attempted_at"`
+	SyncError         string               `json:"sync_error,omitempty"`
+	SyncSummary       string               `json:"sync_summary,omitempty"`
+	SyncNodeChanges   *subscriptionChanges `json:"sync_node_changes,omitempty"`
+	ExcludeKeywords   []string             `json:"exclude_keywords,omitempty"`
+	DisabledFeedRules []string             `json:"disabled_feed_rules,omitempty"`
 }
 
 type Config struct {
-	Version      int                    `json:"version"`
-	Engine       string                 `json:"engine"`
-	MihomoFeed   string                 `json:"mihomo_feed,omitempty"`
-	SingboxFeed  string                 `json:"singbox_feed,omitempty"`
-	XrayGroups   map[string]string      `json:"xray_groups,omitempty"` // Active source selections, with the legacy JSON key retained.
-	XrayActive   string                 `json:"xray_active,omitempty"`
-	Mode         string                 `json:"mode"`
-	DelayTestURL string                 `json:"delay_test_url,omitempty"`
-	AutoFailover bool                   `json:"auto_failover,omitempty"`
-	Theme        string                 `json:"theme,omitempty"`
-	HTTPPort     int                    `json:"http_port"`
-	SOCKSPort    int                    `json:"socks_port"`
-	AllowLAN     bool                   `json:"allow_lan,omitempty"`
-	Active       string                 `json:"active"`
-	ActiveFeedID string                 `json:"active_feed_id"`
-	SourceStates map[string]sourceState `json:"source_states"`
-	Profiles     []Profile              `json:"profiles"`
-	Feeds        []Feed                 `json:"feeds"`
-	CustomRules  []CustomRule           `json:"custom_rules"`
-	RuleFallback string                 `json:"rule_fallback,omitempty"`
-	LegacyRules  *RuleText              `json:"rules,omitempty"`
-	Settings     Settings               `json:"settings"`
+	Version           int                    `json:"version"`
+	Engine            string                 `json:"engine"`
+	MihomoFeed        string                 `json:"mihomo_feed,omitempty"`
+	SingboxFeed       string                 `json:"singbox_feed,omitempty"`
+	XrayGroups        map[string]string      `json:"xray_groups,omitempty"` // Active source selections, with the legacy JSON key retained.
+	XrayActive        string                 `json:"xray_active,omitempty"`
+	Mode              string                 `json:"mode"`
+	DelayTestURL      string                 `json:"delay_test_url,omitempty"`
+	AutoFailover      bool                   `json:"auto_failover,omitempty"`
+	Theme             string                 `json:"theme,omitempty"`
+	HTTPPort          int                    `json:"http_port"`
+	SOCKSPort         int                    `json:"socks_port"`
+	AllowLAN          bool                   `json:"allow_lan,omitempty"`
+	Active            string                 `json:"active"`
+	ActiveFeedID      string                 `json:"active_feed_id"`
+	SourceStates      map[string]sourceState `json:"source_states"`
+	Profiles          []Profile              `json:"profiles"`
+	Feeds             []Feed                 `json:"feeds"`
+	CustomRules       []CustomRule           `json:"custom_rules"`
+	InterruptOnSwitch bool                   `json:"interrupt_on_switch,omitempty"`
+	DisabledFeedRules []string               `json:"disabled_feed_rules,omitempty"`
+	RuleFallback      string                 `json:"rule_fallback,omitempty"`
+	LegacyRules       *RuleText              `json:"rules,omitempty"`
+	Settings          Settings               `json:"settings"`
 }
 
 func defaults() Config {
@@ -199,12 +203,14 @@ func (c Config) profile(id string) (Profile, bool) {
 }
 
 func (c *Config) selectAvailable() {
-	if p, ok := c.profile(c.Active); ok && p.Feed == c.ActiveFeedID {
+	feed, _ := c.feed(c.ActiveFeedID)
+	excludes := compileExcludeKeywords(feed.ExcludeKeywords)
+	if p, ok := c.profile(c.Active); ok && p.Feed == c.ActiveFeedID && !excludes.matches(p.Name) {
 		return
 	}
 	c.Active = ""
 	for _, p := range c.Profiles {
-		if p.Feed == c.ActiveFeedID {
+		if p.Feed == c.ActiveFeedID && !excludes.matches(p.Name) {
 			c.Active = p.ID
 			break
 		}
@@ -243,6 +249,20 @@ func (c *Config) validate() error {
 		return err
 	}
 	c.DelayTestURL, err = normalizeDelayURL(c.DelayTestURL)
+	if err != nil {
+		return err
+	}
+	for i := range c.Feeds {
+		c.Feeds[i].ExcludeKeywords, err = normalizeExcludeKeywords(c.Feeds[i].ExcludeKeywords)
+		if err != nil {
+			return err
+		}
+		c.Feeds[i].DisabledFeedRules, err = normalizeDisabledFeedRules(c.Feeds[i].DisabledFeedRules)
+		if err != nil {
+			return err
+		}
+	}
+	c.DisabledFeedRules, err = normalizeDisabledFeedRules(c.DisabledFeedRules)
 	if err != nil {
 		return err
 	}

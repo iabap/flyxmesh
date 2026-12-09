@@ -286,12 +286,18 @@ private actor PacketTunnelRuntime {
         if next.engine != previous.engine || next.settings.httpPort != previous.settings.httpPort {
             try await replaceSession(with: next, previous: session)
         } else {
+            let nodeOrModeChanged = next.active != previous.active || next.mode != previous.mode
+            let routingSelectionChanged = nodeOrModeChanged || next.activeProfile?.id != previous.activeProfile?.id
+                || next.activeFeedID != previous.activeFeedID || next.groupSelections != previous.groupSelections
+                || next.selectedGroup != previous.selectedGroup || next.xrayGroups != previous.xrayGroups
+                || next.displayedNodeName != previous.displayedNodeName
+            let interrupt = next.interruptOnSwitch && routingSelectionChanged
             switch session {
             case let .https(proxy):
                 if next.settings.proxyBypass != previous.settings.proxyBypass, let port = proxy.boundPort {
                     try await updateProxySettings(port: port, config: next)
                 }
-                proxy.reload(config: next)
+                proxy.reload(config: next, closeConnections: interrupt)
             case let .mihomo(telemetry, current):
                 let compiled = try compileMihomo(next, telemetry: telemetry)
                 let needsReload = current.data != compiled.data || previous.groupSelections != next.groupSelections
@@ -315,6 +321,7 @@ private actor PacketTunnelRuntime {
                     throw error
                 }
                 if needsReload { liveGroupOverrides = [:] }
+                if interrupt { try? await telemetry.closeAllConnections() }
                 self.session = .mihomo(telemetry, compiled)
             case let .singbox(runtime, telemetry, current):
                 let compiled = try compileSingbox(next, telemetry: telemetry)
@@ -329,12 +336,14 @@ private actor PacketTunnelRuntime {
                     }
                     liveGroupOverrides = [:]
                 }
+                if interrupt { try? await telemetry.closeAllConnections() }
                 self.session = .singbox(runtime, telemetry, compiled)
             case let .xray(current):
                 let compiled = try compileXray(next)
                 let bypassChanged = next.settings.proxyBypass != previous.settings.proxyBypass
+                let needsRestart = current != compiled || interrupt
                 do {
-                    if current != compiled {
+                    if needsRestart {
                         if let totals = XrayRuntime.readTraffic() { recordEngineTraffic(totals) }
                         try XrayRuntime.start(json: compiled.data)
                         lastEngineTotals = .init()
@@ -344,7 +353,7 @@ private actor PacketTunnelRuntime {
                     }
                 } catch {
                     do {
-                        if current != compiled {
+                        if needsRestart {
                             try XrayRuntime.start(json: current.data)
                             lastEngineTotals = .init()
                         }
@@ -370,16 +379,18 @@ private actor PacketTunnelRuntime {
         guard let change = next.groupSelectionChange(from: previous),
               let telemetry = session.telemetry, let target = session.compiled?.groupTargets[change.group] else { return false }
         do {
-            if let member = change.member, let tag = target.members[member] {
-                guard try await telemetry.setGroupMember(tag, group: change.group) else { return false }
-                liveGroupOverrides[change.group] = tag
-                return true
+            let tag: String?
+            if let member = change.member {
+                guard let resolved = target.members[member] else { return false }
+                tag = resolved
+            } else {
+                guard target.canResetAutomatically || target.automaticMember != nil else { return false }
+                tag = target.automaticMember
             }
-            if change.member == nil, target.canResetAutomatically || target.automaticMember != nil {
-                guard try await telemetry.setGroupMember(target.automaticMember, group: change.group) else { return false }
-                liveGroupOverrides[change.group] = target.automaticMember
-                return true
-            }
+            guard try await telemetry.setGroupMember(tag, group: change.group) else { return false }
+            liveGroupOverrides[change.group] = tag
+            if next.interruptOnSwitch { try? await telemetry.closeAllConnections() }
+            return true
         } catch {
             logs.log(.warning, "策略组实时切换失败 · \(error.localizedDescription)")
         }
@@ -455,7 +466,7 @@ private actor PacketTunnelRuntime {
         var boundPort = httpPort
         switch config.engine {
         case .https:
-            let proxy = LocalHTTPSProxyServer(ruleEngine: RuleEngine(config: config), activeProfile: config.activeProfile)
+            let proxy = LocalHTTPSProxyServer(config: config)
             do {
                 let actual: UInt16
                 do { actual = try await proxy.start(port: httpPort) }
@@ -893,6 +904,15 @@ private final class ClashTelemetry: @unchecked Sendable {
         guard let (data, response) = try? await session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 2 << 20 else { return nil }
         return try? JSONDecoder().decode(Status.self, from: data)
+    }
+
+    func closeAllConnections() async throws {
+        var request = makeRequest(URL(string: "http://127.0.0.1:\(port)/connections")!)
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 1
+        let (_, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(response.statusCode) else { throw FlyxMeshError.httpStatus(response.statusCode) }
     }
 
     func currentGroupMembers(_ names: [String: String]) async -> [String: String]? {

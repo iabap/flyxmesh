@@ -87,10 +87,13 @@ func (a *app) controlHandlerWithMatrix(host, token string, quit func(), env matr
 			XrayMainGroup        string                   `json:"xray_main_group,omitempty"`
 			XrayGeoAssets        xrayGeoAssets            `json:"xray_geo_assets"`
 			ClashProxies         map[string]mihomoProxy   `json:"clash_proxies,omitempty"`
+			FilteredNodes        map[string]int           `json:"filtered_nodes"`
 		}{Windows: windowsIntegration, Platform: runtime.GOOS, AppVersion: appVersion, AppVariant: appVariant, SystemProxySupported: systemProxySupported, LANIPs: []string{}}
 		a.mu.Lock()
 		value.Config, value.Status = a.cfg, a.statusLockedSnapshot()
 		a.mu.Unlock()
+		value.FilteredNodes = a.filteredNodeCounts(value.Config)
+		value.Config.Profiles = slices.DeleteFunc(slices.Clone(value.Config.Profiles), value.Config.profileExcluded)
 		if value.Config.AllowLAN {
 			value.LANIPs = lanIPs()
 		}
@@ -208,6 +211,21 @@ func (a *app) controlHandlerWithMatrix(host, token string, quit func(), env matr
 		}
 		sendJSON(w, result)
 	})
+	mux.HandleFunc("POST /api/domain-trace", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Target string `json:"target"`
+		}
+		if err := readJSONLimit(r.Body, &input, 16<<10); err != nil {
+			http.Error(w, "请求 JSON 无效或文件过大", http.StatusBadRequest)
+			return
+		}
+		result, err := a.traceDomain(r.Context(), input.Target)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, result)
+	})
 	mux.HandleFunc("GET /api/connections", func(w http.ResponseWriter, r *http.Request) {
 		result, err := a.siteConnections(r.Context())
 		if err != nil {
@@ -283,6 +301,12 @@ func (a *app) controlHandlerWithMatrix(host, token string, quit func(), env matr
 		if err := readJSONLimit(r.Body, &input, limit); err != nil {
 			http.Error(w, "请求 JSON 无效或文件过大", http.StatusBadRequest)
 			return
+		}
+		if action == "action" {
+			switch input.Action {
+			case "interrupt-on-switch", "feed-filter", "toggle-feed-rule":
+				action = input.Action
+			}
 		}
 		switch action {
 		case "test", "xray-test":
@@ -495,13 +519,43 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 			c.DelayTestURL = input.URL
 		case "auto-failover":
 			c.AutoFailover = input.Enabled
+		case "interrupt-on-switch":
+			c.InterruptOnSwitch = input.Enabled
+		case "feed-filter":
+			feed, ok := c.feed(input.ID)
+			if !ok {
+				return errors.New("未找到订阅")
+			}
+			patterns := input.Texts
+			if patterns == nil {
+				patterns = splitExcludeKeywords(input.Text)
+			}
+			feed.ExcludeKeywords = patterns
+			c.storeFeed(feed)
+		case "toggle-feed-rule":
+			feed, ok := c.feed(c.sourceID())
+			if !ok {
+				return errors.New("未找到订阅")
+			}
+			key, err := parseFeedRuleKey(input.ID)
+			if err != nil {
+				return err
+			}
+			matches := func(value string) bool { return value == key }
+			c.DisabledFeedRules = slices.DeleteFunc(slices.Clone(c.DisabledFeedRules), matches)
+			keys := slices.DeleteFunc(slices.Clone(feed.DisabledFeedRules), matches)
+			if !input.Enabled {
+				keys = append(keys, key)
+			}
+			feed.DisabledFeedRules = keys
+			c.storeFeed(feed)
 		case "custom-rules":
 			c.CustomRules = input.CustomRules
 		case "rule-fallback":
 			c.RuleFallback = input.RuleFallback
 		case "select":
 			p, ok := c.profile(input.ID)
-			if !ok {
+			if !ok || c.profileExcluded(p) {
 				return errors.New("未找到节点")
 			}
 			c.switchSource(p.Feed)
@@ -650,5 +704,8 @@ func (a *app) selectClashGroup(ctx context.Context, c Config, run *mihomoRuntime
 	a.cfg = c
 	a.advanceRevisionLocked()
 	a.mu.Unlock()
+	if changed && c.InterruptOnSwitch {
+		a.interruptConnections(ctx, run)
+	}
 	return nil
 }

@@ -12,6 +12,7 @@ public final class LocalHTTPSProxyServer: @unchecked Sendable {
     private var sessions: [UUID: ProxyConnection] = [:]
     private var ruleEngine: RuleEngine
     private var activeProfile: ProxyProfile?
+    private var profilesByName: [String: ProxyProfile] = [:]
     public let trafficMeter: TrafficMeter
 
     public init(ruleEngine: RuleEngine = .init(), activeProfile: ProxyProfile? = nil,
@@ -19,6 +20,11 @@ public final class LocalHTTPSProxyServer: @unchecked Sendable {
         self.ruleEngine = ruleEngine
         self.activeProfile = activeProfile
         self.trafficMeter = trafficMeter
+    }
+
+    public convenience init(config: AppConfig) {
+        self.init()
+        reload(config: config)
     }
 
     deinit { listener?.cancel() }
@@ -72,7 +78,8 @@ public final class LocalHTTPSProxyServer: @unchecked Sendable {
                             let id = UUID()
                             let session = ProxyConnection(client: connection, queue: self.queue, resolverQueue: self.resolverQueue,
                                                           meter: self.trafficMeter, snapshot: { [weak self] in
-                                                (self?.ruleEngine ?? RuleEngine(mode: .direct), self?.activeProfile)
+                                                (self?.ruleEngine ?? RuleEngine(mode: .direct), self?.activeProfile,
+                                                 self?.profilesByName ?? [:])
                             }, onClose: { [weak self] in self?.sessions.removeValue(forKey: id) })
                             self.sessions[id] = session
                             session.start()
@@ -91,15 +98,32 @@ public final class LocalHTTPSProxyServer: @unchecked Sendable {
         }
     }
 
-    public func reload(ruleEngine: RuleEngine, activeProfile: ProxyProfile?) {
+    public func reload(ruleEngine: RuleEngine, activeProfile: ProxyProfile?, closeConnections: Bool = false) {
+        reload(ruleEngine: ruleEngine, activeProfile: activeProfile, profilesByName: [:], closeConnections: closeConnections)
+    }
+
+    public func reload(config: AppConfig, closeConnections: Bool = false) {
+        var profilesByName: [String: ProxyProfile] = [:]
+        for profile in config.activeProfiles where profilesByName[profile.name] == nil {
+            profilesByName[profile.name] = profile
+        }
+        if let active = config.activeProfile { profilesByName[active.name] = active }
+        reload(ruleEngine: RuleEngine(config: config), activeProfile: config.activeProfile,
+               profilesByName: profilesByName, closeConnections: closeConnections)
+    }
+
+    private func reload(ruleEngine: RuleEngine, activeProfile: ProxyProfile?, profilesByName: [String: ProxyProfile],
+                        closeConnections: Bool) {
         queue.sync {
             self.ruleEngine = ruleEngine
             self.activeProfile = activeProfile
+            self.profilesByName = profilesByName
+            if closeConnections { closeSessionsOnQueue() }
         }
     }
 
-    public func reload(config: AppConfig) {
-        reload(ruleEngine: RuleEngine(config: config), activeProfile: config.activeProfile)
+    public func closeAllConnections() {
+        queue.sync { closeSessionsOnQueue() }
     }
 
     public func stop() {
@@ -113,6 +137,10 @@ public final class LocalHTTPSProxyServer: @unchecked Sendable {
         current?.cancel()
         starting?.resume(throwing: error)
         starting = nil
+        closeSessionsOnQueue()
+    }
+
+    private func closeSessionsOnQueue() {
         let open = Array(sessions.values)
         sessions.removeAll()
         for session in open { session.finish() }
@@ -133,7 +161,7 @@ private final class ProxyConnection: @unchecked Sendable {
     private let queue: DispatchQueue
     private let resolverQueue: DispatchQueue
     private let meter: TrafficMeter
-    private let snapshot: () -> (RuleEngine, ProxyProfile?)
+    private let snapshot: () -> (RuleEngine, ProxyProfile?, [String: ProxyProfile])
     private let onClose: () -> Void
     private var timeout: DispatchSourceTimer?
     private var closed = false
@@ -144,7 +172,7 @@ private final class ProxyConnection: @unchecked Sendable {
     private var body: ProxyRequestBody?
 
     init(client: NWConnection, queue: DispatchQueue, resolverQueue: DispatchQueue, meter: TrafficMeter,
-         snapshot: @escaping () -> (RuleEngine, ProxyProfile?), onClose: @escaping () -> Void) {
+         snapshot: @escaping () -> (RuleEngine, ProxyProfile?, [String: ProxyProfile]), onClose: @escaping () -> Void) {
         self.client = client
         self.queue = queue
         self.resolverQueue = resolverQueue
@@ -181,42 +209,24 @@ private final class ProxyConnection: @unchecked Sendable {
                 self.respond("400 Bad Request")
                 return
             }
-            let (engine, profile) = self.snapshot()
             if IPAddress(request.host) != nil || RuleEngine.isLocal(request.host) {
-                self.connect(request, remainder: remainder, clientEnded: ended, engine: engine, profile: profile, addresses: [])
+                self.connect(request, remainder: remainder, clientEnded: ended, addresses: [])
                 return
             }
             self.resolverQueue.async { [weak self] in
-                let addresses = Self.resolve(request.host)
+                let addresses = SystemDNS.addresses(for: request.host)
                 self?.queue.async { [weak self] in
-                    self?.connect(request, remainder: remainder, clientEnded: ended, engine: engine, profile: profile, addresses: addresses)
+                    self?.connect(request, remainder: remainder, clientEnded: ended, addresses: addresses)
                 }
             }
         }
     }
 
-    private static func resolve(_ host: String) -> [String] {
-        var hints = addrinfo()
-        hints.ai_socktype = SOCK_STREAM
-        var head: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(host, nil, &hints, &head) == 0, let head else { return [] }
-        defer { freeaddrinfo(head) }
-        var current: UnsafeMutablePointer<addrinfo>? = head
-        var result: [String] = []
-        while let entry = current?.pointee {
-            var numeric = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            if getnameinfo(entry.ai_addr, entry.ai_addrlen, &numeric, socklen_t(numeric.count), nil, 0, NI_NUMERICHOST) == 0 {
-                result.append(String(cString: numeric))
-            }
-            current = entry.ai_next
-        }
-        return result
-    }
-
-    private func connect(_ request: ProxyRequest, remainder: Data, clientEnded: Bool,
-                         engine: RuleEngine, profile: ProxyProfile?, addresses: [String]) {
+    private func connect(_ request: ProxyRequest, remainder: Data, clientEnded: Bool, addresses: [String]) {
         guard !closed else { return }
+        let (engine, activeProfile, profilesByName) = snapshot()
         let decision = engine.evaluate(host: request.host, resolvedAddresses: addresses)
+        let profile = decision.target.flatMap { profilesByName[$0] } ?? activeProfile
         record = ConnectionRecord(host: request.host, port: Int(request.port), decision: decision,
                                   nodeName: decision.action == .proxy ? profile?.name : nil)
         if decision.action == .reject {

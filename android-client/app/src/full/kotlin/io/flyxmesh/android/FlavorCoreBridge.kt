@@ -176,6 +176,7 @@ object FlavorCoreBridge : CoreBridge {
         override val transport = transport
         override fun telemetry() = api.telemetry()
         override fun switch(group: String, member: String?) = api.switch(group, member)
+        override fun closeConnections() = api.closeConnections()
         override fun delay(profile: ProxyProfile, url: String) = api.delay(profile, url)
         override fun close() = shutdown()
     }

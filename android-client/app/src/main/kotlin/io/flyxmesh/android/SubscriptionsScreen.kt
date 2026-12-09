@@ -29,6 +29,7 @@ internal fun SubscriptionsScreen(config: AppConfig, status: TunnelSnapshot, mode
     var secrets by rememberSaveable { mutableStateOf(false) }
     var editDelay by rememberSaveable { mutableStateOf(false) }
     var delete by remember { mutableStateOf<SubscriptionFeed?>(null) }
+    var editingFilter by remember { mutableStateOf<SubscriptionFeed?>(null) }
     var nodeChanges by remember { mutableStateOf<SubscriptionNodeChanges?>(null) }
     val busy by model.syncBusy.collectAsState()
     val context = LocalContext.current
@@ -94,6 +95,7 @@ internal fun SubscriptionsScreen(config: AppConfig, status: TunnelSnapshot, mode
                     else TextButton({ model.update { it.activateFeed(feed.id) } }) { Text("启用") }
                 }
                 Muted("${displayFormat(feed.kind)} · ${config.profiles.filter { it.feed == feed.id }.distinctBy { it.name }.size} 个节点")
+                SettingRow("节点过滤", "已过滤 ${config.filteredNodeCount(feed)} 个节点", { editingFilter = feed })
                 feed.url?.let {
                     val redacted = runCatching { subscriptionURI(it).host }.getOrDefault("")
                     Muted(redacted, maxLines = 1)
@@ -161,6 +163,12 @@ internal fun SubscriptionsScreen(config: AppConfig, status: TunnelSnapshot, mode
             }
         }
     }
+    editingFilter?.let { feed ->
+        NodeExclusionEditor(feed, { editingFilter = null }) { keywords ->
+            model.saveNodeExclusions(feed.id, keywords)
+            editingFilter = null
+        }
+    }
     if (offline) OfflineImport(model) { offline = false }
     if (exporting) AlertDialog(
         onDismissRequest = { exporting = false }, title = { Text("导出备份") },
@@ -179,6 +187,38 @@ internal fun SubscriptionsScreen(config: AppConfig, status: TunnelSnapshot, mode
                 delete = null
             }) { Text("删除") } }, dismissButton = { TextButton({ delete = null }) { Text("取消") } })
     }
+}
+
+@Composable
+internal fun NodeExclusionEditor(feed: SubscriptionFeed, dismiss: () -> Unit, save: (List<String>) -> Unit) {
+    var text by rememberSaveable(feed.id) { mutableStateOf(feed.excludeKeywords.joinToString("\n")) }
+    var error by rememberSaveable(feed.id) { mutableStateOf<String?>(null) }
+    val preset = listOf("流量", "到期", "官网", "重置")
+    val hasPreset = preset.all { it in text.lineSequence().map(String::trim).toList() }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("节点过滤") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Muted(feed.name)
+                Field(text, { text = it; error = null }, "关键词或 /正则/", lines = 3)
+                Muted("每行一项，匹配节点名称，忽略大小写。")
+                FilterChip(hasPreset, {
+                    val current = text.lines().map(String::trim).filter(String::isNotEmpty)
+                    text = (if (hasPreset) current - preset.toSet() else (current + preset).distinct()).joinToString("\n")
+                    error = null
+                }, { Text("流量/到期/官网/重置") })
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            Button({
+                runCatching { NodeExclusions.normalize(text.lines()) }
+                    .onSuccess(save).onFailure { error = it.localizedMessage }
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(dismiss) { Text("取消") } }
+    )
 }
 
 private fun displayFormat(kind: String) = if (kind == "flyx") "FLYX" else SubscriptionFormat.entries.find { it.key == kind }?.label ?: "订阅"

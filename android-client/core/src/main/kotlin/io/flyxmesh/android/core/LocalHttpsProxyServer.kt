@@ -58,7 +58,7 @@ class TrafficMeter {
 }
 
 class LocalHttpsProxyServer(
-    private val config: AppConfig,
+    config: AppConfig,
     private val requestedPort: Int = config.settings.httpPort,
     private val log: (String) -> Unit = {}
 ) : Closeable {
@@ -66,10 +66,17 @@ class LocalHttpsProxyServer(
     private val closed = AtomicBoolean()
     private val slots = Semaphore(64)
     private val executor = Executors.newCachedThreadPool { task -> Thread(task, "flyx-https").apply { isDaemon = true } }
-    private val sockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val socketLock = Any()
+    private val sockets = mutableSetOf<Socket>()
     private val active = ConcurrentHashMap<String, Tracking>()
     private val finished = ConcurrentLinkedDeque<ConnectionRecord>()
-    private val rules = RuleEngine(config)
+    private class Routing(val config: AppConfig) {
+        val rules = RuleEngine(config)
+        val activeProfile = config.activeProfile
+        val ruleProfiles = config.activeProfiles.distinctBy { it.name }.associateBy { it.name }
+    }
+
+    @Volatile private var routing = Routing(config)
     @Volatile private var listener = ServerSocket()
     val trafficMeter = TrafficMeter()
     val port get() = listener.localPort
@@ -119,23 +126,38 @@ class LocalHttpsProxyServer(
     fun recentConnections(limit: Int = 100): List<ConnectionRecord> =
         (active.values.map { it.record() } + finished.toList()).sortedByDescending { it.startedAt }.take(limit.coerceIn(1, 500))
 
+    fun closeConnections() {
+        val closing = synchronized(socketLock) { sockets.toList().also { sockets.clear() } }
+        closing.forEach { runCatching { it.close() } }
+    }
+
+    fun reload(config: AppConfig, closeConnections: Boolean) {
+        val next = Routing(config)
+        val closing = synchronized(socketLock) {
+            routing = next
+            if (closeConnections) sockets.toList().also { sockets.clear() } else emptyList()
+        }
+        closing.forEach { runCatching { it.close() } }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         running.set(false)
         runCatching { listener.close() }
-        sockets.toList().forEach(::release)
+        closeConnections()
         executor.shutdown()
     }
 
-    private fun register(socket: Socket): Boolean {
-        sockets.add(socket)
-        if (running.get()) return true
-        release(socket)
-        return false
+    private fun register(socket: Socket, client: Socket? = null): Boolean = synchronized(socketLock) {
+        if (running.get() && (client == null || client in sockets)) sockets.add(socket)
+        else {
+            runCatching { socket.close() }
+            false
+        }
     }
 
     private fun release(socket: Socket) {
-        sockets.remove(socket)
+        synchronized(socketLock) { sockets.remove(socket) }
         runCatching { socket.close() }
     }
 
@@ -150,8 +172,13 @@ class LocalHttpsProxyServer(
             val request = parseRequest(readHeader(incoming))
             val resolved = if (RuleEngine.isLocal(request.host) || literalAddress(request.host) != null) emptyList()
                 else runCatching { InetAddress.getAllByName(request.host).toList() }.getOrDefault(emptyList())
-            val (action, rule) = rules.decision(request.host, resolved)
-            val selected = config.activeProfileFor(ProxyEngine.HTTPS)
+            val current = routing
+            val config = current.config
+            val activeProfile = current.activeProfile
+            val (action, rule) = current.rules.decision(request.host, resolved)
+            val selected = if (config.mode == RoutingMode.RULE && config.activeFeed != null && rule.target != activeProfile?.name) {
+                current.ruleProfiles[rule.target] ?: activeProfile
+            } else activeProfile
             tracking = Tracking(request.host, if (action == RuleAction.PROXY) selected?.name ?: action.title else action.title, rule)
             active[tracking.id] = tracking
             if (action == RuleAction.REJECT) {
@@ -161,8 +188,8 @@ class LocalHttpsProxyServer(
             }
             val usingProxy = action == RuleAction.PROXY
             if (usingProxy && selected == null) failure = "没有可用的 HTTPS 节点"
-            val upstream = if (usingProxy) proxySocket(requireNotNull(selected) { "没有可用的 HTTPS 节点" })
-                else socketFor(resolved.firstOrNull(RuleEngine::isPrivate)?.hostAddress ?: request.host, request.port)
+            val upstream = if (usingProxy) proxySocket(client, requireNotNull(selected) { "没有可用的 HTTPS 节点" })
+                else socketFor(client, resolved.firstOrNull(RuleEngine::isPrivate)?.hostAddress ?: request.host, request.port)
             val proxyAuth = if (usingProxy && selected != null && selected.username.isNotEmpty()) {
                 "Proxy-Authorization: Basic ${base64("${selected.username}:${selected.password}")}\r\n"
             } else ""
@@ -238,9 +265,9 @@ class LocalHttpsProxyServer(
         }
     }
 
-    private fun socketFor(host: String, port: Int): Socket {
+    private fun socketFor(client: Socket, host: String, port: Int): Socket {
         val socket = Socket()
-        check(register(socket)) { "代理已停止" }
+        check(register(socket, client)) { "连接已关闭" }
         try {
             socket.tcpNoDelay = true
             socket.soTimeout = 15_000
@@ -252,21 +279,21 @@ class LocalHttpsProxyServer(
         }
     }
 
-    private fun proxySocket(profile: ProxyProfile): SSLSocket {
-        val raw = socketFor(profile.upstreamIP.ifBlank { profile.host }, profile.port)
+    private fun proxySocket(client: Socket, profile: ProxyProfile): SSLSocket {
+        val raw = socketFor(client, profile.upstreamIP.ifBlank { profile.host }, profile.port)
         var wrapped: SSLSocket? = null
         try {
             val name = profile.sni.ifBlank { profile.host }
             val factory = if (profile.insecure) insecureFactory else SSLSocketFactory.getDefault() as SSLSocketFactory
             val tls = factory.createSocket(raw, name, profile.port, true) as SSLSocket
             wrapped = tls
-            check(register(tls)) { "代理已停止" }
+            check(register(tls, client)) { "连接已关闭" }
             tls.sslParameters = tls.sslParameters.apply {
                 if (!profile.insecure) endpointIdentificationAlgorithm = "HTTPS"
                 if (literalAddress(name) == null) serverNames = listOf(SNIHostName(name))
             }
             tls.startHandshake()
-            sockets.remove(raw)
+            synchronized(socketLock) { sockets.remove(raw) }
             return tls
         } catch (error: Exception) {
             wrapped?.let(::release)

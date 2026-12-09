@@ -62,6 +62,39 @@ class LocalHttpsProxyServerTest {
         }
     }
 
+    @Test fun closingConnectionsEndsEstablishedTunnelAndKeepsListenerOpen() {
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { destination ->
+                val upstream = executor.submit(Callable {
+                    destination.accept().use { peer ->
+                        peer.getOutputStream().write(peer.getInputStream().read())
+                        peer.getInputStream().read()
+                    }
+                })
+                LocalHttpsProxyServer(AppConfig(mode = RoutingMode.DIRECT), 0).start().use { proxy ->
+                    Socket("127.0.0.1", proxy.port).use { client ->
+                        client.soTimeout = 4000
+                        val address = "127.0.0.1:${destination.localPort}"
+                        client.getOutputStream().write("CONNECT $address HTTP/1.1\r\nHost: $address\r\n\r\n".toByteArray())
+                        assertTrue(readHeader(client.getInputStream()).startsWith("HTTP/1.1 200"))
+                        val next = AppConfig(mode = RoutingMode.GLOBAL)
+                        proxy.reload(next, closeConnections = false)
+                        client.getOutputStream().write(65)
+                        assertEquals(65, client.getInputStream().read())
+                        proxy.reload(next, closeConnections = true)
+                        assertEquals(-1, client.getInputStream().read())
+                        assertEquals(-1, upstream.get(4, TimeUnit.SECONDS))
+                    }
+                    assertTrue(request(proxy.port, "POST http://127.0.0.1/ HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n")
+                        .startsWith("HTTP/1.1 400"))
+                }
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
     @Test fun nativeTlsUpstreamUsesPinSniAndBasicAuthentication() {
         val certificate = File(files.root, "server.p12")
         val keytool = File(System.getProperty("java.home"), "bin/keytool")

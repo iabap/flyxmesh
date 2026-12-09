@@ -64,6 +64,12 @@ struct MoreView: View {
                     .accessibilityIdentifier("more.liveActivity")
             }
             FlyxCard {
+                FlyxSectionTitle("代理设置")
+                Toggle("切换节点自动打断旧长连接", isOn: Binding(get: { store.config.interruptOnSwitch }, set: store.setInterruptOnSwitch))
+                    .font(.subheadline)
+                    .accessibilityIdentifier("more.interruptOnSwitch")
+            }
+            FlyxCard {
                 FlyxSectionTitle("外观主题")
                 Picker("外观主题", selection: Binding(get: { store.config.theme }, set: store.setTheme)) {
                     ForEach(ThemePreference.allCases, id: \.self) { Text($0.title).tag($0) }

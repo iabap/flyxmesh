@@ -11,7 +11,12 @@ object BackupService {
     const val LIMIT = 8 shl 20
 
     @Serializable
-    private data class Feed(val name: String = "", val url: String, val kind: String = "", @SerialName("auto_sync") val autoSync: Boolean = true)
+    private data class Feed(
+        val name: String = "", val url: String, val kind: String = "",
+        @SerialName("auto_sync") val autoSync: Boolean = true,
+        @SerialName("exclude_keywords") val excludeKeywords: List<String> = emptyList(),
+        @SerialName("disabled_feed_rules") val disabledFeedRules: List<String> = emptyList()
+    )
 
     @Serializable
     private data class Data(
@@ -33,7 +38,9 @@ object BackupService {
         val feeds: List<Feed>? = null,
         val perAppMode: PerAppMode = PerAppMode.OFF,
         val perAppPackages: List<String> = emptyList(),
-        @SerialName("android_config") val androidConfig: AppConfig? = null
+        @SerialName("android_config") val androidConfig: AppConfig? = null,
+        @SerialName("interrupt_on_switch") val interruptOnSwitch: Boolean = false,
+        @SerialName("disabled_feed_rules") val disabledFeedRules: List<String> = emptyList()
     )
 
     @Serializable
@@ -53,10 +60,13 @@ object BackupService {
             config.settings.proxyBypass, config.settings.hotkeys, config.xrayGroups.ifEmpty { null },
             manual.filter { it.protocolName in setOf("", "https") }.takeIf { includeSecrets && it.isNotEmpty() },
             manual.filterNot { it.protocolName in setOf("", "https") }.takeIf { includeSecrets && it.isNotEmpty() },
-            config.feeds.mapNotNull { feed -> feed.url?.let { Feed(feed.name, it, if (feed.kind == "flyx") "flyx" else "mihomo", feed.autoSync) } }
+            config.feeds.mapNotNull { feed -> feed.url?.let {
+                Feed(feed.name, it, if (feed.kind == "flyx") "flyx" else "mihomo", feed.autoSync, feed.excludeKeywords,
+                    feed.disabledFeedRules)
+            } }
                 .takeIf { includeSecrets && it.isNotEmpty() },
             config.perAppMode, config.perAppPackages.takeIf { includeSecrets }.orEmpty(),
-            config.takeIf { includeSecrets })
+            config.takeIf { includeSecrets }, config.interruptOnSwitch, config.disabledFeedRules)
         val safeData = if (includeSecrets) data else data.copy(perAppMode = PerAppMode.OFF)
         return flyxJson.encodeToString(Envelope(FORMAT, 1, Instant.now().toString(), includeSecrets, safeData))
     }
@@ -99,14 +109,16 @@ object BackupService {
             val link = url.toASCIIString()
             val index = feeds.indexOfFirst { it.url == link }
             if (index < 0) feeds += SubscriptionFeed(stableID("subscription\u0000$link"), feed.name.ifBlank { url.host }, link, kind,
-                autoSync = feed.autoSync)
-            else feeds[index] = feeds[index].copy(name = feed.name.ifBlank { feeds[index].name }, autoSync = feed.autoSync)
+                autoSync = feed.autoSync, excludeKeywords = feed.excludeKeywords, disabledFeedRules = feed.disabledFeedRules)
+            else feeds[index] = feeds[index].copy(name = feed.name.ifBlank { feeds[index].name }, autoSync = feed.autoSync,
+                excludeKeywords = feed.excludeKeywords, disabledFeedRules = feed.disabledFeedRules)
         }
         val base = data.androidConfig ?: current.copy(profiles = (oldProfiles + incoming).values.toList(), feeds = feeds,
             perAppMode = data.perAppMode, perAppPackages = data.perAppPackages)
         return validate(base.copy(engine = ProxyEngine.entries.find { it.name.equals(data.engine, true) } ?: ProxyEngine.HTTPS,
             mode = data.mode, theme = ThemePreference.entries.find { it.name.equals(data.theme, true) } ?: ThemePreference.SYSTEM,
             delayTestURL = data.delayTestURL.orEmpty(), autoFailover = data.autoFailover ?: false, customRules = importedRules,
+            interruptOnSwitch = data.interruptOnSwitch, disabledFeedRules = data.disabledFeedRules,
             settings = ProxySettings(data.httpPort, data.socksPort, data.allowLAN, data.proxyBypass, data.hotkeys.orEmpty()),
             ruleFallback = when (data.ruleFallback) { "direct" -> RuleFallback.DIRECT; "proxy" -> RuleFallback.PROXY; "", "auto" -> RuleFallback.FEED
                 else -> error("无效的默认路由动作") }, xrayGroups = data.xrayGroups.orEmpty()))
@@ -120,7 +132,7 @@ object BackupService {
             val action = entry.string("action").orEmpty().lowercase()
             require(action in setOf("proxy", "direct", "reject", "block", "代理", "直连", "拒绝")) { "无效的规则动作" }
             flyxJson.encodeToJsonElement(CustomRule(entry.string("id").orEmpty(), type, entry.string("value").orEmpty(),
-                RuleAction.target(action), entry.bool("enabled")))
+                RuleAction.target(action), entry.bool("enabled"), entry.string("target")))
         }
         return JsonObject(root + (key to JsonArray(rules)))
     }
@@ -166,7 +178,8 @@ object BackupService {
             feed.url?.let(::subscriptionURI)
             validateGroupGraph(feed.groups)
             feed.clashGroups?.let(::validateGroupGraph)
-            feed.copy(rules = feed.rules.map { it.copy(value = normalizeRule(it.type, it.value)) })
+            feed.copy(rules = feed.rules.map { it.copy(value = normalizeRule(it.type, it.value)) },
+                excludeKeywords = NodeExclusions.normalize(feed.excludeKeywords))
         }
         require(feeds.distinctBy { it.id }.size == feeds.size) { "订阅 ID 重复" }
         val feedIDs = feeds.map { it.id }.toSet()

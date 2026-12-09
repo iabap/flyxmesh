@@ -31,7 +31,11 @@ public struct SubscriptionImport: Equatable, Sendable {
         let index = config.feeds.firstIndex { $0.id == feed.id }
         let before = config.activeFeedID == feed.id ? config.displayedNodeName : nil
         var updated = feed
-        if let index { updated.autoSync = config.feeds[index].autoSync }
+        if let index {
+            updated.autoSync = config.feeds[index].autoSync
+            updated.excludeKeywords = config.feeds[index].excludeKeywords
+            updated.disabledFeedRules = config.feeds[index].disabledFeedRules
+        }
         updated.syncedAt = now
         updated.attemptedAt = now
         updated.syncError = nil
@@ -128,14 +132,16 @@ public struct SubscriptionService: Sendable {
             let bodies = Dictionary(uniqueKeysWithValues: variants.compactMap { item in item.body.map { (item.format, $0) } })
             let errors = Dictionary(uniqueKeysWithValues: variants.compactMap { item in item.error.map { (item.format, $0) } })
             return assemble(parsed, bodies: bodies, kind: "flyx", url: canonical.string, name: canonical.host ?? "",
-                            id: existingFeed?.id, autoSync: existingFeed?.autoSync ?? true, errors: errors, clashGroups: clash?.groups)
+                            id: existingFeed?.id, autoSync: existingFeed?.autoSync ?? true,
+                            excludeKeywords: existingFeed?.excludeKeywords ?? [], errors: errors, clashGroups: clash?.groups)
         }
 
         let (body, headers) = try await download(url, format: format ?? .clash, flyx: false)
         let detected = try format ?? detect(body)
         let parsed = try parse(body, format: detected, headers: headers)
         return assemble(parsed, bodies: [detected: body], kind: detected.rawValue, url: source.string,
-                        name: source.host ?? "", id: existingFeed?.id, autoSync: existingFeed?.autoSync ?? true)
+                        name: source.host ?? "", id: existingFeed?.id, autoSync: existingFeed?.autoSync ?? true,
+                        excludeKeywords: existingFeed?.excludeKeywords ?? [])
     }
 
     public func importOffline(_ data: Data, format: SubscriptionFormat? = nil, name: String = "Imported subscription",
@@ -143,7 +149,8 @@ public struct SubscriptionService: Sendable {
         let detected = try format ?? detect(data)
         let parsed = try parse(data, format: detected, headers: [:])
         return assemble(parsed, bodies: [detected: data], kind: detected == .pxlocal ? "flyx" : detected.rawValue,
-                        url: nil, name: name, id: existingFeed?.id, autoSync: false)
+                        url: nil, name: name, id: existingFeed?.id, autoSync: false,
+                        excludeKeywords: existingFeed?.excludeKeywords ?? [])
     }
 
     private struct Variant: Sendable {
@@ -181,13 +188,14 @@ public struct SubscriptionService: Sendable {
     }
 
     private func assemble(_ parsed: ParsedSubscription, bodies: [SubscriptionFormat: Data], kind: String,
-                          url: String?, name: String, id: String?, autoSync: Bool,
+                          url: String?, name: String, id: String?, autoSync: Bool, excludeKeywords: [String],
                           errors: [SubscriptionFormat: String] = [:], clashGroups: [PolicyGroup]? = nil) -> SubscriptionImport {
         let id = id ?? url.map { stableID("subscription\0" + $0) } ?? UUID().uuidString
         let feed = SubscriptionFeed(id: id, name: parsed.name.trimmed.isEmpty ? name : parsed.name, url: url, kind: kind,
                                     meta: parsed.meta, autoSync: autoSync, groups: parsed.groups, rules: parsed.rules,
                                     defaultAction: parsed.defaultAction, defaultTarget: parsed.defaultTarget,
-                                    clashGroups: clashGroups ?? (kind == "clash" ? parsed.groups : nil))
+                                    clashGroups: clashGroups ?? (kind == "clash" ? parsed.groups : nil),
+                                    excludeKeywords: excludeKeywords)
         var seen = Set<String>()
         let profiles: [ProxyProfile] = parsed.profiles.compactMap { node in
             var node = node

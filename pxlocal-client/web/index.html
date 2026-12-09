@@ -241,6 +241,12 @@
           <button type="button" data-filter="failed" aria-pressed="false" hidden>失败</button>
         </div>
         <button type="button" id="toggle-policy-groups" class="quiet" aria-controls="policy-groups" hidden>展开全部</button>
+        <label class="interrupt-pill" title="切换节点自动打断旧长连接">
+          <input type="checkbox" role="switch" data-interrupt-switch id="node-interrupt-switch" aria-label="切换节点自动打断旧长连接">
+          <span>切换时断开旧连接</span>
+        </label>
+        <button type="button" id="node-feed-filter" class="quiet" data-action="edit-feed-filter" hidden>节点过滤</button>
+        <span id="node-filtered-count" class="badge" hidden></span>
         <p class="badge" id="node-summary" role="status"></p>
       </div>
       <div id="test-progress" class="test-progress" hidden>
@@ -277,6 +283,23 @@
           </form>
           <p id="probe-error" class="small" role="alert" hidden></p>
         </div>
+        <section id="domain-trace" class="surface domain-trace" aria-labelledby="domain-trace-title">
+          <div class="label-line">
+            <h2 id="domain-trace-title">域名链路诊断</h2>
+            <output id="domain-trace-summary" class="small"></output>
+          </div>
+          <form id="domain-trace-form" class="domain-trace-form">
+            <input id="domain-trace-target" placeholder="输入域名或网址" aria-label="诊断域名或网址" maxlength="2048" autocomplete="off" spellcheck="false" required>
+            <button type="submit" id="domain-trace-submit" class="primary">开始诊断</button>
+          </form>
+          <div id="domain-trace-presets" class="filter-chips" role="group" aria-label="快速诊断域名">
+            <button type="button" data-domain="openai.com">openai.com</button>
+            <button type="button" data-domain="google.com">google.com</button>
+            <button type="button" data-domain="github.com">github.com</button>
+          </div>
+          <p id="domain-trace-error" class="small" role="alert" hidden></p>
+          <ol id="domain-trace-pipeline" class="domain-trace-pipeline" aria-live="polite" hidden></ol>
+        </section>
         <div id="probe-exit" class="surface probe-exit-strip" aria-label="出口体检" hidden>
           <div class="label-line"><strong>出口体检</strong><span id="probe-exit-details" class="small"></span></div>
           <div class="actions" id="probe-exit-controls">
@@ -392,6 +415,11 @@
             <option value="reject">拒绝</option>
           </select>
           <button type="submit" class="primary">添加规则</button>
+          <label id="custom-rule-target-field" class="rule-target-field">指定策略组/出口
+            <select name="target" id="custom-rule-target" aria-label="指定策略组或出口">
+              <option value="">默认主代理</option>
+            </select>
+          </label>
         </form>
         <div id="custom-rule-list" class="custom-rule-list" aria-label="自定义规则列表"></div>
       </div>
@@ -408,7 +436,7 @@
       <div class="surface feed-rules-card">
         <div class="card-head">
           <div class="label-line">
-            <h2>订阅分流规则</h2>
+            <h2>当前订阅规则</h2>
             <span id="feed-rule-source" class="badge"></span>
             <span id="feed-rule-unsupported" class="badge warning-chip" hidden></span>
           </div>
@@ -429,7 +457,7 @@
         </div>
         <div class="rule-table" tabindex="0" role="region" aria-label="订阅规则列表">
           <table aria-label="订阅分流规则">
-            <thead><tr><th scope="col">类型</th><th scope="col">匹配规则</th><th scope="col">目标策略</th></tr></thead>
+            <thead><tr><th scope="col">类型</th><th scope="col">匹配规则</th><th scope="col">目标策略</th><th scope="col">操作</th></tr></thead>
             <tbody id="feed-rule-list"></tbody>
           </table>
         </div>
@@ -486,6 +514,10 @@
         </section>
         <section class="surface settings-card" aria-labelledby="network-settings-title">
           <h2 id="network-settings-title">网络与系统高级设置</h2>
+          <label class="setting">
+            <span>切换节点自动打断旧长连接</span>
+            <input type="checkbox" role="switch" data-interrupt-switch id="settings-interrupt-switch">
+          </label>
           <form id="delay-test-form" class="actions settings-inline-form">
             <label for="delay-test-preset">延迟测速地址</label>
             <select id="delay-test-preset">
@@ -619,6 +651,27 @@
         <p class="warning" id="tls-warning" hidden>跳过验证后，网络中的第三方可能冒充上游并获取代理凭据。建议使用受信任的证书。</p>
         <p class="small" id="sync-warning" hidden>订阅同步会更新节点信息，固定 IP 会保留。可复制为手动节点以保留其他修改。</p>
         <div class="actions"><button class="primary" type="submit">保存节点</button><div id="profile-edit-actions" class="actions"></div></div>
+      </form>
+      <div class="dialog-notice" role="status" hidden></div>
+    </div>
+  </dialog>
+  <dialog id="feed-filter-dialog" aria-labelledby="feed-filter-title">
+    <div class="dialog-body">
+      <header class="section-head dialog-head">
+        <h2 id="feed-filter-title">节点过滤</h2>
+        <button type="button" id="close-feed-filter" class="quiet close-dialog" aria-label="关闭">×</button>
+      </header>
+      <form id="feed-filter-form">
+        <label>排除包含这些内容的节点
+          <textarea name="keywords" rows="4" spellcheck="false" placeholder="每行一项或逗号分隔，支持 /正则/" aria-label="排除关键词"></textarea>
+        </label>
+        <div id="feed-filter-presets" class="filter-chips" role="group" aria-label="常用过滤关键词">
+          <button type="button" data-keyword="流量">流量</button>
+          <button type="button" data-keyword="到期">到期</button>
+          <button type="button" data-keyword="官网">官网</button>
+          <button type="button" data-keyword="重置">重置</button>
+        </div>
+        <button type="submit" class="primary">保存节点过滤</button>
       </form>
       <div class="dialog-notice" role="status" hidden></div>
     </div>

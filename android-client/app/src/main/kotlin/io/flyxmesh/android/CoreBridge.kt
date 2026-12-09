@@ -18,6 +18,8 @@ interface EngineSession : Closeable {
     val transport: String
     fun telemetry(): EngineTelemetry = EngineTelemetry()
     fun switch(group: String, member: String?): Boolean = false
+    fun closeConnections() {}
+    fun reloadRouting(config: AppConfig, interrupt: Boolean): Boolean = false
     fun delay(profile: ProxyProfile, url: String): Int? = null
 }
 
@@ -60,6 +62,11 @@ object NativeHttpsCore {
             override val port = proxy.port
             override val transport = "HTTP 代理"
             override fun telemetry() = EngineTelemetry(proxy.trafficMeter.totals(), proxy.recentConnections())
+            override fun closeConnections() = proxy.closeConnections()
+            override fun reloadRouting(config: AppConfig, interrupt: Boolean): Boolean {
+                proxy.reload(config, interrupt)
+                return true
+            }
             override fun close() { try { proxy.close() } finally { tun.close() } }
         }
     }
@@ -163,6 +170,8 @@ internal class ClashClient(
         return request("GET", "/proxies/${encode(tag)}/delay?url=${encode(url)}&timeout=4500", readTimeout = 6000).int("delay")
     }
 
+    fun closeConnections() { request("DELETE", "/connections") }
+
     fun telemetry(): EngineTelemetry {
         val value = request("GET", "/connections")
         if (pollCount++ % 2 == 0 && compiled.groupTargets.isNotEmpty()) {
@@ -206,7 +215,7 @@ internal class ClashClient(
             }
             val status = connection.responseCode
             check(status in 200..299) { "控制接口返回 HTTP $status" }
-            if (status == 204 || method == "PUT") return JsonObject(emptyMap())
+            if (status == 204 || method in setOf("PUT", "DELETE")) return JsonObject(emptyMap())
             return connection.inputStream.use { flyxJson.parseToJsonElement(it.readLimited(2 shl 20).decodeToString()).jsonObject }
         } finally {
             connection.disconnect()

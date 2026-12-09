@@ -7,6 +7,7 @@ struct DiagnosticsView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showIP = false
     @State private var customURL = ""
+    @State private var traceInput = ""
     @State private var connectionSearch = ""
     @State private var onlyFailedConnections = false
     @State private var detail: RuleDetail?
@@ -21,23 +22,30 @@ struct DiagnosticsView: View {
 
     var body: some View {
         @Bindable var store = store
-        FlyxPage {
-            Picker("检测方式", selection: $store.diagnosticsSection) {
-                ForEach(DiagnosticsSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("diagnostics.section")
+        ScrollViewReader { scroll in
+            FlyxPage {
+                Picker("检测方式", selection: $store.diagnosticsSection) {
+                    ForEach(DiagnosticsSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("diagnostics.section")
 
-            switch store.diagnosticsSection {
-            case .health:
-                exitCard
-                probeControls
-                siteGrid
-            case .connections:
-                connections
-            case .matrix:
-                matrixSelection
-                if !store.matrixRows.isEmpty { matrix }
+                switch store.diagnosticsSection {
+                case .health:
+                    exitCard
+                    domainTraceCard.id("domainTrace")
+                    probeControls
+                    siteGrid { target in
+                        traceInput = target.url.absoluteString
+                        scroll.scrollTo("domainTrace", anchor: .top)
+                        startDomainTrace()
+                    }
+                case .connections:
+                    connections
+                case .matrix:
+                    matrixSelection
+                    if !store.matrixRows.isEmpty { matrix }
+                }
             }
         }
         .navigationTitle("检测")
@@ -163,20 +171,76 @@ struct DiagnosticsView: View {
         }
     }
 
-    private var siteGrid: some View {
+    private var domainTraceCard: some View {
+        FlyxCard(spacing: 11) {
+            FlyxSectionTitle("域名链路诊断")
+            HStack(spacing: 8) {
+                TextField("域名或 HTTP(S) 地址", text: $traceInput)
+                    .keyboardType(.URL)
+                    .textContentType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(.subheadline, design: .monospaced))
+                    .flyxInputSurface()
+                    .accessibilityIdentifier("diagnostics.traceInput")
+                    .onSubmit(startDomainTrace)
+                Button("开始诊断", action: startDomainTrace)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.tracingDomain || traceInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("diagnostics.startTrace")
+            }
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(["openai.com", "google.com", "github.com"], id: \.self) { domain in
+                        Button(domain) {
+                            traceInput = domain
+                            startDomainTrace()
+                        }
+                            .buttonStyle(.bordered)
+                            .font(.caption)
+                            .disabled(store.tracingDomain)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            if store.tracingDomain {
+                ProgressView("正在诊断")
+            } else if let trace = store.domainTrace {
+                DomainTraceStages(trace: trace)
+            }
+        }
+        .accessibilityIdentifier("diagnostics.domainTrace")
+    }
+
+    private func startDomainTrace() {
+        let input = traceInput
+        guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        Task { await store.traceDomain(input) }
+    }
+
+    private func siteGrid(trace: @escaping (SiteTarget) -> Void) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9),
                                  count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 9) {
             ForEach(targets) { target in
                 let result = store.siteResults[target.id]
-                Button {
-                    if let host = target.url.host {
-                        detail = RuleDetail(title: target.name, host: host, result: result, target: target)
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        if let host = target.url.host {
+                            detail = RuleDetail(title: target.name, host: host, result: result, target: target)
+                        }
+                    } label: {
+                        siteCard(target, result: result)
                     }
-                } label: {
-                    siteCard(target, result: result)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("diagnostics.site.\(target.id)")
+                    Button("链路追踪", systemImage: "point.3.connected.trianglepath.dotted") { trace(target) }
+                        .buttonStyle(.borderless)
+                        .font(.caption.weight(.medium))
+                        .disabled(store.tracingDomain)
+                        .accessibilityIdentifier("diagnostics.traceSite.\(target.id)")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("diagnostics.site.\(target.id)")
+                .padding(11)
+                .flyxCardSurface()
             }
         }
     }
@@ -212,9 +276,7 @@ struct DiagnosticsView: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 65, alignment: .topLeading)
-        .padding(11)
         .contentShape(Rectangle())
-        .flyxCardSurface()
         .accessibilityElement(children: .combine)
     }
 
@@ -429,6 +491,74 @@ struct DiagnosticsView: View {
             do { try await store.probeCustom(address) }
             catch { store.report(error, title: "站点地址无效") }
         }
+    }
+}
+
+private struct DomainTraceStages: View {
+    let trace: DomainTraceResult
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(trace.domain).font(.subheadline.weight(.semibold)).textSelection(.enabled)
+                Spacer(minLength: 0)
+                Text("\(trace.engine.shortTitle) · \(trace.mode.title) · \(trace.totalMS) ms")
+                    .font(.caption.monospacedDigit()).foregroundStyle(FlyxTheme.textMuted)
+            }
+            stage("① DNS 解析", status: trace.dns.status, details: [
+                trace.dns.addresses.isEmpty ? nil : trace.dns.addresses.joined(separator: " · "),
+                trace.dns.latencyMS.map { "\($0) ms" }, trace.dns.message
+            ])
+            stage("② 规则匹配", status: trace.rule.status, details: [
+                trace.rule.label, ruleLayer, trace.rule.action?.title, trace.rule.target,
+                trace.rule.estimated ? "依据配置推算" : nil
+            ])
+            stage("③ 策略链", status: trace.route.status, details: [
+                trace.route.chain.isEmpty ? nil : trace.route.chain.joined(separator: " → "),
+                trace.route.exitProtocol?.uppercased(), trace.route.message
+            ])
+            stage("④ 握手状态", status: trace.handshake.status, details: [
+                trace.handshake.viaLocalProxy.map { $0 ? "经本地代理" : "直连" },
+                trace.handshake.httpStatus.map { "HTTP \($0)" },
+                trace.handshake.latencyMS.map { "\($0) ms" }, trace.handshake.message
+            ])
+        }
+    }
+
+    private var ruleLayer: String? {
+        switch trace.rule.layer {
+        case .protection: "保护规则"
+        case .mode: "路由模式"
+        case .custom: "自定义规则"
+        case .feed: "订阅规则"
+        case .fallback: "兜底策略"
+        case nil: nil
+        }
+    }
+
+    private func stage(_ title: String, status: DomainTraceResult.Status, details: [String?]) -> some View {
+        let label: (String, Color) = switch status {
+        case .ok: ("通过", FlyxTheme.good)
+        case .warning: ("提示", FlyxTheme.accent)
+        case .failed: ("失败", FlyxTheme.bad)
+        case .skipped: ("已跳过", FlyxTheme.textMuted)
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.subheadline.weight(.medium))
+                Spacer()
+                FlyxBadge(title: label.0, tone: label.1)
+            }
+            let message = details.compactMap { $0 }.joined(separator: " · ")
+            if !message.isEmpty {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(FlyxTheme.textMuted)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(9)
+        .background(FlyxTheme.inset, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

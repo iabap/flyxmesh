@@ -70,7 +70,7 @@ func (a *app) failoverNodes(cfg Config) (failoverNode, []failoverNode) {
 	} else {
 		sourceID := cfg.sourceID()
 		for _, p := range cfg.Profiles {
-			if p.Feed != sourceID {
+			if p.Feed != sourceID || cfg.profileExcluded(p) {
 				continue
 			}
 			node := failoverNode{id: p.ID, name: p.Name, https: p}

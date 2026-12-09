@@ -66,7 +66,7 @@ final class TunnelController {
             guard config.engine == .https else {
                 throw FlyxMeshError.unavailable("模拟器本地模式使用内置 HTTPS 内核，请先切换内核。")
             }
-            let runtime = LocalHTTPSProxyServer(ruleEngine: RuleEngine(config: config), activeProfile: config.activeProfile)
+            let runtime = LocalHTTPSProxyServer(config: config)
             let requested = UInt16(exactly: config.settings.httpPort) ?? 7890
             let port: UInt16
             do { port = try await runtime.start(port: requested) }
@@ -158,7 +158,8 @@ final class TunnelController {
                 persistSimulatorSnapshot()
                 return
             }
-            proxy?.reload(config: config)
+            let interrupt = config.interruptOnSwitch && (config.activeProfile?.id != snapshot.activeNodeID || config.mode != snapshot.mode)
+            proxy?.reload(config: config, closeConnections: interrupt)
             snapshot.mode = config.mode
             snapshot.activeNodeID = config.activeProfile?.id
             snapshot.activeNodeName = config.displayedNodeName

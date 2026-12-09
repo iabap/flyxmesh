@@ -79,6 +79,8 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 	if err != nil {
 		return nil, err
 	}
+	feed := c.clashFeed("singbox")
+	excluded := filterSingboxNodes(config, feed.ExcludeKeywords)
 	config["log"] = map[string]any{"level": "warn"}
 	host := proxyListenHost(c.AllowLAN)
 	inbounds := []map[string]any{
@@ -109,6 +111,12 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 	global, groupRank := "", len(primaryGroupNames)
 	for _, item := range outbounds {
 		out, _ := item.(map[string]any)
+		if kind := stringField(out, "type"); kind == "selector" || kind == "urltest" {
+			delete(out, "interrupt_exist_connections")
+			if c.InterruptOnSwitch {
+				out["interrupt_exist_connections"] = true
+			}
+		}
 		if !policySelector(stringField(out, "type")) {
 			continue
 		}
@@ -133,6 +141,10 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 		route["find_process"] = true
 	}
 	final := stringField(route, "final")
+	if excluded[final] {
+		final = ""
+		delete(route, "final")
+	}
 	if final == "" {
 		first, _ := outbounds[0].(map[string]any)
 		final = stringField(first, "tag")
@@ -157,6 +169,11 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 	}
 	route["default_domain_resolver"] = "dns-local"
 	original, _ := route["rules"].([]any)
+	disabled := c.disabledRulesFor(feed)
+	original = filterSingboxRules(original, disabled, excluded, global)
+	if disabled[feedRuleKey("FINAL", "")] {
+		route["final"] = direct
+	}
 	prepended := []any{
 		map[string]any{"ip_is_private": true, "outbound": direct},
 		map[string]any{"domain_suffix": []string{"localhost", ".localhost", "local", ".local"}, "outbound": direct},
@@ -164,7 +181,7 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 		map[string]any{"clash_mode": "global", "outbound": global},
 		map[string]any{"clash_mode": "rule", "action": "sniff"},
 	}
-	prepended = append(prepended, singboxCustomRules(c.CustomRules, global, direct)...)
+	prepended = append(prepended, singboxCustomRules(c.CustomRules, global, direct, tags)...)
 	if tun {
 		prepended = append([]any{map[string]any{"protocol": "dns", "action": "hijack-dns"}}, prepended...)
 	}
@@ -172,7 +189,7 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 	return json.MarshalIndent(config, "", "  ")
 }
 
-func singboxCustomRules(custom []CustomRule, proxyTag, directTag string) []any {
+func singboxCustomRules(custom []CustomRule, proxyTag, directTag string, targets ...map[string]bool) []any {
 	var out []any
 	for _, rule := range custom {
 		if !rule.Enabled {
@@ -202,7 +219,7 @@ func singboxCustomRules(custom []CustomRule, proxyTag, directTag string) []any {
 		case "reject":
 			entry["action"] = "reject"
 		default:
-			entry["outbound"] = proxyTag
+			entry["outbound"] = customProxyTarget(rule.Target, proxyTag, targets)
 		}
 		out = append(out, entry)
 	}

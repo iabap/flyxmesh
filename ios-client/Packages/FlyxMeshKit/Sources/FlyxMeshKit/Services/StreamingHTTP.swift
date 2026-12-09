@@ -3,6 +3,7 @@ import Foundation
 /// One ephemeral request, with an explicit redirect policy and a bounded response body.
 final class StreamingHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     enum Limit {
+        case headers
         case reject(Int)
         case prefix(Int)
         case measure(Int)
@@ -73,7 +74,10 @@ final class StreamingHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable
             return
         }
         self.response = response
-        if case .measure = limit, !(200..<300).contains(response.statusCode) {
+        if case .headers = limit {
+            completionHandler(.cancel)
+            finishResponse()
+        } else if case .measure = limit, !(200..<300).contains(response.statusCode) {
             completionHandler(.cancel)
             finish(.failure(FlyxMeshError.httpStatus(response.statusCode)))
         } else {
@@ -84,6 +88,7 @@ final class StreamingHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard !lock.withLock({ terminal }) else { return }
         switch limit {
+        case .headers: return
         case let .reject(maximum):
             guard data.count <= maximum - bytes else {
                 finish(.failure(FlyxMeshError.invalid("HTTP response exceeds the size limit")))

@@ -178,13 +178,9 @@ object SingboxJSONParser {
                 null, "route" -> rule.string("outbound") ?: continue
                 else -> continue
             }
-            val keys = mapOf("domain" to RuleType.DOMAIN, "domain_suffix" to RuleType.DOMAIN_SUFFIX,
-                "domain_keyword" to RuleType.DOMAIN_KEYWORD, "ip_cidr" to RuleType.IP_CIDR, "process_name" to RuleType.PROCESS_NAME)
             val matchKeys = rule.keys - setOf("action", "outbound")
             if (matchKeys.isEmpty()) { final = target; break }
-            if (matchKeys.size != 1) continue
-            val key = matchKeys.single()
-            val kind = keys[key] ?: continue
+            val (key, kind) = singboxRuleField(rule) ?: continue
             val values = rule.words(key).ifEmpty { listOfNotNull(rule.string(key)) }
             rules += values.mapNotNull { value ->
                 runCatching { FeedRule(kind, normalizeRule(kind, value), action(target), target) }.getOrNull()
@@ -202,6 +198,19 @@ object SingboxJSONParser {
         return when (match.groupValues[2]) { "h" -> number * 3600; "m" -> number * 60; "ms" -> number / 1000; else -> number }
             .takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt()
     }
+}
+
+internal fun singboxRuleField(rule: JsonObject): Pair<String, RuleType>? {
+    val key = (rule.keys - setOf("action", "outbound")).singleOrNull() ?: return null
+    val type = when (key) {
+        "domain" -> RuleType.DOMAIN
+        "domain_suffix" -> RuleType.DOMAIN_SUFFIX
+        "domain_keyword" -> RuleType.DOMAIN_KEYWORD
+        "ip_cidr" -> RuleType.IP_CIDR
+        "process_name" -> RuleType.PROCESS_NAME
+        else -> return null
+    }
+    return key to type
 }
 
 internal fun validateOutboundReferences(element: JsonElement, depth: Int = 0) {

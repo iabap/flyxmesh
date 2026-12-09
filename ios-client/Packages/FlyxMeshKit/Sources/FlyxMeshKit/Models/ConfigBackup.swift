@@ -5,22 +5,31 @@ public struct BackupFeed: Codable, Equatable, Sendable {
     public var url: String
     public var kind: String
     public var autoSync: Bool
+    public var excludeKeywords: [String] = []
+    public var disabledFeedRules: [String] = []
 
-    public init(name: String = "", url: String, kind: String = "", autoSync: Bool = false) {
+    public init(name: String = "", url: String, kind: String = "", autoSync: Bool = false, excludeKeywords: [String] = [],
+                disabledFeedRules: [String] = []) {
         self.name = name
         self.url = url
         self.kind = kind
         self.autoSync = autoSync
+        self.excludeKeywords = excludeKeywords
+        self.disabledFeedRules = disabledFeedRules
     }
 
-    private enum CodingKeys: String, CodingKey { case name, url, kind, autoSync = "auto_sync" }
+    private enum CodingKeys: String, CodingKey {
+        case name, url, kind, autoSync = "auto_sync", excludeKeywords = "exclude_keywords"
+        case disabledFeedRules = "disabled_feed_rules"
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(name: try c.decodeIfPresent(String.self, forKey: .name) ?? "",
                   url: try c.decode(String.self, forKey: .url),
                   kind: try c.decodeIfPresent(String.self, forKey: .kind) ?? "",
-                  autoSync: try c.decodeIfPresent(Bool.self, forKey: .autoSync) ?? false)
+                  autoSync: try c.value(.autoSync, false), excludeKeywords: try c.value(.excludeKeywords, []),
+                  disabledFeedRules: try c.value(.disabledFeedRules, []))
     }
 
     public func normalized() throws -> Self {
@@ -37,7 +46,8 @@ public struct BackupFeed: Codable, Equatable, Sendable {
             throw FlyxMeshError.invalid("Invalid subscription URL")
         }
         return Self(name: name.trimmed.isEmpty ? canonicalHost(host) : name.trimmed,
-                    url: address, kind: resultKind, autoSync: autoSync)
+                    url: address, kind: resultKind, autoSync: autoSync, excludeKeywords: try NodeExclusionMatcher.validate(excludeKeywords),
+                    disabledFeedRules: disabledFeedRules.compactMap(FeedRule.canonicalSignature))
     }
 }
 
@@ -46,11 +56,13 @@ public struct BackupData: Codable, Equatable, Sendable {
     public var mode: RoutingMode
     public var delayTestURL: String?
     public var autoFailover: Bool?
+    public var interruptOnSwitch: Bool = false
     public var theme: String
     public var httpPort: Int
     public var socksPort: Int
     public var allowLAN: Bool
     public var customRules: [CustomRule]
+    public var disabledFeedRules: [String] = []
     public var ruleFallback: String
     public var proxyBypass: String
     public var hotkeys: [String: String]?
@@ -63,6 +75,7 @@ public struct BackupData: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case engine, mode, theme, profiles, feeds, hotkeys
         case delayTestURL = "delay_test_url", autoFailover = "auto_failover"
+        case interruptOnSwitch = "interrupt_on_switch", disabledFeedRules = "disabled_feed_rules"
         case httpPort = "http_port", socksPort = "socks_port", allowLAN = "allow_lan"
         case customRules = "custom_rules", ruleFallback = "rule_fallback", proxyBypass = "proxy_bypass"
         case xrayGroups = "xray_groups", iosProfiles = "ios_profiles"
@@ -73,11 +86,13 @@ public struct BackupData: Codable, Equatable, Sendable {
         mode = config.mode
         delayTestURL = config.delayTestURL.isEmpty ? nil : config.delayTestURL
         autoFailover = config.autoFailover ? true : nil
+        interruptOnSwitch = config.interruptOnSwitch
         theme = config.theme == .system ? "" : config.theme.rawValue
         httpPort = config.settings.httpPort
         socksPort = config.settings.socksPort
         allowLAN = config.settings.allowLAN
         customRules = config.customRules
+        disabledFeedRules = config.disabledFeedRules
         ruleFallback = config.ruleFallback.rawValue
         proxyBypass = config.settings.proxyBypass
         hotkeys = config.settings.hotkeys
@@ -89,7 +104,8 @@ public struct BackupData: Codable, Equatable, Sendable {
             feeds = config.feeds.compactMap { feed in
                 guard let url = feed.url, !url.isEmpty else { return nil }
                 return BackupFeed(name: feed.name, url: url, kind: feed.kind == "flyx" ? "flyx" : "mihomo",
-                                  autoSync: feed.autoSync)
+                                  autoSync: feed.autoSync, excludeKeywords: feed.excludeKeywords,
+                                  disabledFeedRules: feed.disabledFeedRules)
             }
             if profiles?.isEmpty == true { profiles = nil }
             if feeds?.isEmpty == true { feeds = nil }
@@ -103,11 +119,13 @@ public struct BackupData: Codable, Equatable, Sendable {
         mode = try c.decode(RoutingMode.self, forKey: .mode)
         delayTestURL = try c.decodeIfPresent(String.self, forKey: .delayTestURL)
         autoFailover = try c.decodeIfPresent(Bool.self, forKey: .autoFailover)
+        interruptOnSwitch = try c.value(.interruptOnSwitch, false)
         theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? ""
         httpPort = try c.decode(Int.self, forKey: .httpPort)
         socksPort = try c.decode(Int.self, forKey: .socksPort)
         allowLAN = try c.decodeIfPresent(Bool.self, forKey: .allowLAN) ?? false
         customRules = try c.decodeIfPresent([CustomRule].self, forKey: .customRules) ?? []
+        disabledFeedRules = try c.value(.disabledFeedRules, [])
         ruleFallback = try c.decodeIfPresent(String.self, forKey: .ruleFallback) ?? ""
         proxyBypass = try c.decodeIfPresent(String.self, forKey: .proxyBypass) ?? ""
         hotkeys = try c.decodeIfPresent([String: String].self, forKey: .hotkeys)
@@ -216,6 +234,7 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
         var normalized = data
         if normalized.ruleFallback == "auto" { normalized.ruleFallback = "" }
         normalized.customRules = try data.customRules.map { try $0.normalized() }
+        normalized.disabledFeedRules = data.disabledFeedRules.compactMap(FeedRule.canonicalSignature)
         normalized.proxyBypass = try Self.normalizeBypass(data.proxyBypass)
         normalized.delayTestURL = try data.delayTestURL.map(Self.normalizeDelayURL)
         normalized.hotkeys = try data.hotkeys.map(Self.normalizeHotkeys)
@@ -254,11 +273,13 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
         next.theme = ThemePreference(rawValue: data.theme) ?? .system
         next.delayTestURL = data.delayTestURL ?? ""
         next.autoFailover = data.autoFailover ?? false
+        next.interruptOnSwitch = data.interruptOnSwitch
         next.settings.proxyBypass = data.proxyBypass
         next.settings.hotkeys = data.hotkeys ?? [:]
         next.settings.allowLAN = data.allowLAN
         next.xrayGroups = data.xrayGroups ?? [:]
         next.ruleFallback = RuleFallback(rawValue: data.ruleFallback) ?? .followFeed
+        next.disabledFeedRules = data.disabledFeedRules
         if isRunning {
             summary.portsKeptRunning = next.settings.httpPort != data.httpPort || next.settings.socksPort != data.socksPort
         } else {
@@ -302,10 +323,13 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
                 next.feeds[index].name = feed.name
                 next.feeds[index].kind = feed.kind
                 next.feeds[index].autoSync = feed.autoSync
+                next.feeds[index].excludeKeywords = feed.excludeKeywords
+                next.feeds[index].disabledFeedRules = feed.disabledFeedRules
                 if firstImport { summary.feedsExisting += 1 }
             } else {
                 indices[feed.url] = next.feeds.count
-                next.feeds.append(SubscriptionFeed(name: feed.name, url: feed.url, kind: feed.kind, autoSync: feed.autoSync))
+                next.feeds.append(SubscriptionFeed(name: feed.name, url: feed.url, kind: feed.kind, autoSync: feed.autoSync,
+                                                   excludeKeywords: feed.excludeKeywords, disabledFeedRules: feed.disabledFeedRules))
                 summary.feedsAdded += 1
             }
         }

@@ -35,6 +35,8 @@ class FlyxViewModel(application: Application) : AndroidViewModel(application) {
     val versions = MutableStateFlow<Map<ProxyEngine, String>>(emptyMap())
     val sites = MutableStateFlow<Map<String, Result<ProbeResult>>>(emptyMap())
     val siteBusy = MutableStateFlow<Set<String>>(emptySet())
+    val domainTrace = MutableStateFlow<DomainTraceResult?>(null)
+    val domainTraceBusy = MutableStateFlow(false)
     val exit = MutableStateFlow<Diagnostics.Exit?>(null)
     val exitFailure = MutableStateFlow<Throwable?>(null)
     val exitBusy = MutableStateFlow(false)
@@ -132,10 +134,36 @@ class FlyxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectGroup(group: PolicyGroup, member: String?) {
         if (member != null && member !in group.members || group.type == GroupKind.DIRECT) return
+        if (FlyxState.config.value.groupSelections[group.name] == member) return
         update(reload = false) {
             it.copy(groupSelections = if (member == null) it.groupSelections - group.name else it.groupSelections + (group.name to member))
         }
         FlyxVpnService.switch(app, group.name, member)
+    }
+
+    fun setInterruptOnSwitch(enabled: Boolean) {
+        update(reload = false) { it.copy(interruptOnSwitch = enabled) }
+    }
+
+    fun saveNodeExclusions(feedID: String, keywords: List<String>) {
+        update { config ->
+            val updated = config.copy(feeds = config.feeds.map { feed ->
+                if (feed.id == feedID) feed.copy(excludeKeywords = keywords) else feed
+            })
+            if (config.activeFeedID == feedID) updated.migrated() else updated
+        }
+    }
+
+    fun setFeedRuleDisabled(rule: FeedRule, disabled: Boolean) {
+        val signature = rule.signature()
+        update { config ->
+            val feed = config.activeFeed ?: return@update config
+            val signatures = feed.disabledFeedRules - signature
+            config.copy(disabledFeedRules = config.disabledFeedRules - signature, feeds = config.feeds.map {
+                if (it.id != feed.id) it
+                else it.copy(disabledFeedRules = if (disabled) signatures + signature else signatures)
+            })
+        }
     }
 
     fun chooseEngine(engine: ProxyEngine) {
@@ -295,6 +323,24 @@ class FlyxViewModel(application: Application) : AndroidViewModel(application) {
                         siteBusy.value -= target.name
                     }
                 } }.awaitAll()
+            }
+        }
+    }
+
+    fun traceDomain(target: String) {
+        if (domainTraceBusy.value) return
+        val config = FlyxState.config.value
+        val status = FlyxState.status.value.fresh()
+        val live = status.takeIf { it.matchesRunningConfig(config) }
+        domainTrace.value = null
+        domainTraceBusy.value = true
+        runAction("域名链路诊断") {
+            try {
+                domainTrace.value = withContext(Dispatchers.IO) {
+                    Diagnostics.traceDomain(target, config, live?.localProxyPort, live?.policyMembers.orEmpty())
+                }
+            } finally {
+                domainTraceBusy.value = false
             }
         }
     }

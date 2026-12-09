@@ -7,11 +7,14 @@ import (
 )
 
 type feedRuleView struct {
-	Type      string `json:"type"`
-	Payload   string `json:"payload"`
-	Target    string `json:"target"`
-	Action    string `json:"action"` // "proxy", "direct", "reject"
-	Supported bool   `json:"supported"`
+	Key        string `json:"key"`
+	Type       string `json:"type"`
+	Payload    string `json:"payload"`
+	Target     string `json:"target"`
+	Action     string `json:"action"` // "proxy", "direct", "reject"
+	Supported  bool   `json:"supported"`
+	Disabled   bool   `json:"disabled"`
+	Overridden bool   `json:"overridden"`
 }
 
 type feedRulesResponse struct {
@@ -56,10 +59,7 @@ func (a *app) activeRuleFeedSignature(c Config) string {
 	if !ok {
 		return ""
 	}
-	if c.Engine == "singbox" {
-		return feed.ID + ":" + feed.Singbox
-	}
-	return feed.ID + ":" + feed.YAML
+	return feed.ID + ":" + feed.clashVersion(c.Engine) + "\x00" + strings.Join(feed.DisabledFeedRules, "\x00")
 }
 
 func (a *app) compileEffectiveRules(c Config) rules {
@@ -72,10 +72,16 @@ func (a *app) compileEffectiveRules(c Config) rules {
 	feed, ok := a.activeRuleFeed(c)
 	if ok && feed.YAML != "" {
 		if rows, err := a.readClashRules(feed); err == nil {
-			feedRules, _, feedDefault, _ = parseClashFeedRules(rows)
+			feedRules, _, feedDefault, _ = parseClashFeedRules(filterClashFeedRules(rows, c.disabledRulesFor(feed)))
 		}
 	}
-	compiled, err := compileRules(c.CustomRules, feedRules, c.RuleFallback, feedDefault)
+	targets := make(map[string]bool)
+	for _, profile := range c.Profiles {
+		if profile.Feed == c.sourceID() && !c.profileExcluded(profile) {
+			targets[profile.Name], targets[profile.ID] = true, true
+		}
+	}
+	compiled, err := compileRules(c.CustomRules, feedRules, c.RuleFallback, feedDefault, targets)
 	if err != nil {
 		compiled, _ = compileRules(nil, feedRules, c.RuleFallback, feedDefault)
 	}
@@ -83,10 +89,8 @@ func (a *app) compileEffectiveRules(c Config) rules {
 	return compiled
 }
 
-func (a *app) feedRulesView(ctx context.Context) (feedRulesResponse, error) {
-	a.mu.Lock()
-	cfg, run, switching := a.cfg, a.run, a.switching
-	a.mu.Unlock()
+func (a *app) feedRulesView(_ context.Context) (feedRulesResponse, error) {
+	cfg, _ := a.routing()
 
 	if cfg.Engine == "mihomo" || cfg.Engine == "singbox" {
 		feed := cfg.clashFeed(cfg.Engine)
@@ -95,30 +99,6 @@ func (a *app) feedRulesView(ctx context.Context) (feedRulesResponse, error) {
 			FeedName: feed.Name,
 			Source:   "none",
 			Rules:    []feedRuleView{},
-		}
-		if rt, ok := run.(*mihomoRuntime); ok && !switching {
-			if rt.ctx != nil {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithCancel(ctx)
-				stop := context.AfterFunc(rt.ctx, cancel)
-				defer cancel()
-				defer stop()
-			}
-			live, err := rt.controller.rules(ctx)
-			if err == nil {
-				resp.Source = "runtime"
-				resp.Rules = make([]feedRuleView, 0, len(live))
-				for _, r := range live {
-					resp.Rules = append(resp.Rules, feedRuleView{
-						Type:      r.Type,
-						Payload:   r.Payload,
-						Target:    r.Proxy,
-						Action:    clashTargetAction(r.Proxy),
-						Supported: true,
-					})
-				}
-				return resp, nil
-			}
 		}
 		if feed.ID == "" {
 			return resp, nil
@@ -129,7 +109,7 @@ func (a *app) feedRulesView(ctx context.Context) (feedRulesResponse, error) {
 			if err != nil {
 				return resp, nil
 			}
-			resp.Rules = parseSingboxFeedRules(body)
+			resp.Rules = setFeedRuleFlags(parseSingboxFeedRules(body), cfg, feed)
 			return resp, nil
 		}
 		rows, err := a.readClashRules(feed)
@@ -140,7 +120,7 @@ func (a *app) feedRulesView(ctx context.Context) (feedRulesResponse, error) {
 		for i := range views {
 			views[i].Supported = true
 		}
-		resp.Rules = views
+		resp.Rules = setFeedRuleFlags(views, cfg, feed)
 		return resp, nil
 	}
 
@@ -162,7 +142,10 @@ func (a *app) feedRulesView(ctx context.Context) (feedRulesResponse, error) {
 			resp.Source = "feed"
 			resp.FeedDefault = feedDefault
 			resp.Unsupported = unsupported
-			resp.Rules = views
+			resp.Rules = setFeedRuleFlags(views, cfg, feed)
+			if disabled := cfg.disabledRulesFor(feed); len(disabled) != 0 {
+				_, _, resp.FeedDefault, _ = parseClashFeedRules(filterClashFeedRules(rows, disabled))
+			}
 		}
 	}
 	switch cfg.RuleFallback {
@@ -196,20 +179,41 @@ func (a *app) xrayRuleConfig(c Config) (xrayNode, xrayPolicy, rules, feedRulesRe
 	active := selectedXrayNode(c.XrayActive, nodes)
 	feed, _ := a.xrayRuleFeed(c)
 	policy, rows := a.readXrayPolicy(c, feed, active, nodes)
+	targets := make(map[string]bool)
+	for name := range policy.proxies {
+		if xrayBuiltin(name) == "" {
+			targets[name] = true
+		}
+	}
+	for _, node := range nodes {
+		targets[node.Name] = true
+	}
 	dir, hasGeosite, hasGeoip := a.xrayAssets()
 	geo := &xrayGeoData{
 		dir: dir, assets: xrayGeoAssets{Geosite: hasGeosite, Geoip: hasGeoip},
 		entries: make(map[string]map[string][]byte), matches: make(map[string]*xrayGeoMatch),
 	}
-	parsed := parseClashRules(rows, policy, geo)
-	compiled, err := compileRules(c.CustomRules, parsed.compiled, c.RuleFallback, parsed.defaultAction)
+	original := parseClashRules(rows, policy, geo)
+	parsed := original
+	if disabled := c.disabledRulesFor(feed); len(disabled) != 0 {
+		parsed = parseClashRules(filterClashFeedRules(rows, disabled), policy, geo)
+	}
+	compiled, err := compileRules(c.CustomRules, parsed.compiled, c.RuleFallback, parsed.defaultAction, targets)
 	if err != nil {
 		compiled, _ = compileRules(nil, parsed.compiled, c.RuleFallback, parsed.defaultAction)
 	}
 	compiled.feedTarget = parsed.defaultTarget
 	compiled.feedID = feed.ID
+	if len(policy.groups) == 0 {
+		for _, item := range compiled.custom {
+			if item.target != "" {
+				policy = standaloneXrayPolicy(active, nodes)
+				break
+			}
+		}
+	}
 	view := feedRulesResponse{FeedID: feed.ID, FeedName: feed.Name, Source: "none", Fallback: "direct",
-		FeedDefault: parsed.defaultAction, Unsupported: parsed.unsupported, Rules: parsed.views}
+		FeedDefault: parsed.defaultAction, Unsupported: original.unsupported, Rules: setFeedRuleFlags(original.views, c, feed)}
 	if rows != nil {
 		view.Source = "feed"
 	}
@@ -241,16 +245,11 @@ func parseClashRules(rows []any, policy xrayPolicy, geo *xrayGeoData) parsedClas
 		if line == "" {
 			continue
 		}
-		kind, rest, _ := strings.Cut(line, ",")
-		kind = strings.ToUpper(strings.TrimSpace(kind))
-		if kind == "" {
+		kind, value, target := clashRuleParts(line)
+		if kind == "" || target == "" {
 			continue
 		}
 		if kind == "MATCH" || kind == "FINAL" {
-			target := strings.TrimSpace(rest)
-			if target == "" || strings.Contains(target, ",") {
-				continue
-			}
 			action, supported := policy.ruleAction(target)
 			if !terminal {
 				terminal = true
@@ -266,6 +265,7 @@ func parseClashRules(rows []any, policy xrayPolicy, geo *xrayGeoData) parsedClas
 				unsupported++
 			}
 			views = append(views, feedRuleView{
+				Key:       feedRuleKey(kind, ""),
 				Type:      kind,
 				Payload:   "未命中规则兜底",
 				Target:    target,
@@ -275,13 +275,6 @@ func parseClashRules(rows []any, policy xrayPolicy, geo *xrayGeoData) parsedClas
 			continue
 		}
 
-		value, afterValue, _ := strings.Cut(rest, ",")
-		target, _, _ := strings.Cut(afterValue, ",")
-		value = strings.TrimSpace(value)
-		target = strings.TrimSpace(target)
-		if target == "" {
-			continue
-		}
 		action, targetSupported := policy.ruleAction(target)
 		supported := false
 		if !terminal && targetSupported {
@@ -302,6 +295,7 @@ func parseClashRules(rows []any, policy xrayPolicy, geo *xrayGeoData) parsedClas
 			unsupported++
 		}
 		views = append(views, feedRuleView{
+			Key:       feedRuleKey(kind, value),
 			Type:      kind,
 			Payload:   publicRulePayload(kind, value),
 			Target:    target,
@@ -328,14 +322,14 @@ func compileClashFeedRule(kind, value, action string) (compiledRule, bool) {
 	switch kind {
 	case "DOMAIN", "DOMAIN-SUFFIX":
 		host := strings.ToLower(strings.TrimSuffix(value, "."))
-		if _, err := netip.ParseAddr(host); err == nil || !validHost(host) {
-			return compiledRule{}, false
-		}
 		ruleKind := "domain"
 		if kind == "DOMAIN-SUFFIX" {
 			ruleKind = "domain_suffix"
 			host = strings.TrimPrefix(host, "*.")
 			host = strings.TrimPrefix(host, ".")
+		}
+		if _, err := netip.ParseAddr(host); err == nil || !validHost(host) {
+			return compiledRule{}, false
 		}
 		return compiledRule{kind: ruleKind, value: host, action: action, source: "feed"}, true
 	case "DOMAIN-KEYWORD":
@@ -387,19 +381,11 @@ func parseSingboxFeedRules(body []byte) []feedRuleView {
 			views = append(views, feedRuleView{Type: "IP-PRIVATE", Payload: "LAN / 私有地址", Target: target, Action: action, Supported: true})
 			matched = true
 		}
-		for _, field := range []struct{ key, label string }{
-			{"rule_set", "RULE-SET"},
-			{"domain", "DOMAIN"},
-			{"domain_suffix", "DOMAIN-SUFFIX"},
-			{"domain_keyword", "DOMAIN-KEYWORD"},
-			{"process_name", "PROCESS-NAME"},
-			{"ip_cidr", "IP-CIDR"},
-			{"geosite", "GEOSITE"},
-			{"geoip", "GEOIP"},
-			{"protocol", "PROTOCOL"},
-		} {
+		for _, field := range singboxOverrideFields {
 			for _, item := range singboxStringList(m[field.key]) {
-				views = append(views, feedRuleView{Type: field.label, Payload: publicRulePayload(field.label, item), Target: target, Action: action, Supported: true})
+				key := feedRuleKey(field.kind, item)
+				kind, _, _ := strings.Cut(key, ",")
+				views = append(views, feedRuleView{Key: key, Type: kind, Payload: publicRulePayload(kind, item), Target: target, Action: action, Supported: true})
 				matched = true
 			}
 		}
@@ -433,6 +419,8 @@ func singboxStringList(value any) []string {
 			}
 		}
 		return out
+	case []string:
+		return v
 	}
 	return nil
 }

@@ -24,11 +24,21 @@ public enum SingboxConfigCompiler {
         }
         let feed = feed ?? config.activeFeed
         let groups = feed.map { config.groups(for: .singbox, feed: $0) } ?? []
-        let compatible = config.profiles(for: .singbox).filter { $0.feed == (feed?.id ?? "") }
+        let compatible = config.profiles(for: .singbox, overriding: feed).filter { $0.feed == (feed?.id ?? "") }
         var root = try singboxJSON.map(SingboxParser.configuration) ?? [:]
         var route = root["route"] as? [String: Any] ?? [:]
         var outbounds = root["outbounds"] as? [[String: Any]] ?? []
-        let endpoints = root["endpoints"] as? [[String: Any]] ?? []
+        var endpoints = root["endpoints"] as? [[String: Any]] ?? []
+        let policyTypes = ["selector", "urltest", "fallback", "direct", "block", "dns"]
+        let groupNames = Set(outbounds.filter { policyTypes.contains($0["type"] as? String ?? "") }
+            .compactMap { $0["tag"] as? String }).union(feed?.groupNames ?? [])
+        let matcher = NodeExclusionMatcher(feed?.excludeKeywords ?? [])
+        let excluded = Set((outbounds + endpoints).compactMap { $0["tag"] as? String }.filter {
+            matcher.excludes($0, protecting: groupNames)
+        })
+        outbounds.removeAll { ($0["tag"] as? String).map(excluded.contains) == true }
+        endpoints.removeAll { ($0["tag"] as? String).map(excluded.contains) == true }
+        if root["endpoints"] != nil { root["endpoints"] = endpoints }
         var tags = Set((outbounds + endpoints).compactMap { $0["tag"] as? String })
         var profileTags: [String: String] = [:]
         var aliases: [String: String] = [:]
@@ -58,11 +68,12 @@ public enum SingboxConfigCompiler {
 
         let direct = uniqueTag("flyxmesh-direct", used: &tags)
         outbounds.append(["type": "direct", "tag": direct])
-        let selectedProfile = config.activeProfile(for: .singbox).flatMap { profileTags[$0.id] }
+        let selectedProfile = config.activeProfile(for: .singbox, feed: feed, sourceID: feed?.id ?? "").flatMap { profileTags[$0.id] }
         let reject = uniqueTag("flyxmesh-reject", used: &tags)
         var needsRejectGroupMember = false
         func resolveTag(_ target: String) -> String? {
             if target == "DIRECT", !tags.contains(target) { return direct }
+            if ["COMPATIBLE", "PASS", "PASS-RULE"].contains(target), !tags.contains(target) { return direct }
             if ["REJECT", "REJECT-DROP"].contains(target), !outbounds.contains(where: { $0["tag"] as? String == target }) {
                 needsRejectGroupMember = true
                 return reject
@@ -127,12 +138,20 @@ public enum SingboxConfigCompiler {
             for index in outbounds.indices {
                 let outbound = outbounds[index]
                 guard let type = outbound["type"] as? String, ["selector", "urltest", "fallback"].contains(type),
-                      let tag = outbound["tag"] as? String, let members = outbound["outbounds"] as? [String] else { continue }
+                      let tag = outbound["tag"] as? String, let originalMembers = outbound["outbounds"] as? [String] else { continue }
+                let remaining = originalMembers.filter { !excluded.contains($0) }
+                let members = remaining.isEmpty && !originalMembers.isEmpty ? [direct] : remaining
                 let preferred = (config.selectedGroup != nil || groups.isEmpty ? selectedProfile : nil)
                     ?? outbound["default"] as? String
-                let mappings = members.reduce(into: [String: String]()) { $0[$1] = $1 }
-                outbounds[index] = controlledGroup(outbound, name: tag, kind: type, members: members,
-                                                   mappings: mappings, defaultMember: preferred)
+                var mappings = members.reduce(into: [String: String]()) { $0[$1] = $1 }
+                if members == [direct] { mappings["DIRECT"] = direct }
+                var filtered = outbound
+                filtered["outbounds"] = members
+                if let saved = filtered["default"] as? String, !members.contains(saved) {
+                    filtered.removeValue(forKey: "default")
+                }
+                outbounds[index] = controlledGroup(filtered, name: tag, kind: type, members: members,
+                                                  mappings: mappings, defaultMember: preferred)
             }
         }
         outbounds.append(contentsOf: automaticOutbounds)
@@ -145,8 +164,9 @@ public enum SingboxConfigCompiler {
             outbounds.contains { $0["tag"] as? String == requested && ["selector", "urltest", "direct"].contains($0["type"] as? String ?? "") }
                 ? requested : nil
         }
-        let originalFinal = (route["final"] as? String).flatMap { $0.isEmpty ? nil : $0 } ??
+        let requestedFinal = (route["final"] as? String).flatMap { $0.isEmpty ? nil : $0 } ??
             (root["outbounds"] as? [[String: Any]])?.first?["tag"] as? String
+        let originalFinal = requestedFinal.flatMap { excluded.contains($0) ? nil : $0 }
         let policy = config.primaryPolicyGroup(in: groups, feed: feed)?.name
         let global = requestedGroup ?? policy ?? selectedProfile ?? originalFinal ?? originalProxy
         guard tags.contains(global) else { throw FlyxMeshError.invalid("Unknown sing-box final or selected outbound") }
@@ -163,21 +183,27 @@ public enum SingboxConfigCompiler {
         ]
         for raw in config.customRules where raw.enabled && raw.type != .processName {
             let rule = try raw.normalized()
-            rules.append(routeRule(type: rule.type, value: rule.value, action: rule.action, proxy: global, direct: direct))
+            let exit = rule.target.map { aliases[$0] ?? $0 }.flatMap { tags.contains($0) ? $0 : nil } ?? global
+            rules.append(routeRule(type: rule.type, value: rule.value, action: rule.action, proxy: exit, direct: direct))
         }
 
-        var final = originalFinal ?? direct
+        var final = originalFinal ?? (requestedFinal == nil ? direct : global)
         if singboxJSON != nil {
             var original = route["rules"] as? [[String: Any]] ?? []
             if config.ruleFallback != .followFeed, let catchAll = original.firstIndex(where: isUnconditionalRoute) {
                 original = Array(original.prefix(upTo: catchAll))
             }
-            rules.append(contentsOf: original)
+            let disabled = config.disabledFeedRuleSignatures(in: feed)
+            rules.append(contentsOf: original.compactMap { entry in
+                guard var entry = strippingDisabledMatches(entry, disabled: disabled) else { return nil }
+                if let outbound = entry["outbound"] as? String, excluded.contains(outbound) { entry["outbound"] = global }
+                return entry
+            })
             if config.ruleFallback == .followFeed, config.selectedGroup != nil, originalFinal == originalProxy {
                 final = global
             }
         } else {
-            for raw in feed?.rules ?? [] where raw.type != .processName {
+            for raw in config.enabledFeedRules(in: feed) where raw.type != .processName {
                 let rule = try raw.normalized()
                 let selected = rule.action == .proxy ? rule.target.flatMap(resolveTag) ?? global : global
                 rules.append(routeRule(type: rule.type, value: rule.value, action: rule.action, proxy: selected, direct: direct))
@@ -305,6 +331,40 @@ public enum SingboxConfigCompiler {
     private static func isUnconditionalRoute(_ entry: [String: Any]) -> Bool {
         let action = entry["action"] as? String ?? "route"
         return ["route", "reject"].contains(action) && Set(entry.keys).isSubset(of: ["action", "outbound"])
+    }
+
+    private static func strippingDisabledMatches(_ entry: [String: Any], disabled: Set<String>) -> [String: Any]? {
+        guard !disabled.isEmpty else { return entry }
+        var filtered = entry
+        if entry["invert"] as? Bool == true {
+            var positive = entry
+            positive.removeValue(forKey: "invert")
+            guard let remaining = strippingDisabledMatches(positive, disabled: disabled),
+                  NSDictionary(dictionary: remaining).isEqual(to: positive) else { return nil }
+            return entry
+        }
+        if entry["type"] as? String == "logical", let children = entry["rules"] as? [[String: Any]] {
+            let kept = children.compactMap { strippingDisabledMatches($0, disabled: disabled) }
+            guard !kept.isEmpty, kept.count == children.count || entry["mode"] as? String == "or" else { return nil }
+            filtered["rules"] = kept
+        }
+        let domainTypes: [RuleType] = [.domain, .domainSuffix, .domainKeyword]
+        var removedDomainField = false
+        for type in RuleType.allCases {
+            let key = type.rawValue
+            let values = entry[key] as? [String] ?? (entry[key] as? String).map { [$0] } ?? []
+            let remaining = values.filter { !disabled.contains(FeedRule.signature(type: type, value: $0)) }
+            guard remaining.count != values.count else { continue }
+            if remaining.isEmpty {
+                guard domainTypes.contains(type) else { return nil }
+                filtered.removeValue(forKey: key)
+                removedDomainField = true
+            } else {
+                filtered[key] = remaining
+            }
+        }
+        if removedDomainField && !domainTypes.contains(where: { filtered[$0.rawValue] != nil }) { return nil }
+        return filtered
     }
 
     private static func routeRule(type: RuleType, value: String, action: RuleAction, proxy: String, direct: String) -> [String: Any] {

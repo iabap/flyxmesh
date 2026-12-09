@@ -6,6 +6,102 @@ import XCTest
 @testable import FlyxMeshKit
 
 final class LoopbackTests: XCTestCase {
+    func testReloadCanCloseExistingSessionsWithoutDroppingListener() async throws {
+        let target = try LoopbackFixture { _ in httpResponse(200, body: "still open") }
+        let proxy = LocalHTTPSProxyServer(ruleEngine: RuleEngine(mode: .direct))
+        let port = try await proxy.start()
+        defer { proxy.stop() }
+        func openTunnel() throws -> TestSocket {
+            let client = try TestSocket(port: port)
+            try client.send("CONNECT 127.0.0.1:\(target.port) HTTP/1.1\r\n\r\n")
+            XCTAssertEqual(try client.readHeader(), "HTTP/1.1 200 Connection Established\r\n\r\n")
+            return client
+        }
+        let preserved = try openTunnel()
+        proxy.reload(ruleEngine: RuleEngine(mode: .global), activeProfile: nil)
+        try preserved.send("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        XCTAssertTrue(try preserved.readToEnd().contains("still open"))
+
+        let interrupted = try openTunnel()
+        proxy.reload(ruleEngine: RuleEngine(mode: .direct), activeProfile: nil, closeConnections: true)
+        XCTAssertEqual(try interrupted.readToEnd(), "")
+        XCTAssertEqual(proxy.boundPort, port)
+        let fresh = try openTunnel()
+        proxy.closeAllConnections()
+        XCTAssertEqual(try fresh.readToEnd(), "")
+        XCTAssertEqual(proxy.boundPort, port)
+    }
+
+    func testHTTPSProxyRoutesNamedCustomTarget() async throws {
+        let upstream = try TLSLoopbackFixture()
+        let feed = SubscriptionFeed(id: "feed", name: "Feed")
+        let primary = ProxyProfile(name: "Primary", host: "primary.invalid", port: 443, feed: feed.id)
+        let selected = ProxyProfile(name: "Selected", host: "upstream.test", port: Int(upstream.port), sni: "upstream.test",
+                                    username: "user", password: "fixture", upstreamIP: "127.0.0.1", insecure: true, feed: feed.id)
+        let config = AppConfig(active: primary.id, activeFeedID: feed.id, profiles: [primary, selected], feeds: [feed],
+                               customRules: [.init(type: .ipCIDR, value: "203.0.113.8/32", action: .proxy, target: selected.name)])
+        let proxy = LocalHTTPSProxyServer(config: config)
+        let port = try await proxy.start()
+        defer { proxy.stop() }
+        let client = try TestSocket(port: port)
+        try client.send("CONNECT 203.0.113.8:443 HTTP/1.1\r\n\r\n")
+        XCTAssertEqual(try client.readHeader(), "HTTP/1.1 200 Connection Established\r\n\r\n")
+        XCTAssertEqual(try client.readToEnd(), "secure upstream")
+    }
+
+    func testDomainTraceDirectProxyAndBlockedHandshakes() async throws {
+        let target = try LoopbackFixture { _ in httpResponse(403) }
+        let diagnostics = DiagnosticsService()
+        let direct = await diagnostics.traceDomain(" HTTP://LOCALHOST.:\(target.port)/test#fragment ", config: .init(mode: .direct),
+                                                   localProxyPort: 1, liveMembers: [:])
+        XCTAssertTrue(direct.ok)
+        XCTAssertEqual(direct.domain, "localhost")
+        XCTAssertNil(direct.url?.fragment)
+        XCTAssertTrue(direct.dns.addresses.contains("127.0.0.1"))
+        XCTAssertEqual(direct.rule.action, .direct)
+        XCTAssertEqual(direct.route.chain, ["DIRECT"])
+        XCTAssertEqual(direct.handshake.httpStatus, 403)
+        XCTAssertEqual(direct.handshake.viaLocalProxy, false)
+
+        let upstream = try LoopbackFixture(exchange: { request, client in
+            XCTAssertTrue(request.hasPrefix("CONNECT 203.0.113.8:80 "))
+            try client.send("HTTP/1.1 200 Connection Established\r\n\r\n")
+            _ = try client.readHeader()
+            try client.send(httpResponse(204))
+        })
+        let profile = ProxyProfile(name: "Proxy", host: "proxy.test", port: Int(upstream.port),
+                                   upstreamIP: "127.0.0.1", protocolName: "http")
+        let proxy = LocalHTTPSProxyServer(ruleEngine: .init(mode: .global), activeProfile: profile)
+        let port = try await proxy.start()
+        defer { proxy.stop() }
+
+        let proxied = await diagnostics.traceDomain("http://203.0.113.8/probe",
+                                                    config: .init(engine: .mihomo, mode: .global, profiles: [profile]),
+                                                    localProxyPort: port, liveMembers: [:])
+        XCTAssertTrue(proxied.ok)
+        XCTAssertEqual(proxied.dns.status, .warning)
+        XCTAssertEqual(proxied.route.chain, ["Proxy"])
+        XCTAssertEqual(proxied.handshake.viaLocalProxy, true)
+        XCTAssertEqual(proxied.handshake.httpStatus, 204)
+
+        let blockedRule = FeedRule(type: .ipCIDR, value: "203.0.113.0/24", action: .reject)
+        let feed = SubscriptionFeed(name: "Feed", rules: [blockedRule])
+        var config = AppConfig(activeFeedID: feed.id, feeds: [feed])
+        let blocked = await diagnostics.traceDomain("203.0.113.8", config: config, localProxyPort: port, liveMembers: [:])
+        XCTAssertEqual(blocked.failedStage, .rule)
+        XCTAssertEqual(blocked.handshake.status, .skipped)
+        XCTAssertEqual(blocked.handshake.message, "规则已拦截")
+        config.disabledFeedRules = [blockedRule.signature]
+        config.settings.proxyBypass = "203.0.113.0/24"
+        XCTAssertEqual(RuleEngine(config: config).evaluate(host: "203.0.113.8").layer, .protection)
+
+        let invalid = await diagnostics.traceDomain("ftp://localhost", config: .init(mode: .direct),
+                                                    localProxyPort: nil, liveMembers: [:])
+        XCTAssertEqual(invalid.failedStage, .dns)
+        XCTAssertEqual(invalid.rule.status, .skipped)
+        XCTAssertEqual(invalid.handshake.status, .skipped)
+    }
+
     func testRealCONNECTPlainHTTPRejectedRouteAndHotReload() async throws {
         let target = try LoopbackFixture { request in
             let expected = request.hasPrefix("GET /inside?key=1 HTTP/1.1\r\n") &&

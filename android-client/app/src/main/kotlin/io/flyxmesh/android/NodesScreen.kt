@@ -53,6 +53,7 @@ internal fun NodesScreen(config: AppConfig, status: TunnelSnapshot, model: FlyxV
     var editor by remember { mutableStateOf<ProxyProfile?>(null) }
     var linkSheet by rememberSaveable { mutableStateOf(false) }
     var delete by remember { mutableStateOf<ProxyProfile?>(null) }
+    var editingFilter by rememberSaveable(config.activeFeedID) { mutableStateOf(false) }
     var openNodes by rememberSaveable { mutableStateOf(true) }
     val primaryName = config.primaryGroup?.name
     var expanded by remember(config.activeFeedID, config.engine, primaryName) { mutableStateOf(setOfNotNull(primaryName)) }
@@ -114,6 +115,13 @@ internal fun NodesScreen(config: AppConfig, status: TunnelSnapshot, model: FlyxV
                     FilterChip(filter == item, { filter = item }, { Text(item.label) })
                 }
             }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(config.interruptOnSwitch, { model.setInterruptOnSwitch(!config.interruptOnSwitch) },
+                    { Text("切换时断开旧连接") })
+                config.activeFeed?.let { feed ->
+                    AssistChip({ editingFilter = true }, { Text("已过滤 ${config.filteredNodeCount(feed)} 个节点") })
+                }
+            }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 TextButton({ sorted = !sorted }) {
                     Text(if (sorted) "延迟 ↑" else "延迟排序")
@@ -165,6 +173,12 @@ internal fun NodesScreen(config: AppConfig, status: TunnelSnapshot, model: FlyxV
             NodeRow(node, node.id == config.activeProfile?.id, delays[node.id], node.id in testing,
                 select = { model.update { it.copy(active = node.id) } }, test = { model.test(listOf(node)) },
                 speed = { model.bandwidth(node) }, edit = { editor = node }, delete = { delete = node })
+        }
+    }
+    config.activeFeed?.takeIf { editingFilter }?.let { feed ->
+        NodeExclusionEditor(feed, { editingFilter = false }) { keywords ->
+            model.saveNodeExclusions(feed.id, keywords)
+            editingFilter = false
         }
     }
     editor?.let { profile ->

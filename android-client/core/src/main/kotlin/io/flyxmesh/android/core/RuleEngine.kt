@@ -39,12 +39,20 @@ enum class RuleAction(val title: String) {
 }
 
 @Serializable
-data class CustomRule(val id: String = "", val type: RuleType, val value: String, val action: RuleAction, val enabled: Boolean = false) {
-    fun normalized() = copy(value = normalizeRule(type, value))
+data class CustomRule(
+    val id: String = "", val type: RuleType, val value: String, val action: RuleAction, val enabled: Boolean = false,
+    val target: String? = null
+) {
+    fun normalized() = copy(value = normalizeRule(type, value),
+        target = target?.trim()?.takeIf { action == RuleAction.PROXY && it.isNotEmpty() })
 }
 
 @Serializable
-data class FeedRule(val type: RuleType, val value: String, val action: RuleAction, val target: String? = null)
+data class FeedRule(val type: RuleType, val value: String, val action: RuleAction, val target: String? = null) {
+    fun signature(): String = ruleSignature(type, value)
+}
+
+fun ruleSignature(type: RuleType, value: String): String = "${type.label.uppercase()},${normalizeRule(type, value)}"
 
 internal fun normalizeRule(type: RuleType, raw: String): String {
     val value = raw.trim()
@@ -96,7 +104,8 @@ data class ConnectionRule(
     val value: String = "",
     val customID: String? = null,
     val source: String? = null,
-    val feedID: String? = null
+    val feedID: String? = null,
+    val target: String? = null
 ) {
     fun matches(ruleType: RuleType, ruleValue: String): Boolean =
         (type.filter(Char::isLetter).equals(ruleType.label.filter(Char::isLetter), ignoreCase = true) ||
@@ -105,11 +114,18 @@ data class ConnectionRule(
 }
 
 class RuleEngine(private val config: AppConfig) {
-    private data class Match(val type: RuleType, val value: String, val action: RuleAction, val customID: String? = null,
-                             val prefix: IPPrefix? = IPPrefix.parse(value))
+    private data class Match(val type: RuleType, val value: String, val action: RuleAction, val target: String?,
+                             val customID: String? = null, val prefix: IPPrefix? = IPPrefix.parse(value))
+    private val profiles = config.activeProfiles
+    private val groups = supportedGroups(config.activeGroups, profiles)
+    private val activeProfile = config.activeProfile
+    private val preferred = primaryGroupIn(groups, config.activeFeed)?.name ?: activeProfile?.name
+        ?: "DIRECT".takeUnless { config.engine == ProxyEngine.HTTPS }
+    private val proxyTargets = (profiles.map { it.name } + groups.map { it.name }).toSet() + NodeExclusions.builtins
+
     private val rules = config.customRules.filter { it.enabled }.mapNotNull { rule ->
-        runCatching { Match(rule.type, normalizeRule(rule.type, rule.value), rule.action, rule.id) }.getOrNull()
-    } + config.activeFeed?.rules.orEmpty().map { Match(it.type, it.value, it.action) }
+        runCatching { rule.normalized() }.getOrNull()?.let { Match(it.type, it.value, it.action, it.target, it.id) }
+    } + config.enabledFeedRules().map { Match(it.type, normalizeRule(it.type, it.value), it.action, it.target) }
     private val bypass = bypassEntries(config.settings.proxyBypass).map { item ->
         item to Regex(Regex.escape(item).replace("*", "\\E.*\\Q").replace("?", "\\E.\\Q"), RegexOption.IGNORE_CASE)
     }
@@ -119,13 +135,18 @@ class RuleEngine(private val config: AppConfig) {
 
     fun decision(host: String, resolvedAddresses: List<InetAddress> = emptyList()): Pair<RuleAction, ConnectionRule> {
         val name = canonicalHost(host)
-        if (config.mode == RoutingMode.DIRECT) return RuleAction.DIRECT to ConnectionRule("全局直连")
-        if (isLocal(name) || resolvedAddresses.any(::isPrivate)) return RuleAction.DIRECT to ConnectionRule("局域网保护")
+        if (config.mode == RoutingMode.DIRECT) return RuleAction.DIRECT to ConnectionRule("全局直连", source = "mode", target = "DIRECT")
+        if (isLocal(name) || resolvedAddresses.any(::isPrivate)) {
+            return RuleAction.DIRECT to ConnectionRule("局域网保护", source = "bypass", target = "DIRECT")
+        }
         val exception = bypass.firstOrNull { (entry, pattern) ->
             if (entry == "<local>") '.' !in name else pattern.matches(name)
         }
-        if (exception != null) return RuleAction.DIRECT to ConnectionRule("代理绕过", exception.first)
-        if (config.mode == RoutingMode.GLOBAL) return RuleAction.PROXY to ConnectionRule("全局代理")
+        if (exception != null) return RuleAction.DIRECT to ConnectionRule("代理绕过", exception.first, source = "bypass", target = "DIRECT")
+        if (config.mode == RoutingMode.GLOBAL) {
+            return RuleAction.PROXY to ConnectionRule("全局代理", source = "mode",
+                target = activeProfile?.name ?: "DIRECT".takeUnless { config.engine == ProxyEngine.HTTPS })
+        }
         val address = literalAddress(name)
         val addresses = listOfNotNull(address) + resolvedAddresses
         val matched = rules.firstOrNull {
@@ -138,13 +159,23 @@ class RuleEngine(private val config: AppConfig) {
             }
         }
         if (matched != null) return matched.action to ConnectionRule(matched.type.label, matched.value, matched.customID,
-            if (matched.customID != null) "custom" else "feed", config.activeFeedID.takeIf { matched.customID == null })
+            if (matched.customID != null) "custom" else "feed", config.activeFeedID.takeIf { matched.customID == null },
+            target(matched.action, matched.target))
         val fallback = when (config.ruleFallback) {
             RuleFallback.PROXY -> RuleAction.PROXY
             RuleFallback.DIRECT -> RuleAction.DIRECT
             RuleFallback.FEED -> config.activeFeed?.defaultAction ?: RuleAction.DIRECT
         }
-        return fallback to ConnectionRule("未命中规则", fallback.title)
+        return fallback to ConnectionRule("未命中规则", fallback.title, source = "fallback",
+            target = target(fallback, config.activeFeed?.defaultTarget.takeIf { config.ruleFallback == RuleFallback.FEED }))
+    }
+
+    private fun target(action: RuleAction, requested: String?): String? = when (action) {
+        RuleAction.DIRECT -> "DIRECT"
+        RuleAction.REJECT -> "REJECT"
+        RuleAction.PROXY -> requested?.takeIf {
+            config.activeFeed != null && it in proxyTargets && (config.engine != ProxyEngine.HTTPS || profiles.any { node -> node.name == it })
+        } ?: preferred
     }
 
     companion object {

@@ -26,6 +26,55 @@ public struct SiteTarget: Codable, Equatable, Identifiable, Sendable {
 
 public enum SiteProbeState: String, Codable, Sendable { case ok, challenge, blocked, timeout, error }
 
+public struct DomainTraceResult: Codable, Equatable, Sendable {
+    public enum Status: String, Codable, Sendable { case ok, warning, failed, skipped }
+    public enum Stage: String, Codable, Sendable { case dns, rule, route, handshake }
+
+    public struct DNS: Codable, Equatable, Sendable {
+        public var status: Status = .skipped
+        public var addresses: [String] = []
+        public var latencyMS: Int?
+        public var message: String?
+    }
+
+    public struct Rule: Codable, Equatable, Sendable {
+        public var status: Status = .skipped
+        public var label: String?
+        public var layer: RouteDecision.Layer?
+        public var action: RuleAction?
+        public var target: String?
+        public var estimated: Bool = false
+    }
+
+    public struct Route: Codable, Equatable, Sendable {
+        public var status: Status = .skipped
+        public var chain: [String] = []
+        public var exitNode: String?
+        public var exitProtocol: String?
+        public var message: String?
+    }
+
+    public struct Handshake: Codable, Equatable, Sendable {
+        public var status: Status = .skipped
+        public var latencyMS: Int?
+        public var httpStatus: Int?
+        public var viaLocalProxy: Bool?
+        public var message: String?
+    }
+
+    public let domain: String
+    public let url: URL?
+    public let engine: ProxyEngine
+    public let mode: RoutingMode
+    public var totalMS = 0
+    public var ok: Bool { failedStage == nil && handshake.status == .ok }
+    public var failedStage: Stage?
+    public var dns = DNS()
+    public var rule = Rule()
+    public var route = Route()
+    public var handshake = Handshake()
+}
+
 public struct SiteProbeResult: Codable, Equatable, Identifiable, Sendable {
     public var id: String { target.id }
     public var target: SiteTarget

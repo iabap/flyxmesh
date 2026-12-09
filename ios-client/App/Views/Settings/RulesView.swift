@@ -23,10 +23,11 @@ struct RulesView: View {
     }
 
     private enum Sheet: Identifiable {
-        case editor(CustomRule?), batch
+        case editor(CustomRule?), override(FeedRule), batch
         var id: String {
             switch self {
             case let .editor(rule): "editor.\(rule?.id ?? "new")"
+            case let .override(rule): "override.\(rule.signature)"
             case .batch: "batch"
             }
         }
@@ -99,6 +100,9 @@ struct RulesView: View {
         .sheet(item: $sheet) { item in
             switch item {
             case let .editor(rule): RuleEditorSheet(rule: rule)
+            case let .override(rule):
+                RuleEditorSheet(rule: CustomRule(type: rule.type, value: rule.value, action: rule.action, target: rule.target),
+                                editing: false)
             case .batch: RulesBatchSheet()
             }
         }
@@ -119,7 +123,7 @@ struct RulesView: View {
             ForEach(store.config.customRules) { rule in
                 HStack(spacing: 8) {
                     Button { sheet = .editor(rule) } label: {
-                        RuleLabel(type: rule.type, value: rule.value, action: rule.action)
+                        RuleLabel(type: rule.type, value: rule.value, action: rule.action, target: rule.target)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -152,6 +156,11 @@ struct RulesView: View {
 
     @ViewBuilder private var feedRules: some View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let disabled = store.config.disabledFeedRuleSignatures
+        let overrides = store.config.customRules.filter(\.enabled).reduce(into: [String: CustomRule]()) { rules, rule in
+            let signature = FeedRule.signature(type: rule.type, value: rule.value)
+            if rules[signature] == nil { rules[signature] = rule }
+        }
         Section {
             FlyxSearch(prompt: "搜索订阅规则", text: $search)
                 .flyxListRow()
@@ -161,7 +170,7 @@ struct RulesView: View {
             if let focus, focus.layer == .feed, query == focus.ruleValue {
                 guard feed.id == focus.feedID else { return nil }
                 let matches = feed.rules.filter {
-                    $0.type == focus.ruleType && $0.value == focus.ruleValue && $0.target == focus.target
+                    $0.type == focus.ruleType && $0.value == focus.ruleValue
                 }
                 return matches.isEmpty ? nil : (feed, matches)
             }
@@ -182,11 +191,26 @@ struct RulesView: View {
         ForEach(groups, id: \.0.id) { feed, rules in
             Section(feed.name) {
                 ForEach(Array(rules.enumerated()), id: \.offset) { _, rule in
-                    RuleLabel(type: rule.type, value: rule.value, action: rule.action, target: rule.target)
+                    feedRuleRow(rule, disabled: disabled.contains(rule.signature), override: overrides[rule.signature])
                         .flyxListRow()
                 }
             }
         }
+    }
+
+    private func feedRuleRow(_ rule: FeedRule, disabled: Bool, override: CustomRule?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            RuleLabel(type: rule.type, value: rule.value, action: rule.action, target: rule.target)
+            if disabled { Text("已停用").foregroundStyle(FlyxTheme.textMuted).font(.caption) }
+            if override != nil { Text("已被自定义规则覆写").foregroundStyle(FlyxTheme.accent).font(.caption) }
+            HStack(spacing: 16) {
+                Button(disabled ? "恢复" : "停用") { store.setFeedRuleDisabled(!disabled, rule: rule) }
+                Button("覆写") { sheet = override.map { .editor($0) } ?? .override(rule) }
+            }
+            .buttonStyle(.borderless)
+            .font(.subheadline.weight(.medium))
+        }
+        .padding(.vertical, 3)
     }
 }
 
@@ -217,9 +241,15 @@ private struct RuleEditorSheet: View {
     @State private var error: String?
     private let editing: Bool
 
-    init(rule: CustomRule?) {
-        editing = rule != nil
+    init(rule: CustomRule?, editing: Bool? = nil) {
+        self.editing = editing ?? (rule != nil)
         _rule = State(initialValue: rule ?? CustomRule(type: .domainSuffix, value: "", action: .proxy))
+    }
+
+    private var targets: [String] {
+        let groups = store.config.activeFeed.map { store.config.groups(for: store.config.engine, feed: $0).map(\.name) } ?? []
+        var seen = Set<String>()
+        return (groups + store.config.activeProfiles.map(\.name)).filter { seen.insert($0).inserted }
     }
 
     var body: some View {
@@ -241,8 +271,22 @@ private struct RuleEditorSheet: View {
                     Picker("处理方式", selection: $rule.action) {
                         ForEach(RuleAction.allCases, id: \.self) { Text($0.title).tag($0) }
                     }.flyxListRow()
+                    if rule.action == .proxy {
+                        Picker("目标策略组/出口", selection: $rule.target) {
+                            Text("默认主代理").tag(nil as String?)
+                            if let target = rule.target, !targets.contains(target) {
+                                Text("\(target)（当前不可用）").tag(Optional(target))
+                            }
+                            ForEach(targets, id: \.self) { Text($0).tag(Optional($0)) }
+                        }
+                        .flyxListRow()
+                        .accessibilityIdentifier("ruleEditor.target")
+                    }
                     Toggle("启用", isOn: $rule.enabled).flyxListRow()
                 } footer: {
+                    if rule.action == .proxy, store.config.engine == .https {
+                        Text("HTTPS 模式仅支持选择兼容的 HTTPS 出口。策略组或不可用出口将使用默认主代理。")
+                    }
                     if let error { Text(error).foregroundStyle(FlyxTheme.bad) }
                 }
             }
@@ -255,7 +299,7 @@ private struct RuleEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         do { try store.saveRule(rule); FlyxFeedback.completed(); dismiss() }
-                        catch { self.error = "匹配值无效，请检查域名、关键词或 IP 网段。" }
+                        catch { self.error = error.localizedDescription }
                     }
                     .fontWeight(.semibold)
                     .disabled(rule.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

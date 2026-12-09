@@ -366,6 +366,8 @@ func (a *app) saveFeed(feed Feed, bodies feedBodies, nodes []Profile, replaceNod
 	}
 	if exists {
 		feed.AutoSync = old.AutoSync
+		feed.ExcludeKeywords = old.ExcludeKeywords
+		feed.DisabledFeedRules = old.DisabledFeedRules
 		feed.SyncSummary = old.SyncSummary
 		feed.SyncNodeChanges = old.SyncNodeChanges
 		if feed.SyncedAt.IsZero() {

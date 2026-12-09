@@ -30,10 +30,16 @@ public enum MihomoConfigCompiler {
         var root = try clashYAML.map(read) ?? [:]
         var proxies = root["proxies"]?.array() ?? []
         var groups = root["proxy-groups"]?.array() ?? []
+        let groupNames = Set(groups.compactMap { $0["name"]?.string }).union(feed?.groupNames ?? [])
+        let matcher = NodeExclusionMatcher(feed?.excludeKeywords ?? [])
+        let excluded = Set(proxies.compactMap { $0["name"]?.string }.filter {
+            matcher.excludes($0, protecting: groupNames)
+        })
+        proxies.removeAll { $0["name"]?.string.map(excluded.contains) == true }
         var used = Set((proxies + groups).compactMap { $0["name"]?.string } + ["DIRECT", "REJECT", "REJECT-DROP", "GLOBAL", "COMPATIBLE", "PASS", "PASS-RULE"])
         var aliases: [String: String] = [:]
         var profileTags: [String: String] = [:]
-        let compatible = config.profiles(for: .mihomo).filter { $0.feed == (feed?.id ?? "") }
+        let compatible = config.profiles(for: .mihomo, overriding: feed).filter { $0.feed == (feed?.id ?? "") }
         if clashYAML != nil {
             for profile in compatible where profile.source == "clash" {
                 guard let index = proxies.firstIndex(where: { $0["name"]?.string == profile.name }) else { continue }
@@ -62,9 +68,10 @@ public enum MihomoConfigCompiler {
             }
         }
 
-        let active = config.activeProfile(for: .mihomo)
+        let active = config.activeProfile(for: .mihomo, feed: feed, sourceID: feed?.id ?? "")
         let selected = active.flatMap { profileTags[$0.id] }
-        let proxyDescriptors: [(name: String, rawType: String, protocolName: String)] = proxies.compactMap { node in
+        let descriptorProxies = clashYAML == nil ? proxies : root["proxies"]?.array() ?? []
+        let proxyDescriptors: [(name: String, rawType: String, protocolName: String)] = descriptorProxies.compactMap { node in
             guard let name = node["name"]?.string else { return nil }
             let rawType = (node["type"]?.string ?? "").lowercased()
             let proto = rawType == "shadowsocks" ? "ss" : rawType == "hy2" ? "hysteria2" : rawType
@@ -73,10 +80,22 @@ public enum MihomoConfigCompiler {
         var groupTargets: [String: GroupControlTarget] = [:]
         let policyGroups = feed.map { config.groups(for: .mihomo, feed: $0) } ?? []
         for index in groups.indices {
-            guard let name = groups[index]["name"]?.string,
-                  let kind = groups[index]["type"]?.string, ["select", "url-test", "fallback"].contains(kind) else { continue }
+            guard let name = groups[index]["name"]?.string, let kind = groups[index]["type"]?.string else { continue }
             let groupMap = ClashYAMLParser.groupFields(groups[index])
-            let resolved = Set(ClashYAMLParser.resolveGroupMembers(groupMap, proxies: proxyDescriptors))
+            var staticMembers = groups[index]["proxies"]?.array().compactMap(\.string) ?? []
+            let originalResolved = ClashYAMLParser.resolveGroupMembers(groupMap, proxies: proxyDescriptors)
+            staticMembers.removeAll(where: excluded.contains)
+            var resolved = Set(originalResolved.filter { !excluded.contains($0) })
+            let usesProviders = !(groups[index]["use"]?.array() ?? []).isEmpty || root["proxy-providers"] != nil
+                && (ShareURIParser.isTrue(groupMap["include-all"]) || ShareURIParser.isTrue(groupMap["include-all-providers"]))
+            if !originalResolved.isEmpty, resolved.isEmpty, !usesProviders {
+                staticMembers = ["DIRECT"]
+                resolved.insert("DIRECT")
+            }
+            if originalResolved.contains(where: excluded.contains), groups[index]["proxies"] != nil || staticMembers == ["DIRECT"] {
+                groups[index]["proxies"] = sequence(staticMembers)
+            }
+            guard ["select", "url-test", "fallback"].contains(kind) else { continue }
             let group = policyGroups.first { $0.name == name }
             var mappings: [String: String] = [:]
             for member in group?.members ?? Array(resolved) {
@@ -90,7 +109,6 @@ public enum MihomoConfigCompiler {
             groupTargets[name] = GroupControlTarget(members: mappings, canResetAutomatically: kind != "select" && !isPinned)
             if (kind == "select" || isPinned), let preferred, resolved.contains(preferred) {
                 if isPinned { groups[index]["type"] = Node("select") }
-                var staticMembers = groups[index]["proxies"]?.array().compactMap(\.string) ?? []
                 staticMembers.removeAll { $0 == preferred }
                 staticMembers.insert(preferred, at: 0)
                 groups[index]["proxies"] = sequence(staticMembers)
@@ -106,6 +124,7 @@ public enum MihomoConfigCompiler {
         let explicit = config.selectedGroup.flatMap { names.contains($0) ? $0 : nil }
         let target = explicit ?? policy ?? selected
             ?? proxies.first?["name"]?.string ?? "DIRECT"
+        let customTargets = Set(names + proxies.compactMap { $0["name"]?.string })
 
         if config.mode == .global {
             let global = explicit ?? policy.flatMap { $0 == "GLOBAL" ? nil : $0 } ?? selected
@@ -138,24 +157,33 @@ public enum MihomoConfigCompiler {
         rules += RuleEngine.privateCIDRs.map { ruleLine(.ipCIDR, $0, "DIRECT") }
         for input in config.customRules where input.enabled && input.type != .processName {
             let rule = try input.normalized()
-            rules.append(ruleLine(rule.type, rule.value, rule.action == .proxy ? target : rule.action.rawValue.uppercased()))
+            let exit = rule.target.map { aliases[$0] ?? $0 }.flatMap { customTargets.contains($0) ? $0 : nil } ?? target
+            rules.append(ruleLine(rule.type, rule.value, rule.action == .proxy ? exit : rule.action.rawValue.uppercased()))
         }
         if clashYAML == nil {
-            for input in feed?.rules ?? [] where input.type != .processName {
+            for input in config.enabledFeedRules(in: feed) where input.type != .processName {
                 let rule = try input.normalized()
                 let action = rule.action == .proxy ? rule.target.map { aliases[$0] ?? $0 }.flatMap { used.contains($0) ? $0 : nil }
                     ?? target : rule.action.rawValue.uppercased()
                 rules.append(ruleLine(rule.type, rule.value, action))
             }
         } else {
-            rules += originalRules.prefix { finalTarget($0) == nil }
+            let disabled = config.disabledFeedRuleSignatures(in: feed)
+            rules += originalRules.prefix { finalTarget($0) == nil }.compactMap { raw in
+                if !disabled.isEmpty {
+                    let fields = raw.split(separator: ",", maxSplits: 2, omittingEmptySubsequences: false)
+                    if fields.count == 3, let type = RuleType(input: String(fields[0])),
+                       disabled.contains(FeedRule.signature(type: type, value: String(fields[1]))) { return nil }
+                }
+                return replacingExcludedTarget(in: raw, excluded: excluded, fallback: target)
+            }
         }
         let fallback: String
         switch config.ruleFallback {
         case .direct: fallback = "DIRECT"
         case .proxy: fallback = target
         case .followFeed:
-            if let final { fallback = final }
+            if let final { fallback = excluded.contains(final) ? target : final }
             else if let action = feed?.defaultAction {
                 fallback = action == .proxy ? feed?.defaultTarget.map { aliases[$0] ?? $0 }
                     .flatMap { used.contains($0) ? $0 : nil } ?? target : action.rawValue.uppercased()
@@ -300,6 +328,24 @@ public enum MihomoConfigCompiler {
         let fields = rule.split(separator: ",", maxSplits: 1).map { String($0).trimmed }
         guard fields.count == 2, ["MATCH", "FINAL"].contains(fields[0].uppercased()) else { return nil }
         return fields[1]
+    }
+
+    private static func replacingExcludedTarget(in rule: String, excluded: Set<String>, fallback: String) -> String {
+        guard !excluded.isEmpty, let firstComma = rule.firstIndex(of: ",") else { return rule }
+        let match = rule[rule.index(after: firstComma)...]
+        var depth = 0
+        let separator = match.firstIndex { character in
+            if character == "(" { depth += 1 }
+            if character == ")" { depth -= 1 }
+            return character == "," && depth == 0
+        }
+        guard let separator else { return rule }
+        let start = rule.index(after: separator)
+        let end = rule[start...].firstIndex(of: ",") ?? rule.endIndex
+        guard excluded.contains(String(rule[start..<end]).trimmed) else { return rule }
+        var updated = rule
+        updated.replaceSubrange(start..<end, with: fallback)
+        return updated
     }
 
     private static func ruleLine(_ type: RuleType, _ value: String, _ target: String) -> String {

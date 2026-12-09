@@ -90,6 +90,7 @@ type CustomRule struct {
 	Type    string `json:"type"`
 	Value   string `json:"value"`
 	Action  string `json:"action"`
+	Target  string `json:"target,omitempty"`
 	Enabled bool   `json:"enabled"`
 }
 
@@ -98,7 +99,7 @@ type compiledRule struct {
 	value  string
 	prefix netip.Prefix
 	action string
-	target string // original Clash target, when Xray groups are enabled
+	target string
 	geo    *xrayGeoMatch
 	source string // "custom" or "feed"
 	id     string
@@ -115,6 +116,7 @@ type rules struct {
 
 type ruleDecision struct {
 	Action  string // "proxy", "direct", "reject"
+	Target  string
 	Rule    string
 	Private netip.Addr
 	match   compiledRule
@@ -203,6 +205,17 @@ func (r *CustomRule) normalize() error {
 	if r.Action == "" {
 		return errors.New("规则动作无效（支持走代理、直连、拒绝）")
 	}
+	if r.Action != "proxy" {
+		r.Target = ""
+	} else {
+		if !utf8.ValidString(r.Target) || strings.ContainsAny(r.Target, ",") || strings.ContainsFunc(r.Target, unicode.IsControl) {
+			return errors.New("指定策略组或出口不能包含逗号或控制字符")
+		}
+		r.Target = strings.TrimSpace(r.Target)
+		if utf8.RuneCountInString(r.Target) > 128 {
+			return errors.New("指定策略组或出口不能超过 128 个字符")
+		}
+	}
 	raw := strings.TrimSpace(r.Value)
 	if raw == "" {
 		return errors.New("请填写规则匹配内容")
@@ -257,7 +270,7 @@ func compileCustomRule(r CustomRule, source string) (compiledRule, error) {
 	if err := r.normalize(); err != nil {
 		return compiledRule{}, err
 	}
-	item := compiledRule{kind: r.Type, value: r.Value, action: r.Action, source: source, id: r.ID}
+	item := compiledRule{kind: r.Type, value: r.Value, action: r.Action, target: r.Target, source: source, id: r.ID}
 	if r.Type == "ip_cidr" {
 		prefix, err := netip.ParsePrefix(r.Value)
 		if err != nil {
@@ -268,7 +281,7 @@ func compileCustomRule(r CustomRule, source string) (compiledRule, error) {
 	return item, nil
 }
 
-func compileRules(custom []CustomRule, feed []compiledRule, fallback, feedDefault string) (rules, error) {
+func compileRules(custom []CustomRule, feed []compiledRule, fallback, feedDefault string, targets ...map[string]bool) (rules, error) {
 	if !validRuleFallback(fallback) {
 		return rules{}, errors.New("未命中规则时的策略无效（使用 auto、direct 或 proxy）")
 	}
@@ -280,6 +293,9 @@ func compileRules(custom []CustomRule, feed []compiledRule, fallback, feedDefaul
 		item, err := compileCustomRule(rule, "custom")
 		if err != nil {
 			return rules{}, fmt.Errorf("第 %d 条自定义规则无效：%w", i+1, err)
+		}
+		if len(targets) != 0 {
+			item.target = customProxyTarget(item.target, "", targets)
 		}
 		compiledCustom = append(compiledCustom, item)
 	}
@@ -298,6 +314,13 @@ func compileRules(custom []CustomRule, feed []compiledRule, fallback, feedDefaul
 		}
 	}
 	return result, nil
+}
+
+func customProxyTarget(target, fallback string, targets []map[string]bool) string {
+	if target != "" && len(targets) != 0 && targets[0][target] {
+		return target
+	}
+	return fallback
 }
 
 func localCustomRulesEqual(a, b []CustomRule) bool {
@@ -360,12 +383,12 @@ func (r rules) decision(mode, host string, addresses []netip.Addr) ruleDecision 
 	case "rule":
 		for _, item := range r.custom {
 			if item.matches(host, addresses) {
-				return ruleDecision{Action: item.action, Rule: item.label(), match: item}
+				return ruleDecision{Action: item.action, Target: item.target, Rule: item.label(), match: item}
 			}
 		}
 		for _, item := range r.feed {
 			if item.matches(host, addresses) {
-				return ruleDecision{Action: item.action, Rule: item.label(), match: item, feedID: r.feedID}
+				return ruleDecision{Action: item.action, Target: item.target, Rule: item.label(), match: item, feedID: r.feedID}
 			}
 		}
 		if r.defaultProxy {

@@ -138,6 +138,14 @@ func (c trafficConn) CloseWrite() error {
 	return closeWrite(c.Conn)
 }
 
+type upstreamFailure struct {
+	message string
+	cause   error
+}
+
+func (err upstreamFailure) Error() string { return err.message }
+func (err upstreamFailure) Unwrap() error { return err.cause }
+
 func openTLS(ctx context.Context, p Profile) (net.Conn, time.Duration, error) {
 	address, name := p.Host, p.Host
 	if p.IP != "" {
@@ -153,7 +161,7 @@ func openTLS(ctx context.Context, p Profile) (net.Conn, time.Duration, error) {
 	}}
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(address, strconv.Itoa(p.Port)))
 	if err != nil {
-		return nil, 0, errors.New("上游 TLS 握手失败，请检查地址、SNI 和证书")
+		return nil, 0, upstreamFailure{"上游 TLS 握手失败，请检查地址、SNI 和证书", err}
 	}
 	return conn, time.Since(start), nil
 }
@@ -183,13 +191,13 @@ func upstreamConnect(ctx context.Context, p Profile, target string) (net.Conn, t
 		request.Header.Set("Proxy-Authorization", "Basic "+basic)
 	}
 	if err := request.Write(conn); err != nil {
-		return nil, latency, errors.New("无法向上游发送 CONNECT")
+		return nil, latency, upstreamFailure{"无法向上游发送 CONNECT", err}
 	}
 	limited := &io.LimitedReader{R: conn, N: 64 << 10}
 	buffer := bufio.NewReader(limited)
 	response, err := http.ReadResponse(buffer, request)
 	if err != nil {
-		return nil, latency, errors.New("上游 CONNECT 响应无效")
+		return nil, latency, upstreamFailure{"上游 CONNECT 响应无效", err}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, latency, fmt.Errorf("上游拒绝 CONNECT（HTTP %d）", response.StatusCode)
@@ -224,6 +232,85 @@ func (a *app) dial(ctx context.Context, address string, traffic *proxyTraffic) (
 	return a.dialDestination(ctx, address, traffic, true)
 }
 
+type proxyRuntimeKey struct{}
+
+type proxyListener struct {
+	net.Listener
+	run *proxyRuntime
+}
+
+func (listener proxyListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := listener.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if tracked, err := listener.run.trackConnection(conn, listener.run.connectionGeneration()); err == nil {
+			return tracked, nil
+		}
+	}
+}
+
+type trackedProxyConn struct {
+	net.Conn
+	run *proxyRuntime
+}
+
+func (conn *trackedProxyConn) Close() error {
+	conn.run.mu.Lock()
+	delete(conn.run.conns, conn)
+	conn.run.mu.Unlock()
+	return conn.Conn.Close()
+}
+
+func (conn *trackedProxyConn) CloseWrite() error { return closeWrite(conn.Conn) }
+
+func (run *proxyRuntime) connectionGeneration() uint64 {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	return run.generation
+}
+
+func (run *proxyRuntime) trackConnection(conn net.Conn, generation uint64) (net.Conn, error) {
+	run.mu.Lock()
+	if run.stopped || generation != run.generation {
+		run.mu.Unlock()
+		_ = conn.Close()
+		return nil, net.ErrClosed
+	}
+	if run.conns == nil {
+		run.conns = make(map[net.Conn]struct{})
+	}
+	tracked := &trackedProxyConn{Conn: conn, run: run}
+	run.conns[tracked] = struct{}{}
+	run.mu.Unlock()
+	return tracked, nil
+}
+
+func (run *proxyRuntime) closeAllConnections() {
+	run.mu.Lock()
+	connections := run.conns
+	run.conns = nil
+	run.generation++
+	run.mu.Unlock()
+	for conn := range connections {
+		_ = conn.Close()
+	}
+}
+
+func (a *app) interruptConnections(ctx context.Context, run proxyEngine) {
+	switch runtime := run.(type) {
+	case *proxyRuntime:
+		runtime.closeAllConnections()
+	case *mihomoRuntime:
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := runtime.controller.closeAllConnections(ctx); err != nil {
+			a.logs.add("WARN", "", "切换后断开旧连接失败："+err.Error())
+		}
+	}
+}
+
 func (a *app) dialDestination(ctx context.Context, address string, traffic *proxyTraffic, record bool) (net.Conn, error) {
 	host, port, err := destination(address, 0)
 	if err != nil {
@@ -238,6 +325,21 @@ func (a *app) dialDestination(ctx context.Context, address string, traffic *prox
 			entry.connectionError = message
 		}
 		a.logs.addEntry(entry)
+	}
+	run, _ := ctx.Value(proxyRuntimeKey{}).(*proxyRuntime)
+	var generation uint64
+	if run != nil {
+		generation = run.connectionGeneration()
+	}
+	track := func(conn net.Conn) (net.Conn, error) {
+		if run != nil {
+			var err error
+			conn, err = run.trackConnection(conn, generation)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return trafficConn{conn, traffic}, nil
 	}
 	cfg, activeRules := a.routing()
 	addresses := []netip.Addr{}
@@ -255,7 +357,7 @@ func (a *app) dialDestination(ctx context.Context, address string, traffic *prox
 		return nil, errRuleRejected
 	}
 	if decision.Action == "proxy" {
-		p, ok := cfg.profile(cfg.Active)
+		p, ok := cfg.routeProfile(decision)
 		if !ok {
 			log("ERROR", "请选择上游节点", localSiteRoute(decision, "", ""))
 			return nil, errors.New("请选择上游节点")
@@ -267,7 +369,7 @@ func (a *app) dialDestination(ctx context.Context, address string, traffic *prox
 		}
 		a.recordProbe(p, latency, nil)
 		log("PROXY", "已通过上游连接", localSiteRoute(decision, p.Name, siteSource(cfg, p.Feed)))
-		return trafficConn{conn, traffic}, nil
+		return track(conn)
 	}
 	if decision.Private.IsValid() {
 		target = net.JoinHostPort(decision.Private.String(), port)
@@ -290,7 +392,22 @@ func (a *app) dialDestination(ctx context.Context, address string, traffic *prox
 		return nil, errors.New("直连失败")
 	}
 	log("DIRECT", "已直连", localSiteRoute(decision, "", ""))
-	return trafficConn{conn, traffic}, nil
+	return track(conn)
+}
+
+func (c Config) routeProfile(decision ruleDecision) (Profile, bool) {
+	if decision.match.source == "custom" && decision.Target != "" {
+		active, found := c.profile(c.Active)
+		if found && (active.ID == decision.Target || active.Name == decision.Target) {
+			return active, true
+		}
+		for _, profile := range c.Profiles {
+			if profile.Feed == c.sourceID() && (profile.ID == decision.Target || profile.Name == decision.Target) && !c.profileExcluded(profile) {
+				return profile, true
+			}
+		}
+	}
+	return c.profile(c.Active)
 }
 
 func bridge(ctx context.Context, left, right net.Conn) {

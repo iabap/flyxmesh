@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 
@@ -50,6 +51,168 @@ public struct DiagnosticsService: Sendable {
         await probe(target, configuration: configuration(proxyPort: port, timeout: 8),
                     route: port == nil ? RouteDecision(action: .direct, matchedRuleDescription: "Direct probe", layer: .mode) :
                         target.url.host.flatMap { ruleEngine?.evaluate(host: $0) }, nodeName: activeNodeName)
+    }
+
+    public func traceDomain(_ rawInput: String, config: AppConfig, localProxyPort: UInt16?,
+                            liveMembers: [String: String]) async -> DomainTraceResult {
+        let start = ContinuousClock.now
+        guard let (domain, url) = Self.traceURL(rawInput) else {
+            var result = DomainTraceResult(domain: rawInput.trimmed, url: nil, engine: config.engine, mode: config.mode)
+            result.dns = .init(status: .failed, message: "请输入有效的域名或 HTTP(S) 地址")
+            result.failedStage = .dns
+            result.totalMS = elapsedMS(start)
+            return result
+        }
+        var result = DomainTraceResult(domain: domain, url: url, engine: config.engine, mode: config.mode)
+        let dnsStart = ContinuousClock.now
+        let addresses = await SystemDNS.lookup(domain, timeout: .milliseconds(1500), limit: 4)
+        result.dns = .init(status: .ok, addresses: addresses ?? [], latencyMS: elapsedMS(dnsStart))
+        if config.mode == .direct, addresses?.isEmpty != false {
+            result.dns.status = .failed
+            result.dns.message = addresses == nil ? "DNS 解析超时" : "DNS 未返回 IP 地址"
+            result.failedStage = .dns
+        } else {
+            if config.mode != .direct, !(addresses ?? []).contains(where: Self.isPublicAddress) {
+                result.dns.status = .warning
+                result.dns.message = "本地未返回公网 IP，代理模式下交由节点/内核解析"
+            }
+            let decision = RuleEngine(config: config).evaluate(host: domain, resolvedAddresses: addresses ?? [])
+            let estimated = config.engine != .https && config.mode != .direct
+            result.rule = .init(status: estimated ? .warning : decision.action == .reject ? .failed : .ok,
+                                label: decision.matchedRuleDescription, layer: decision.layer, action: decision.action,
+                                target: decision.target, estimated: estimated)
+            if decision.action == .reject && !estimated {
+                result.failedStage = .rule
+                result.handshake.message = "规则已拦截"
+            } else {
+                result.route = Self.traceRoute(decision, config: config, liveMembers: liveMembers)
+                let terminal = result.route.exitNode == nil ? result.route.chain.last.map(feedAction) ?? decision.action : .proxy
+                let useTunnel = config.mode != .direct && decision.layer != .protection
+                if !estimated && result.route.status == .failed {
+                    result.failedStage = .route
+                } else if !estimated && terminal == .reject {
+                    result.route.status = .failed
+                    result.route.message = "策略链选择了拒绝出口"
+                    result.failedStage = .route
+                } else if useTunnel && localProxyPort == nil {
+                    result.route.status = .failed
+                    result.route.message = "代理未连接，无法验证此分流路径"
+                    result.failedStage = .route
+                } else {
+                    if estimated {
+                        result.route.status = .warning
+                        if result.route.message == nil { result.route.message = "出口按配置和可用策略组状态推算" }
+                    }
+                    result.handshake = await traceHandshake(url, proxyPort: useTunnel ? localProxyPort : nil)
+                    if result.handshake.status == .failed { result.failedStage = .handshake }
+                }
+            }
+        }
+        result.totalMS = elapsedMS(start)
+        return result
+    }
+
+    private static func traceURL(_ rawInput: String) -> (String, URL)? {
+        let input = rawInput.trimmed
+        guard !input.isEmpty, !input.contains("\\") else { return nil }
+        let address = !input.contains("://") && IPAddress(input)?.bytes.count == 16 ? "[\(input)]" : input
+        let rawURL = address.contains("://") ? address : "https://\(address)"
+        guard var parts = URLComponents(string: rawURL), let scheme = parts.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), parts.user == nil, parts.password == nil,
+              parts.port.map(validPort) ?? true, let host = parts.url?.host else { return nil }
+        let domain = canonicalHost(host)
+        guard validHost(domain) else { return nil }
+        parts.host = IPAddress(domain)?.bytes.count == 16 ? "[\(domain)]" : domain
+        parts.fragment = nil
+        return parts.url.map { (domain, $0) }
+    }
+
+    private static let nonPublicNetworks = [
+        "0.0.0.0/8", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24",
+        "203.0.113.0/24", "224.0.0.0/3", "100::/64", "2001:db8::/32", "ff00::/8"
+    ].compactMap(IPPrefix.init)
+
+    private static func isPublicAddress(_ input: String) -> Bool {
+        guard let address = IPAddress(input)?.unmapped else { return false }
+        return !RuleEngine.isPrivate(address) && !nonPublicNetworks.contains { $0.contains(address) }
+    }
+
+    static func traceRoute(_ decision: RouteDecision, config: AppConfig,
+                           liveMembers: [String: String]) -> DomainTraceResult.Route {
+        if decision.action == .direct {
+            return .init(status: .ok, chain: ["DIRECT"])
+        }
+        if decision.action == .reject {
+            return .init(status: .warning, chain: ["REJECT"])
+        }
+        let groups = config.activeFeed.map { config.groups(for: config.engine, feed: $0) } ?? []
+        let nodes = config.activeProfiles
+        guard var name = decision.target ?? config.activeProfile?.name else {
+            return .init(status: .warning, message: "没有可用的出口节点")
+        }
+        var route = DomainTraceResult.Route(status: .ok)
+        var visited = Set<String>()
+        while let group = groups.first(where: { $0.name == name }) {
+            route.chain.append(name)
+            guard visited.insert(name).inserted else {
+                route.status = .failed
+                route.message = "策略组存在循环引用"
+                return route
+            }
+            let live = liveMembers[name].flatMap { config.validLiveMember($0, in: group) ? $0 : nil }
+            let xray = (config.engine == .xray ? config.xrayGroups[name] : nil)
+                .flatMap { group.members.contains($0) ? $0 : nil }
+            guard let member = (group.type == .direct ? "DIRECT" : nil)
+                ?? live ?? xray ?? config.selectedMember(in: group) ?? group.members.first else {
+                route.status = .warning
+                route.message = "策略组没有可用成员"
+                return route
+            }
+            if live == nil, config.selectedMember(in: group) == nil, xray == nil {
+                route.status = .warning
+                route.message = "尚未读取自动策略的实时出口，按订阅顺序显示"
+            }
+            if name == "DIRECT", member == name { return route }
+            name = member
+        }
+        route.chain.append(name)
+        if let node = (config.activeProfile?.name == name ? config.activeProfile : nil) ?? nodes.first(where: { $0.name == name }) {
+            route.exitNode = node.name
+            route.exitProtocol = node.protocolName
+        } else if !NodeExclusionMatcher.builtins.contains(name.uppercased()) {
+            route.status = .warning
+            route.message = "当前出口不在订阅节点列表中"
+        }
+        return route
+    }
+
+    private func traceHandshake(_ url: URL, proxyPort: UInt16?) async -> DomainTraceResult.Handshake {
+        let start = ContinuousClock.now
+        do {
+            let response = try await fetch(url, configuration: configuration(proxyPort: proxyPort, timeout: 8),
+                                           limit: .headers)
+            let status = response.response.statusCode
+            let failure = status == 407 || status >= 500
+            return .init(status: failure ? .failed : .ok, latencyMS: elapsedMS(start), httpStatus: status,
+                         viaLocalProxy: proxyPort != nil, message: failure ? "HTTP 响应异常" : nil)
+        } catch {
+            return .init(status: .failed, latencyMS: elapsedMS(start), viaLocalProxy: proxyPort != nil,
+                         message: Self.traceHandshakeError(error))
+        }
+    }
+
+    private static func traceHandshakeError(_ error: Error) -> String {
+        if error is CancellationError { return "诊断已取消" }
+        switch (error as? URLError)?.code {
+        case .timedOut: return "超时"
+        case .cannotConnectToHost: return "连接被拒绝"
+        case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected,
+             .clientCertificateRequired: return "TLS 握手失败"
+        case .cannotFindHost, .dnsLookupFailed: return "无法解析目标域名"
+        case .cancelled: return "诊断已取消"
+        default: return "连接失败"
+        }
     }
 
     public func checkExitInfo(viaLocalProxyPort port: UInt16? = nil) async throws -> ExitInfo {
@@ -205,6 +368,7 @@ public struct DiagnosticsService: Sendable {
         config.urlCache = nil
         config.httpShouldSetCookies = false
         config.connectionProxyDictionary = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0]
+        config.proxyConfigurations = []
         if let proxyPort, let port = NWEndpoint.Port(rawValue: proxyPort) {
             var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: port), tlsOptions: nil)
             proxy.allowFailover = false
@@ -253,6 +417,46 @@ public struct DiagnosticsService: Sendable {
         }
         if let error = error as? FlyxMeshError { return error.localizedDescription }
         return "Network request failed"
+    }
+}
+
+enum SystemDNS {
+    private static let queue = DispatchQueue(label: "io.flyxmesh.diagnostics.dns", qos: .userInitiated, attributes: .concurrent)
+
+    static func lookup(_ host: String, timeout: DispatchTimeInterval, limit: Int) async -> [String]? {
+        let (stream, continuation) = AsyncStream<[String]?>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        queue.async {
+            continuation.yield(addresses(for: host, limit: limit))
+            continuation.finish()
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+            continuation.yield(nil)
+            continuation.finish()
+        }
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next() ?? nil
+    }
+
+    static func addresses(for host: String, limit: Int = .max) -> [String] {
+        if let address = IPAddress(host) { return [address.unmapped.description] }
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        var head: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &head) == 0, let head else { return [] }
+        defer { freeaddrinfo(head) }
+        var current: UnsafeMutablePointer<addrinfo>? = head
+        var seen = Set<String>()
+        var result: [String] = []
+        while let entry = current?.pointee, result.count < limit {
+            var numeric = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(entry.ai_addr, entry.ai_addrlen, &numeric, socklen_t(numeric.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let host = String(cString: numeric)
+                let address = IPAddress(host)?.unmapped.description ?? host
+                if seen.insert(address).inserted { result.append(address) }
+            }
+            current = entry.ai_next
+        }
+        return result
     }
 }
 

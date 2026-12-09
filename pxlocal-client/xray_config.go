@@ -291,8 +291,12 @@ func xrayRuntimeJSON(c Config, compiled rules, node xrayNode, metricsAddress str
 }
 
 func buildXrayRuntimeJSON(c Config, compiled rules, node xrayNode, metricsAddress string, policy *xrayRouting) ([]byte, error) {
+	feed, _ := c.feed(c.sourceID())
 	if node.outbound == nil && c.Mode != "direct" && policy == nil {
-		return nil, noXrayNodes
+		if len(feed.ExcludeKeywords) == 0 {
+			return nil, noXrayNodes
+		}
+		node.outbound = map[string]any{"protocol": "blackhole", "tag": "proxy"}
 	}
 	direct := map[string]any{"protocol": "freedom", "tag": "direct"}
 	outbounds := []map[string]any{direct}

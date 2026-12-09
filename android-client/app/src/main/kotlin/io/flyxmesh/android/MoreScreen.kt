@@ -52,6 +52,10 @@ internal fun MoreScreen(config: AppConfig, model: FlyxViewModel, detail: (Detail
                     Switch(config.autoFailover, { checked -> model.update(reload = false) { it.copy(autoFailover = checked) } })
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SettingRow("切换节点自动打断旧长连接") {
+                    Switch(config.interruptOnSwitch, model::setInterruptOnSwitch)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingRow("分应用代理", config.perAppMode.title, { detail(Detail.PER_APP) })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 SettingRow("自定义规则", "${config.customRules.count { it.enabled }} 条已启用", { detail(Detail.RULES) })
@@ -212,6 +216,10 @@ internal fun RulesScreen(config: AppConfig, model: FlyxViewModel, back: () -> Un
     }
     var deleting by remember { mutableStateOf<CustomRule?>(null) }
     val rules = config.customRules
+    val feedRules = config.activeFeed?.rules.orEmpty()
+    val disabled = config.disabledFeedRuleSignatures
+    val overrides = rules.filter { it.enabled }.groupBy { ruleSignature(it.type, it.value) }
+    val targets = config.activeGroups.map { it.name } + config.activeProfiles.map { it.name }.takeIf { config.activeFeed != null }.orEmpty()
     fun fallbackTitle(item: RuleFallback) = when (item) {
         RuleFallback.FEED -> "跟随订阅"; RuleFallback.DIRECT -> "直连"; RuleFallback.PROXY -> "代理"
     }
@@ -248,7 +256,7 @@ internal fun RulesScreen(config: AppConfig, model: FlyxViewModel, back: () -> Un
         items(rules, key = { it.id }) { rule ->
             var menu by remember { mutableStateOf(false) }
             Panel {
-                SettingRow(rule.value, "${rule.type.label}  ·  ${rule.action.title}") {
+                SettingRow(rule.value, listOfNotNull(rule.type.label, rule.action.title, rule.target).joinToString(" · ")) {
                     Switch(rule.enabled, { enabled ->
                         model.update { config -> config.copy(customRules = config.customRules.map {
                             if (it.id == rule.id) it.copy(enabled = enabled) else it
@@ -273,8 +281,26 @@ internal fun RulesScreen(config: AppConfig, model: FlyxViewModel, back: () -> Un
                 }
             }
         }
+        if (feedRules.isNotEmpty()) item { PanelHeader("订阅规则") }
+        items(feedRules) { rule ->
+            val signature = rule.signature()
+            val isDisabled = signature in disabled
+            val override = overrides[signature]?.firstOrNull()
+            Panel {
+                SettingRow(rule.value, listOf(rule.type.label, rule.target ?: rule.action.title).joinToString(" · "))
+                if (isDisabled) Badge("已停用", MaterialTheme.colorScheme.error)
+                if (override != null) Badge("已被自定义规则覆写", MaterialTheme.colorScheme.secondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton({ model.setFeedRuleDisabled(rule, !isDisabled) }) { Text(if (isDisabled) "恢复" else "停用") }
+                    TextButton({
+                        editing = override ?: rules.firstOrNull { ruleSignature(it.type, it.value) == signature }?.copy(enabled = true)
+                            ?: CustomRule(type = rule.type, value = rule.value, action = rule.action, enabled = true, target = rule.target)
+                    }) { Text("覆写") }
+                }
+            }
+        }
     }
-    editing?.let { rule -> RuleEditor(rule, { editing = null }) { saved ->
+    editing?.let { rule -> RuleEditor(rule, targets.distinct(), config.engine, { editing = null }) { saved ->
         model.update { config ->
             val updated = if (rule.id.isBlank()) config.customRules + saved.copy(id = ProxyProfile.newID())
                 else config.customRules.map { if (it.id == rule.id) saved else it }
@@ -292,10 +318,11 @@ internal fun RulesScreen(config: AppConfig, model: FlyxViewModel, back: () -> Un
 }
 
 @Composable
-private fun RuleEditor(rule: CustomRule, dismiss: () -> Unit, save: (CustomRule) -> Unit) {
+private fun RuleEditor(rule: CustomRule, targets: List<String>, engine: ProxyEngine, dismiss: () -> Unit, save: (CustomRule) -> Unit) {
     var type by rememberSaveable { mutableStateOf(rule.type) }
     var value by rememberSaveable { mutableStateOf(rule.value) }
     var action by rememberSaveable { mutableStateOf(rule.action) }
+    var target by rememberSaveable { mutableStateOf(rule.target) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     val supported = RuleType.entries.filter { it != RuleType.PROCESS_NAME || rule.type == RuleType.PROCESS_NAME }
     AlertDialog(onDismissRequest = dismiss, title = { Text(if (rule.id.isBlank()) "添加规则" else "编辑规则") },
@@ -304,12 +331,18 @@ private fun RuleEditor(rule: CustomRule, dismiss: () -> Unit, save: (CustomRule)
                 Picker(type.label, supported, { type = it }, RuleType::label)
                 Field(value, { value = it }, "规则值")
                 Segments(RuleAction.entries, action, RuleAction::title) { action = it }
+                if (action == RuleAction.PROXY) {
+                    Muted("目标策略组/出口")
+                    Picker(target ?: "默认主代理", listOf(null) + targets, { target = it }) { it ?: "默认主代理" }
+                    if (target != null && target !in targets) Muted("当前来源没有此目标，运行时使用默认主代理。")
+                    if (engine == ProxyEngine.HTTPS) Muted("HTTPS 内核支持指定 HTTPS 出口，策略组目标使用默认主代理。")
+                }
                 if (type == RuleType.PROCESS_NAME) Muted("此规则来自桌面备份，Android 按分应用代理设置处理应用流量。")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = { Button({
-            runCatching { rule.copy(type = type, value = value, action = action).normalized() }
+            runCatching { rule.copy(type = type, value = value, action = action, target = target).normalized() }
                 .onSuccess(save).onFailure { error = it.localizedMessage }
         }) { Text("保存") } }, dismissButton = { TextButton(dismiss) { Text("取消") } })
 }

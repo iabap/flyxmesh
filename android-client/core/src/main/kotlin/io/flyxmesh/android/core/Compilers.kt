@@ -30,9 +30,8 @@ private val localSuffixes = listOf("local", "lan", "localhost", "home.arpa")
 private fun profileData(profile: ProxyProfile): JsonObject? = (profile.outboundJSON
     ?: profile.rawURI?.let { ShareURIParser.parse(it).outboundJSON })?.let { objectJson(unbase64(it)).also(::validateOutboundReferences) }
 
-private fun supportedGroups(original: List<PolicyGroup>, profiles: List<ProxyProfile>): List<PolicyGroup> {
-    validateGroupGraph(original)
-    val live = profiles.map { it.name }.toSet() + setOf("DIRECT", "REJECT", "REJECT-DROP")
+internal fun supportedGroups(original: List<PolicyGroup>, profiles: List<ProxyProfile>): List<PolicyGroup> {
+    val live = profiles.map { it.name }.toSet() + NodeExclusions.builtins
     var groups = original
     while (true) {
         val known = live + groups.map { it.name }
@@ -57,13 +56,13 @@ object MihomoConfigCompiler {
                 secret: String, tunFd: Int? = null): CompiledConfig {
         require(localPort in 1..65535 && controllerPort in 1..65535 && secret.isNotBlank())
         val nodes = config.profilesFor(ProxyEngine.MIHOMO)
-        val groups = supportedGroups(config.groupsFor(ProxyEngine.MIHOMO), nodes)
+        val groups = supportedGroups(config.groupsFor(ProxyEngine.MIHOMO).also(::validateGroupGraph), nodes)
         val tags = Tags(listOf("DIRECT", "REJECT", "REJECT-DROP", "GLOBAL", "COMPATIBLE", "PASS"))
         val groupTags = groups.associate { it.name to tags.get(it.name) }
         val proxyTags = nodes.associate { it.id to tags.get(it.name) }
         val alias = nodes.distinctBy { it.name }.associate { it.name to proxyTags.getValue(it.id) } + groupTags
         fun resolve(name: String) = when (name) {
-            "DIRECT", "REJECT", "REJECT-DROP" -> name
+            in NodeExclusions.builtins -> name
             else -> alias[name]
         }
         val controls = mutableMapOf<String, GroupTarget>()
@@ -75,7 +74,7 @@ object MihomoConfigCompiler {
                 continue
             }
             val mappings = group.members.mapNotNull { name -> resolve(name)?.let { name to it } }.toMap()
-            val selected = (config.groupSelections[group.name] ?: group.current)?.let { mappings[it] }
+            val selected = config.groupSelections[group.name]?.let(mappings::get) ?: group.current?.let(mappings::get)
             val members = mappings.values.distinct()
             val automatic = when (group.type) {
                 GroupKind.URLTEST, GroupKind.FALLBACK -> tags.get("flyxmesh-auto-${stableID(group.name).take(10)}").also {
@@ -105,8 +104,10 @@ object MihomoConfigCompiler {
             when (config.mode) {
                 RoutingMode.DIRECT -> listOf("MATCH,DIRECT")
                 RoutingMode.GLOBAL -> listOf("MATCH,$global")
-                RoutingMode.RULE -> activeRules(config).map { rule(it.type, it.value, target(it.action)) } +
-                    config.activeFeed?.rules.orEmpty().filter { it.type != RuleType.PROCESS_NAME }.map {
+                RoutingMode.RULE -> activeRules(config).map {
+                    rule(it.type, it.value, target(it.action, it.target.takeIf { config.activeFeed != null }))
+                } +
+                    config.enabledFeedRules().filter { it.type != RuleType.PROCESS_NAME }.map {
                         rule(it.type, normalizeRule(it.type, it.value), target(it.action, it.target))
                     } + "MATCH,${target(finalAction(config), config.activeFeed?.defaultTarget.takeIf { config.ruleFallback == RuleFallback.FEED })}"
             }
@@ -222,7 +223,7 @@ object SingboxConfigCompiler {
             root.obj("dns")?.let(::validateOutboundReferences)
         } }
         val nodes = config.profilesFor(ProxyEngine.SINGBOX)
-        val groups = supportedGroups(config.groupsFor(ProxyEngine.SINGBOX), nodes)
+        val groups = supportedGroups(config.groupsFor(ProxyEngine.SINGBOX).also(::validateGroupGraph), nodes)
         val tags = Tags()
         val groupTags = groups.associate { it.name to tags.get(it.name) }
         val proxyTags = nodes.associate { it.id to tags.get(it.name) }
@@ -232,7 +233,7 @@ object SingboxConfigCompiler {
         val originalBlocks = original?.array("outbounds").orEmpty().filterIsInstance<JsonObject>()
             .filter { it.string("type") == "block" }.mapNotNull { it.string("tag") }.toSet()
         fun resolve(name: String) = alias[name] ?: when (name) {
-            "DIRECT" -> direct
+            "DIRECT", "COMPATIBLE", "PASS" -> direct
             "REJECT", "REJECT-DROP", in originalBlocks -> reject
             else -> null
         }
@@ -286,16 +287,18 @@ object SingboxConfigCompiler {
         rules += bypassDomainRules(config.settings.proxyBypass).map { routeRule(it.first, it.second, RuleAction.DIRECT) }
         rules += buildJsonObject { put("clash_mode", "direct"); put("outbound", direct) }
         rules += buildJsonObject { put("clash_mode", "global"); put("outbound", global) }
-        rules += activeRules(config).map { routeRule(it.type, it.value, it.action) }
+        rules += activeRules(config).map { routeRule(it.type, it.value, it.action, it.target.takeIf { config.activeFeed != null }) }
         val originalRoute = original?.obj("route")
         val originalRules = originalRoute?.array("rules").orEmpty().filterIsInstance<JsonObject>()
         if (originalRules.isEmpty()) {
-            rules += config.activeFeed?.rules.orEmpty().filter { it.type != RuleType.PROCESS_NAME }.map {
+            rules += config.enabledFeedRules().filter { it.type != RuleType.PROCESS_NAME }.map {
                 routeRule(it.type, normalizeRule(it.type, it.value), it.action, it.target)
             }
         } else {
-            for (raw in originalRules) {
-                val outbound = raw.string("outbound")?.let(::resolve)
+            val disabled = config.disabledFeedRuleSignatures
+            for (originalRule in originalRules) {
+                val raw = withoutDisabledRuleValues(originalRule, disabled) ?: continue
+                val outbound = raw.string("outbound")?.let { resolve(it) ?: preferred.takeIf { _ -> singboxRuleField(raw) != null } }
                 if (raw.containsKey("outbound") && outbound == null) continue
                 if ((raw.keys - setOf("action", "outbound")).isEmpty() && config.ruleFallback != RuleFallback.FEED) break
                 rules += if (outbound != null) JsonObject(raw + ("outbound" to JsonPrimitive(outbound))) else raw
@@ -419,16 +422,16 @@ object XrayConfigCompiler {
         val proxyTags = profiles.associate { (profile, _) -> profile.id to tags.get(profile.name) }
         val byName = profiles.distinctBy { it.first.name }.associate { (profile, _) -> profile.name to proxyTags.getValue(profile.id) }
         val selected = config.activeProfileFor(ProxyEngine.XRAY)?.id?.let(proxyTags::get) ?: proxyTags.values.firstOrNull() ?: "direct"
-        val groups = supportedGroups(config.activeFeed?.let { it.clashGroups ?: it.groups }.orEmpty(), profiles.map { it.first })
+        val groups = supportedGroups(config.groupsFor(ProxyEngine.XRAY).also(::validateGroupGraph), profiles.map { it.first })
             .associateBy { it.name }
         fun selection(name: String?, path: Set<String> = emptySet()): String? {
             if (name == null || name in path) return null
-            byName[name]?.let { return it }
-            if (name == "DIRECT") return "direct"
+            if (name in setOf("DIRECT", "COMPATIBLE", "PASS")) return "direct"
             if (name in setOf("REJECT", "REJECT-DROP")) return "reject"
-            val group = groups[name] ?: return null
+            val group = groups[name] ?: return byName[name]
             if (group.type == GroupKind.DIRECT) return "direct"
-            val pinned = config.xrayGroups[name] ?: config.groupSelections[name] ?: group.current
+            val pinned = listOfNotNull(config.xrayGroups[name], config.groupSelections[name], group.current)
+                .firstOrNull { it in group.members }
             return (listOfNotNull(pinned) + group.members).firstNotNullOfOrNull { selection(it, path + name) }
         }
         val preferred = selection(primaryGroupIn(groups.values.toList(), config.activeFeed)?.name) ?: selected
@@ -453,8 +456,8 @@ object XrayConfigCompiler {
         )
         rules += bypassDomainRules(config.settings.proxyBypass).map { rule(it.first, it.second, "direct") }
         if (config.mode == RoutingMode.RULE) {
-            rules += activeRules(config).map { rule(it.type, it.value, route(it.action)) }
-            rules += config.activeFeed?.rules.orEmpty().filter { it.type != RuleType.PROCESS_NAME }.map {
+            rules += activeRules(config).map { rule(it.type, it.value, route(it.action, it.target.takeIf { config.activeFeed != null })) }
+            rules += config.enabledFeedRules().filter { it.type != RuleType.PROCESS_NAME }.map {
                 rule(it.type, normalizeRule(it.type, it.value), route(it.action, it.target))
             }
         }
@@ -552,6 +555,25 @@ object XrayConfigCompiler {
             }
         }
     }
+}
+
+private fun withoutDisabledRuleValues(rule: JsonObject, disabled: Set<String>): JsonObject? {
+    if (disabled.isEmpty()) return rule
+    if (rule.string("type") == "logical") {
+        val children = rule.array("rules").filterIsInstance<JsonObject>()
+        if (children.isEmpty()) return rule
+        val remaining = children.mapNotNull { withoutDisabledRuleValues(it, disabled) }
+        if (remaining == children) return rule
+        if (remaining.isEmpty() || rule.bool("invert") || remaining.size != children.size && rule.string("mode") != "or") return null
+        return JsonObject(rule + ("rules" to JsonArray(remaining)))
+    }
+    val (key, type) = singboxRuleField(rule) ?: return rule
+    if (rule.string("action") !in setOf(null, "route", "reject")) return rule
+    val values = rule.words(key).ifEmpty { listOfNotNull(rule.string(key)) }
+    val remaining = values.filterNot { value -> runCatching { ruleSignature(type, value) }.getOrNull() in disabled }
+    if (remaining.size == values.size) return rule
+    if (remaining.isEmpty() || rule.bool("invert")) return null
+    return JsonObject(rule + (key to strings(remaining)))
 }
 
 private fun named(type: String, tag: String) = buildJsonObject { put("type", type); put("tag", tag) }

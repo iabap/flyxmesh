@@ -317,6 +317,11 @@ func (a *app) offlineClashProxies(c Config) (map[string]mihomoProxy, error) {
 	if err != nil {
 		return nil, err
 	}
+	if engine == "singbox" {
+		filterSingboxNodes(config, feed.ExcludeKeywords)
+	} else {
+		filterMihomoNodes(config, feed.ExcludeKeywords)
+	}
 	proxies := clashProxies(config)
 	for _, key := range keys {
 		list, _ := config[key].([]any)

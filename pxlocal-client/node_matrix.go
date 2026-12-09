@@ -116,7 +116,9 @@ func (a *app) probeNodeMatrix(ctx context.Context, input []string, env matrixPro
 		}
 	} else {
 		for _, p := range cfg.Profiles {
-			profiles[p.ID] = p
+			if !cfg.profileExcluded(p) {
+				profiles[p.ID] = p
+			}
 		}
 	}
 	var group sync.WaitGroup

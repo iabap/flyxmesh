@@ -74,7 +74,7 @@ func (a *app) trayNodes(ctx context.Context, cfg Config, run proxyEngine) trayNo
 	case "https":
 		menu.action = "select"
 		for _, profile := range cfg.Profiles {
-			if profile.Feed == sourceID {
+			if profile.Feed == sourceID && !cfg.profileExcluded(profile) {
 				add(profile.Name, profile.ID == cfg.Active, actionInput{ID: profile.ID})
 			}
 		}

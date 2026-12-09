@@ -148,8 +148,29 @@ data class SubscriptionFeed(
     @SerialName("default_action") val defaultAction: RuleAction? = null,
     @SerialName("default_target") val defaultTarget: String? = null,
     @SerialName("sync_summary") val syncSummary: String? = null,
-    @SerialName("sync_node_changes") val syncNodeChanges: SubscriptionNodeChanges? = null
+    @SerialName("sync_node_changes") val syncNodeChanges: SubscriptionNodeChanges? = null,
+    @SerialName("exclude_keywords") val excludeKeywords: List<String> = emptyList(),
+    @SerialName("disabled_feed_rules") val disabledFeedRules: List<String> = emptyList()
 )
+
+object NodeExclusions {
+    internal val builtins = setOf("DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS")
+
+    fun normalize(keywords: List<String>): List<String> =
+        keywords.map(String::trim).filter(String::isNotEmpty).distinct().onEach(::matcher)
+
+    internal fun matcher(keyword: String): (String) -> Boolean {
+        if (keyword.length > 2 && keyword.startsWith('/') && keyword.endsWith('/')) {
+            val regex = try {
+                Regex(keyword.substring(1, keyword.lastIndex), RegexOption.IGNORE_CASE)
+            } catch (error: IllegalArgumentException) {
+                throw IllegalArgumentException("过滤正则表达式无效：$keyword", error)
+            }
+            return regex::containsMatchIn
+        }
+        return { it.contains(keyword, ignoreCase = true) }
+    }
+}
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -186,7 +207,9 @@ data class AppConfig(
     val xrayGroups: Map<String, String> = emptyMap(),
     @JsonNames("sourceStates") val sourceSelections: Map<String, SourceSelection> = emptyMap(),
     val perAppMode: PerAppMode = PerAppMode.OFF,
-    val perAppPackages: List<String> = emptyList()
+    val perAppPackages: List<String> = emptyList(),
+    @SerialName("interrupt_on_switch") val interruptOnSwitch: Boolean = false,
+    @SerialName("disabled_feed_rules") val disabledFeedRules: List<String> = emptyList()
 ) {
     val activeFeed get() = feeds.firstOrNull { it.id == activeFeedID }
     val sourceNodes get() = profiles.filter { it.feed == activeFeedID.orEmpty() }
@@ -195,6 +218,28 @@ data class AppConfig(
     val activeGroups get() = groupsFor(engine)
     val primaryGroup get() = primaryGroupIn(activeGroups, activeFeed)
     val testURL get() = delayTestURL.ifBlank { DEFAULT_DELAY_URL }
+    private val activeExcludedNames by lazy { activeFeed?.let(::excludedNodeNames).orEmpty() }
+    val disabledFeedRuleSignatures by lazy { (disabledFeedRules + activeFeed?.disabledFeedRules.orEmpty()).toSet() }
+    private val activeEnabledRules by lazy {
+        val rules = activeFeed?.rules.orEmpty()
+        val disabled = disabledFeedRuleSignatures
+        if (disabled.isEmpty()) rules else rules.filterNot { it.signature() in disabled }
+    }
+
+    fun enabledFeedRules(): List<FeedRule> = activeEnabledRules
+
+    fun filteredNodeCount(feed: SubscriptionFeed): Int =
+        if (feed == activeFeed) activeExcludedNames.size else excludedNodeNames(feed).size
+
+    private fun excludedNodeNames(feed: SubscriptionFeed): Set<String> {
+        val matchers = feed.excludeKeywords.map(String::trim).filter(String::isNotEmpty)
+            .mapNotNull { runCatching { NodeExclusions.matcher(it) }.getOrNull() }
+        if (matchers.isEmpty()) return emptySet()
+        val protected = (feed.groups + feed.clashGroups.orEmpty()).mapTo(mutableSetOf()) { it.name }
+        return profiles.asSequence().filter { it.feed == feed.id }.map { it.name }.distinct()
+            .filter { name -> name !in protected && name.uppercase() !in NodeExclusions.builtins && matchers.any { it(name) } }
+            .toSet()
+    }
 
     fun activeFeedHasEngineFormat(): Boolean {
         val feed = activeFeed ?: return true
@@ -209,7 +254,7 @@ data class AppConfig(
     }
 
     fun profilesFor(engine: ProxyEngine): List<ProxyProfile> {
-        val candidates = sourceNodes.filter { it.compatible(engine) }
+        val candidates = sourceNodes.filter { it.name !in activeExcludedNames && it.compatible(engine) }
         if (activeFeedID == null) return candidates
         fun rank(profile: ProxyProfile) = engine.sources.indexOf(profile.source).let { if (it < 0) engine.sources.size else it }
         val best = candidates.minOfOrNull(::rank)
@@ -224,13 +269,22 @@ data class AppConfig(
 
     fun groupsFor(engine: ProxyEngine): List<PolicyGroup> {
         val feed = activeFeed ?: return emptyList()
-        return when (engine) {
+        val groups = when (engine) {
             ProxyEngine.HTTPS -> emptyList()
             ProxyEngine.MIHOMO -> feed.clashGroups ?: feed.groups.takeIf { feed.kind in setOf("clash", "singbox") }.orEmpty()
             ProxyEngine.SINGBOX -> if (feed.kind == "flyx" && sourceNodes.none { it.source == "singbox" }) {
                 feed.clashGroups ?: feed.groups
             } else feed.groups
-            ProxyEngine.XRAY -> emptyList()
+            ProxyEngine.XRAY -> feed.clashGroups ?: feed.groups
+        }
+        if (activeExcludedNames.isEmpty()) return groups
+        val available = profilesFor(engine).map { it.name }.toSet() + groups.map { it.name } + NodeExclusions.builtins
+        return groups.map { group ->
+            val members = group.members.filterNot { it in activeExcludedNames }
+            if (members.size == group.members.size) group else {
+                val remaining = members.filter { it in available }.ifEmpty { listOf("DIRECT") }
+                group.copy(members = remaining, current = group.current?.takeIf { it in remaining })
+            }
         }
     }
 
@@ -257,8 +311,9 @@ data class AppConfig(
     }
 
     fun selectedMember(group: PolicyGroup, live: Map<String, String> = emptyMap()): String? =
-        if (group.type == GroupKind.DIRECT) "DIRECT" else groupSelections[group.name]?.takeIf { it in group.members }
-            ?: live[group.name] ?: group.current?.takeIf { it in group.members }
+        if (group.type == GroupKind.DIRECT) "DIRECT" else xrayGroups[group.name]?.takeIf { engine == ProxyEngine.XRAY && it in group.members }
+            ?: groupSelections[group.name]?.takeIf { it in group.members }
+            ?: live[group.name]?.takeIf { it in group.members } ?: group.current?.takeIf { it in group.members }
             ?: group.members.firstOrNull().takeIf { group.type == GroupKind.SELECTOR }
 
     fun resolvedMember(group: PolicyGroup, live: Map<String, String> = emptyMap()): String? {
@@ -282,6 +337,25 @@ data class AppConfig(
     companion object {
         const val DEFAULT_DELAY_URL = "https://www.gstatic.com/generate_204"
     }
+}
+
+data class DomainTraceResult(
+    val domain: String,
+    val url: String,
+    val engine: ProxyEngine,
+    val mode: RoutingMode,
+    val dns: Dns,
+    val rule: Rule? = null,
+    val route: Route? = null,
+    val handshake: Handshake? = null,
+    val totalMs: Long,
+    val ok: Boolean,
+    val failedStage: String? = null
+) {
+    data class Dns(val latencyMs: Long, val ips: List<String>, val warning: String? = null, val error: String? = null)
+    data class Rule(val label: String, val layer: String, val action: RuleAction, val target: String?, val estimated: Boolean = false)
+    data class Route(val chain: List<String>, val warning: String? = null)
+    data class Handshake(val latencyMs: Long, val status: Int? = null, val error: String? = null, val viaLocalProxy: Boolean = false)
 }
 
 fun primaryGroupIn(groups: List<PolicyGroup>, feed: SubscriptionFeed?): PolicyGroup? {
