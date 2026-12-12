@@ -4,8 +4,8 @@ import { Languages, Shield, UserRound, X } from "lucide-react";
 import { getDemoRole, switchDemoRole, type DemoRole } from "@/demo";
 import { useI18n } from "@/i18n";
 
-const DOCS = "https://kure29.github.io/flyx/guide/install";
-const REPO = "https://github.com/kure29/flyx";
+const DOCS = "https://iabap.github.io/flyxmesh/guide/install";
+const REPO = "https://github.com/iabap/flyxmesh";
 
 /** The demo's floating note: role switch, language toggle, and install link. */
 export function DemoBanner() {

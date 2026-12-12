@@ -132,6 +132,12 @@ jobs:
             "$GITHUB_SERVER_URL" "$GH_REPO" "$tag" >> "$RUNNER_TEMP/ios-release-notes.md"
 
           if gh release view "$tag" >/dev/null 2>&1; then
+            # Publishing a locally built IPA also creates a tag push. Keep
+            # the verified package, its build number and its release notes.
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              echo "Release $tag already exists. Keeping its assets."
+              exit 0
+            fi
             gh release upload "$tag" "$full" "$https" SHA256SUMS.txt --clobber
             gh release edit "$tag" --notes-file "$RUNNER_TEMP/ios-release-notes.md"
           else

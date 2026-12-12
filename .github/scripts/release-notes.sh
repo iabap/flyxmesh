@@ -31,7 +31,8 @@ if [ -f "$CHANGELOG" ]; then
     -e "s#\]\(\./([^)#]+)\.md#](https://${REPO%%/*}.github.io/${REPO#*/}/\1#g")
 fi
 
-prev=$(git describe --tags --abbrev=0 --exclude "$VERSION" "$SHA" 2>/dev/null || true)
+# Only numeric tags belong to the panel and agent release line.
+prev=$(git describe --tags --abbrev=0 --match '[0-9]*' --exclude "$VERSION" "$SHA" 2>/dev/null || true)
 
 if [ -z "$(printf '%s' "$changes" | tr -d '[:space:]')" ]; then
   range="$SHA"
@@ -47,6 +48,9 @@ echo
 if [ -n "$prev" ]; then
   echo "完整改动：[\`$prev...$VERSION\`](https://github.com/$REPO/compare/$prev...$VERSION) · [更新日志](https://${REPO%%/*}.github.io/${REPO#*/}/changelog)"
   echo
+else
+  echo "[更新日志](https://${REPO%%/*}.github.io/${REPO#*/}/changelog)"
+  echo
 fi
 
 cat <<EOF
@@ -58,6 +62,9 @@ docker pull $IMAGE_PREFIX/flyx-panel-backend:$VERSION
 
 # Frontend
 docker pull $IMAGE_PREFIX/flyx-panel-frontend:$VERSION
+
+# Node agent
+docker pull $IMAGE_PREFIX/flyx-agent:$VERSION
 \`\`\`
 
 ## 🚀 Quick Install

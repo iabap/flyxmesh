@@ -8,8 +8,8 @@
 
 Manage servers, multi-kernel proxy nodes, relay tunnels, subscription distribution, and lightweight multi-user quotas in one clean panel.
 
-[![Release](https://img.shields.io/github/v/release/kure29/flyx?style=flat-square&color=111827)](https://github.com/kure29/flyx/releases)
-[![License](https://img.shields.io/github/license/kure29/flyx?style=flat-square&color=2563eb)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/iabap/flyxmesh?style=flat-square&color=111827)](https://github.com/iabap/flyxmesh/releases)
+[![License](https://img.shields.io/github/license/iabap/flyxmesh?style=flat-square&color=2563eb)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go&logoColor=white)](go-backend/go.mod)
 [![React](https://img.shields.io/badge/React-Vite%20%2B%20Tailwind-61DAFB?style=flat-square&logo=react&logoColor=111827)](vite-frontend/package.json)
 [![Telegram Channel](https://img.shields.io/badge/Telegram-Releases-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/flyx_notify)
@@ -17,7 +17,7 @@ Manage servers, multi-kernel proxy nodes, relay tunnels, subscription distributi
 
 [简体中文](README.md) · **English**
 
-[🚀 Live Demo (Admin & User Views)](https://kure29.github.io/flyx/demo/) · [📖 Documentation](https://kure29.github.io/flyx/) · [⚡ Quick Start](https://kure29.github.io/flyx/guide/getting-started) · [📦 Releases](https://github.com/kure29/flyx/releases)
+[🚀 Live Demo (Admin & User Views)](https://iabap.github.io/flyxmesh/demo/) · [📖 Documentation](https://iabap.github.io/flyxmesh/) · [⚡ Quick Start](https://iabap.github.io/flyxmesh/guide/getting-started) · [📦 Releases](https://github.com/iabap/flyxmesh/releases)
 
 <br />
 
@@ -45,6 +45,24 @@ Manage servers, multi-kernel proxy nodes, relay tunnels, subscription distributi
 </details>
 
 ---
+
+## Panel and node agent 3.12.0
+
+[Download 3.12.0](https://github.com/iabap/flyxmesh/releases/tag/3.12.0) · [Installation](https://iabap.github.io/flyxmesh/guide/install) · [Upgrades](https://iabap.github.io/flyxmesh/guide/upgrade)
+
+This release adds shared routing policies for subscriptions and fixes static IP previews, search and binding beyond 500 entries, and kernel recovery and restart reporting. Back up the database and upgrade both the panel and the node agent. Images support Linux amd64 and arm64.
+
+## FlyxMesh client downloads
+
+| Platform | Stable release | Package |
+| --- | --- | --- |
+| Windows and macOS | [v1.3.8](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.8) | Choose `windows-amd64` for Windows, `darwin-arm64` for Apple silicon or `darwin-amd64` for Intel Macs. |
+| Android | [v1.0.9](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.9) | Choose `arm64` for ARM64 phones or `universal` for x86_64 support. |
+| iOS | [v1.3.6](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.6) | Requires iOS 17 or later. [Sign the IPA and its extensions](ios-client/README.md#打包-ipa-与全能签安装) before installation. |
+
+Choose the full package for Mihomo, sing-box or Xray, or `https-only` for the built-in HTTPS engine. Each release includes `SHA256SUMS.txt`.
+
+These versions fix the desktop reject fallback, Android rule sets and relay chains, and Xray node selection on iOS. Mobile clients keep existing nodes when a partial refresh fails to retrieve them. See the [changelog](doc/changelog.md).
 
 ## ✨ Key Features
 
@@ -77,12 +95,12 @@ Manage servers, multi-kernel proxy nodes, relay tunnels, subscription distributi
 ### 1. Install the Panel (Docker required)
 
 ```bash
-curl -L https://github.com/kure29/flyx/releases/latest/download/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
+curl -L https://github.com/iabap/flyxmesh/releases/latest/download/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
 ```
 
 Select `1. Install Panel`, then visit `http://<SERVER_IP>:6366`:
 - Default credentials: `admin_user` / `admin_user` (you will be prompted to change them on first sign-in)
-- As of 3.11.1, the installer can set up HTTPS for your domain with automatic certificate issuance and renewal through Caddy or a certificate you provide. Existing panels can use the installer's HTTPS management menu. [Installation guide](https://kure29.github.io/flyx/guide/install)
+- As of 3.11.1, the installer can set up HTTPS for your domain with automatic certificate issuance and renewal through Caddy or a certificate you provide. Existing panels can use the installer's HTTPS management menu. [Installation guide](https://iabap.github.io/flyxmesh/guide/install)
 - Future upgrades can be triggered directly from **Settings → System & Upgrade**
 
 ### 2. Connect Servers (Node Agent)
@@ -91,7 +109,7 @@ Open **Servers → New Server** in the panel and run the generated install comma
 
 ### 3. Try the Live Demo
 
-No installation needed — open the **[FLYX Live Demo](https://kure29.github.io/flyx/demo/)** and use the floating demo card to switch between **Administrator / User** views and **Chinese / English** in real time.
+No installation needed — open the **[FLYX Live Demo](https://iabap.github.io/flyxmesh/demo/)** and use the floating demo card to switch between **Administrator / User** views and **Chinese / English** in real time.
 
 ---
 

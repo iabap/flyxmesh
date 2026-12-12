@@ -2,7 +2,28 @@
 
 每个版本的主要变化。**升级** 一行说明除了面板以外还要不要升级节点 agent；没写的只需升级面板，见 [升级](./guide/upgrade.md)。
 
-完整的提交记录见 [GitHub Releases](https://github.com/kure29/flyx/releases)。
+面板、节点和客户端均在 [FlyxMesh 发布页](https://github.com/iabap/flyxmesh/releases)下载。3.11.1 及更早的面板版本可查阅 [FLYX 历史发布](https://github.com/kure29/flyx/releases)。
+
+## 3.12.0
+
+2026-12-12
+
+- **订阅分流** 新增共享分流方案和订阅独立设置，可按服务选择出口、配置 DNS、添加手动例外并预览规则匹配结果。支持在保存前校验生成的配置。见[分流规则与链式代理](./guide/subscription-rules.md)。
+- **静态 IP** 订阅预览会按启用状态、有效期和限额显示符合条件的静态 IP 组合。池中超过 500 条记录时，也能搜索并绑定较早导入的条目。
+- **节点恢复** 同时恢复多个内核时，某个内核安装失败不会丢掉重试所需的配置。重启后内核没有运行时，面板会提示失败。
+- **安装** 本仓库首次发布面板与节点。提供 Linux amd64 和 arm64 的前端、后端与节点镜像，以及对应的节点二进制、校验文件、安装脚本和 IPv4、IPv6 Compose 配置。
+- **升级** 请先备份面板数据库，再更新面板和节点 Agent。完整的内核恢复与重启状态修复需要新版 Agent。客户端请按平台单独更新。
+
+## FlyxMesh 桌面端 v1.3.8、Android v1.0.9、iOS v1.3.6
+
+2026-12-12
+
+- **[桌面端 v1.3.8](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.8)** 修复 HTTPS 和 Xray 将拒绝兜底按直连处理的问题。停用 sing-box 复合规则中的域名后，不会误拦截其他域名的同端口流量。收到损坏的分享链接时保留 Xray 缓存，备用出口变化时会重新加载引用它的自定义规则。
+- **[Android v1.0.9](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.9)** 保留 Mihomo 的原始规则、规则集与中转链。修复 sing-box 导入 Shadowsocks 与 ShadowTLS 组合节点时缺少出口，以及导入旧备份后 Xray 节点选择被锁定的问题。
+- **[iOS v1.3.6](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.6)** 修复 Xray 默认出口为订阅策略组时，实际出口与界面选中节点不一致的问题。
+- **订阅与备份** 过滤节点时会检查中转依赖。移动端刷新订阅时，若某种格式临时失败并影响已有节点，会保留上次可用的订阅并提示原因。导入桌面备份时，无法匹配的离线订阅设置会跳过，其余内容仍可恢复。
+- **检查更新** 清单缺失或已生成满 24 小时时，客户端会查询 GitHub 正式版，避免旧清单遮住新版。
+- **升级** 本次客户端修复只需更新相应的客户端。参见[下载与导入](./guide/subscription.md#flyxmesh)。
 
 ## 3.11.1
 

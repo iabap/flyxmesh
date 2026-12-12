@@ -1,5 +1,5 @@
 // Checks the built online demo the way a visitor sees it: serves the build
-// under /flyx/demo/, opens every page in headless Chrome (as the admin, the
+// under its built base path, opens every page in headless Chrome (as the admin, the
 // panel's only account) and fails on page errors, pages that bounce to the login
 // screen, and API calls the recording doesn't answer ("[demo] not
 // recorded", see README.md). No dependencies: Chrome DevTools Protocol over
@@ -14,7 +14,8 @@ import os from "node:os";
 import path from "node:path";
 
 const dir = path.resolve(process.argv[2] || "dist-demo");
-const BASE = "/flyx/demo/";
+const entry = fs.readFileSync(path.join(dir, "index.html"), "utf8");
+const BASE = entry.match(/src="(\/[^"]*\/demo\/)assets\//)?.[1] ?? "/flyx/demo/";
 // Admins' 监控 redirects to 节点, which is already on the list.
 const ADMIN_PAGES = ["dashboard", "node", "inbound", "relay", "forward", "tunnel", "static-proxy", "static-proxy-bindings", "subscription", "user", "panel-sharing", "config", "profile"];
 const USER_PAGES = ["forward", "my-subscription", "profile"];

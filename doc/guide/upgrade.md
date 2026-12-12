@@ -1,5 +1,11 @@
 # 升级
 
+## 升级到 3.12.0
+
+先备份完整数据库。静态 IP 池、组合和节点组关联只保存在数据库中，详见[备份与恢复](./backup.md)。升级面板后，在服务器列表逐台升级节点 Agent，以保留多内核恢复记录并准确报告重启失败。
+
+本仓库的[安装文件](https://github.com/iabap/flyxmesh/releases/tag/3.12.0)与镜像由 `iabap/flyxmesh` 发布。如果现有面板从其他仓库安装，请先核对部署目录、镜像来源和数据卷，避免将全新安装当作原地升级。
+
 ## FLYX 命名兼容
 
 新安装使用 `flyx-panel-backend`、`flyx-panel-frontend`、`flyx-panel-postgres` 容器，以及 `flyx-sqlite-data`、`flyx-postgres-data` 数据卷和 `flyx-network` 网络。安装脚本会把这些名称写入 `.env`。
@@ -16,9 +22,9 @@
 
 FLYX 3.4.0 之前和 flux-panel、FLVX 用的是同一套名字，所以安装脚本只在确认是 FLYX 自己的旧安装时才沿用旧名字，其他面板的安装不会被接管、改写或删除：
 
-- **面板**：已有的 `flux-panel-backend` 容器只有镜像来自 `ghcr.io/kure29/`（或 3.9.0 发布时短暂使用的 `ghcr.io/seren233/`）时才当作 FLYX 的旧部署；新安装默认放在 `/opt/flyx-panel`（可用 `PANEL_DEPLOY_DIR` 指定），不会覆盖 `/root` 里其他面板的 `.env` 和 `docker-compose.yml`。默认端口 `6366` / `6365` 被占用时，脚本会建议下一个空闲端口。更新、卸载、迁移 PostgreSQL 只处理 FLYX 的部署
+- **面板**：已有的 `flux-panel-backend` 容器只有镜像来自 `ghcr.io/iabap/`（或 3.9.0 发布时短暂使用的 `ghcr.io/seren233/`）时才当作 FLYX 的旧部署；新安装默认放在 `/opt/flyx-panel`（可用 `PANEL_DEPLOY_DIR` 指定），不会覆盖 `/root` 里其他面板的 `.env` 和 `docker-compose.yml`。默认端口 `6366` / `6365` 被占用时，脚本会建议下一个空闲端口。更新、卸载、迁移 PostgreSQL 只处理 FLYX 的部署
 - **节点脚本安装**：`/etc/flux_agent` 只有 `config.json` 里的面板地址和本次安装的一致时才当作 FLYX 的旧节点，否则新装到 `/etc/flyx-agent`，两个 agent 各自运行；交互菜单里没有面板地址，更新或卸载前会先询问。脚本也不再删除 flux-panel 原版的 `gost.service` 和 `/usr/local/bin/gost`
-- **节点 Docker 安装**：已有的 `flux_agent` 容器只有镜像来自 `ghcr.io/kure29/`（或 3.9.0 发布时短暂使用的 `ghcr.io/seren233/`）时才会被替换
+- **节点 Docker 安装**：已有的 `flux_agent` 容器只有镜像来自 `ghcr.io/iabap/`（或 3.9.0 发布时短暂使用的 `ghcr.io/seren233/`）时才会被替换
 - **nftables 转发**：FLVX 也用 `flvx` 表，新添加的服务器不会读写它
 
 两个面板的 agent 共用宿主机网络，同一个端口只能给其中一个面板的转发使用。
@@ -36,17 +42,17 @@ FLYX 3.4.0 之前和 flux-panel、FLVX 用的是同一套名字，所以安装�
 重新运行安装脚本，选 `2. 更新面板`。脚本会按运行中容器的标签找到部署目录（新安装默认为 `/opt/flyx-panel`）；找不到时，在部署目录（存放 `docker-compose.yml` 和 `.env` 的目录）里运行：
 
 ```bash
-curl -L https://github.com/kure29/flyx/releases/latest/download/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
+curl -L https://github.com/iabap/flyxmesh/releases/latest/download/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
 ```
 
 数据会保留，更新前会自动备份到部署目录的 `backups/`。
 
 ## 指定版本
 
-到 [Releases](https://github.com/kure29/flyx/releases) 复制对应版本的命令，例如：
+到 [Releases](https://github.com/iabap/flyxmesh/releases) 复制对应版本的命令，例如：
 
 ```bash
-curl -L https://github.com/kure29/flyx/releases/download/3.0.7/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
+curl -L https://github.com/iabap/flyxmesh/releases/download/3.12.0/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
 ```
 
 ## agent 升级
@@ -80,7 +86,7 @@ curl -L https://github.com/kure29/flyx/releases/download/3.0.7/panel_install.sh 
 
 ## 发布仓库是私有仓库
 
-自己 fork 后把仓库设为私有时，GitHub 不再对外提供 Release 文件和镜像，面板内升级、服务器安装和 agent 升级都会失败。给面板配置一个令牌即可恢复（官方仓库 kure29/flyx 是公开的，不需要这一步）：
+自己 fork 后把仓库设为私有时，GitHub 不再对外提供 Release 文件和镜像，面板内升级、服务器安装和 agent 升级都会失败。给面板配置一个令牌即可恢复（本仓库 iabap/flyxmesh 是公开的，不需要这一步）：
 
 1. 在 GitHub **Settings** → **Developer settings** → **Personal access tokens (classic)** 新建令牌，勾选 `repo`；面板内升级还要拉取私有镜像，再勾选 `read:packages`。
 2. 在面板部署目录的 `.env` 里加一行 `GITHUB_TOKEN=令牌`，然后 `docker compose up -d` 重建后端（旧版 `docker-compose.yml` 需要在 `backend.environment` 里加上 `GITHUB_TOKEN: ${GITHUB_TOKEN:-}`，见 [常见问题](./faq.md)）。令牌只在面板服务器上，不会显示在网页里，也不会进入备份。

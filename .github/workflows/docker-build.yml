@@ -203,8 +203,9 @@ jobs:
 
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
-            --build-arg VERSION=${VERSION} \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            --build-arg VERSION=${VERSION} \
             --push \
             -t ${{ env.REGISTRY }}/${OWNER}/flyx-agent:latest \
             -t ${{ env.REGISTRY }}/${OWNER}/flux-agent:latest \
@@ -248,6 +249,8 @@ jobs:
 
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
             --push \
             -t ${{ env.REGISTRY }}/${OWNER}/flyx-panel-frontend:latest \
             -t ${{ env.REGISTRY }}/${OWNER}/vite-frontend:latest \
@@ -301,6 +304,8 @@ jobs:
 
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
             --build-arg GITHUB_REPO=${{ github.repository }} \
             --push \
             -t ${{ env.REGISTRY }}/${OWNER}/flyx-panel-backend:latest \
@@ -377,6 +382,7 @@ jobs:
           # Point the installers at this repository's releases, whatever
           # upstream name the checked-in scripts carry.
           sed -i -E "s|^REPO=\"[^\"]*\"|REPO=\"${REPO}\"|" ./artifacts/install.sh ./artifacts/panel_install.sh
+          sed -i "s|https://kure29.github.io/flyx/|https://${OWNER}.github.io/${REPO#*/}/|g" ./artifacts/panel_install.sh
           grep -q "^REPO=\"${REPO}\"" ./artifacts/install.sh && grep -q "^REPO=\"${REPO}\"" ./artifacts/panel_install.sh
           sed -i "s|2.0.7-beta|${VERSION}|g" ./artifacts/install.sh
           sed -i "s|2.0.7-beta|${VERSION}|g" ./artifacts/panel_install.sh
@@ -400,29 +406,15 @@ jobs:
             "${{ env.REGISTRY }}/${OWNER}" "${{ github.sha }}" > release-notes.md
           cat release-notes.md
 
-          # 创建 release
+          # Upload all assets before publishing the new latest release.
           gh release create "${VERSION}" \
+            ./artifacts/gost-{amd64,arm64}{,.sha256} \
+            ./artifacts/{install,panel_install}.sh \
+            ./artifacts/docker-compose-v{4,6}.yml \
             --target "${{ github.sha }}" \
             --title "Release ${VERSION}" \
             --notes-file release-notes.md \
             --repo ${{ github.repository }}
-
-          # 上传所有文件到 release
-          echo "📤 上传 GOST 二进制文件..."
-          gh release upload "${VERSION}" ./artifacts/gost-amd64 --clobber
-          gh release upload "${VERSION}" ./artifacts/gost-arm64 --clobber
-
-          echo "📤 上传 GOST 校验文件..."
-          gh release upload "${VERSION}" ./artifacts/gost-amd64.sha256 --clobber
-          gh release upload "${VERSION}" ./artifacts/gost-arm64.sha256 --clobber
-
-          echo "📤 上传安装脚本..."
-          gh release upload "${VERSION}" ./artifacts/install.sh --clobber
-          gh release upload "${VERSION}" ./artifacts/panel_install.sh --clobber
-
-          echo "📤 上传 Docker Compose 配置文件..."
-          gh release upload "${VERSION}" ./artifacts/docker-compose-v4.yml --clobber
-          gh release upload "${VERSION}" ./artifacts/docker-compose-v6.yml --clobber
 
           echo "✅ Release ${VERSION} 创建完成"
 

@@ -4,17 +4,17 @@ export default defineConfig({
   lang: "zh-CN",
   title: "FLYX",
   description: "转发 + 节点搭建面板",
-  base: "/flyx/",
+  base: "/flyxmesh/",
   cleanUrls: true,
   lastUpdated: true,
-  head: [["link", { rel: "icon", type: "image/png", href: "/flyx/logo.png" }]],
+  head: [["link", { rel: "icon", type: "image/png", href: "/flyxmesh/logo.png" }]],
   themeConfig: {
     logo: "/logo.png",
     nav: [
       { text: "指南", link: "/guide/getting-started" },
-      { text: "在线演示", link: "https://kure29.github.io/flyx/demo/" },
+      { text: "在线演示", link: "https://iabap.github.io/flyxmesh/demo/" },
       { text: "更新日志", link: "/changelog" },
-      { text: "下载", link: "https://github.com/kure29/flyx/releases" },
+      { text: "下载", link: "https://github.com/iabap/flyxmesh/releases" },
     ],
     sidebar: [
       {
@@ -73,13 +73,13 @@ export default defineConfig({
         text: "帮助",
         items: [
           { text: "常见问题", link: "/guide/faq" },
-          { text: "在线演示", link: "https://kure29.github.io/flyx/demo/" },
+          { text: "在线演示", link: "https://iabap.github.io/flyxmesh/demo/" },
       { text: "更新日志", link: "/changelog" },
         ],
       },
     ],
     socialLinks: [
-      { icon: "github", link: "https://github.com/kure29/flyx" },
+      { icon: "github", link: "https://github.com/iabap/flyxmesh" },
       { icon: "telegram", link: "https://t.me/flyx_chat" },
     ],
     search: { provider: "local" },

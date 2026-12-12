@@ -8,8 +8,8 @@
 
 在一个面板里统一管理服务器、多内核节点、中转线路、订阅分发与轻量多用户。
 
-[![Release](https://img.shields.io/github/v/release/kure29/flyx?style=flat-square&color=111827)](https://github.com/kure29/flyx/releases)
-[![License](https://img.shields.io/github/license/kure29/flyx?style=flat-square&color=2563eb)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/iabap/flyxmesh?style=flat-square&color=111827)](https://github.com/iabap/flyxmesh/releases)
+[![License](https://img.shields.io/github/license/iabap/flyxmesh?style=flat-square&color=2563eb)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go&logoColor=white)](go-backend/go.mod)
 [![React](https://img.shields.io/badge/React-Vite%20%2B%20Tailwind-61DAFB?style=flat-square&logo=react&logoColor=111827)](vite-frontend/package.json)
 [![Telegram 频道](https://img.shields.io/badge/Telegram-更新频道-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/flyx_notify)
@@ -17,7 +17,7 @@
 
 **简体中文** · [English](README_EN.md)
 
-[🚀 在线演示（支持管理员/用户双视角）](https://kure29.github.io/flyx/demo/) · [📖 使用文档](https://kure29.github.io/flyx/) · [⚡ 快速上手](https://kure29.github.io/flyx/guide/getting-started) · [📦 下载发布](https://github.com/kure29/flyx/releases)
+[🚀 在线演示（支持管理员/用户双视角）](https://iabap.github.io/flyxmesh/demo/) · [📖 使用文档](https://iabap.github.io/flyxmesh/) · [⚡ 快速上手](https://iabap.github.io/flyxmesh/guide/getting-started) · [📦 下载发布](https://github.com/iabap/flyxmesh/releases)
 
 <br />
 
@@ -45,6 +45,24 @@
 </details>
 
 ---
+
+## 面板和节点 3.12.0
+
+[下载 3.12.0](https://github.com/iabap/flyxmesh/releases/tag/3.12.0) · [安装指南](https://iabap.github.io/flyxmesh/guide/install) · [升级指南](https://iabap.github.io/flyxmesh/guide/upgrade)
+
+本版新增可共享的订阅分流方案，修复静态 IP 组合预览、超过 500 条时的搜索和绑定，以及内核恢复和重启状态。请先备份数据库，再同步升级面板与节点 Agent。镜像支持 Linux amd64 和 arm64。
+
+## FlyxMesh 客户端下载
+
+| 平台 | 正式版 | 选择安装包 |
+| --- | --- | --- |
+| Windows 和 macOS | [v1.3.8](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.8) | Windows 选 `windows-amd64`，Apple 芯片选 `darwin-arm64`，Intel Mac 选 `darwin-amd64` |
+| Android | [v1.0.9](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.9) | ARM64 手机选 `arm64`，需要 x86_64 支持时选 `universal` |
+| iOS | [v1.3.6](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.6) | iOS 17 及以上，安装前请按[签名说明](ios-client/README.md#打包-ipa-与全能签安装)重新签名 |
+
+要使用 Mihomo、sing-box 或 Xray，请下载完整版。只用内置 HTTPS 时可选 `https-only`。各发布页均提供 `SHA256SUMS.txt`。
+
+本次修复了桌面端的拒绝兜底、Android 的规则集和链式代理、iOS 的 Xray 选点。移动端同步部分失败时会保留受影响的已有节点。详见[更新日志](doc/changelog.md)。
 
 ## ✨ 核心特性
 
@@ -77,12 +95,12 @@
 ### 1. 安装面板（需要 Docker）
 
 ```bash
-curl -L https://github.com/kure29/flyx/releases/latest/download/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
+curl -L https://github.com/iabap/flyxmesh/releases/latest/download/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
 ```
 
 选择 `1. 安装面板`，安装完成后访问 `http://<服务器IP>:6366`：
 - 默认账号：`admin_user` / `admin_user`（首次登录会引导修改用户名与密码）
-- 自 3.11.1 起，安装末尾可为自己的域名配置 HTTPS，使用 Caddy 自动申请和续期证书，或提供自有证书。已有面板可通过脚本的 `5. 配置 / 管理 HTTPS` 开启。[安装指南](https://kure29.github.io/flyx/guide/install)
+- 自 3.11.1 起，安装末尾可为自己的域名配置 HTTPS，使用 Caddy 自动申请和续期证书，或提供自有证书。已有面板可通过脚本的 `5. 配置 / 管理 HTTPS` 开启。[安装指南](https://iabap.github.io/flyxmesh/guide/install)
 - 后续可在面板 **设置 → 系统与升级** 中检查更新并一键升级
 
 ### 2. 接入服务器（Node Agent）
@@ -91,17 +109,17 @@ curl -L https://github.com/kure29/flyx/releases/latest/download/panel_install.sh
 
 ### 3. 在线体验
 
-无需安装，直接打开 **[FLYX 在线演示](https://kure29.github.io/flyx/demo/)** —— 演示站支持右下角一键切换 **管理员 / 普通用户** 视角与 **中英文界面**（数据为浏览器端示例，刷新即还原）。
+无需安装，直接打开 **[FLYX 在线演示](https://iabap.github.io/flyxmesh/demo/)** —— 演示站支持右下角一键切换 **管理员 / 普通用户** 视角与 **中英文界面**（数据为浏览器端示例，刷新即还原）。
 
 ---
 
 ## 📚 文档导航
 
-完整文档见 **[使用文档](https://kure29.github.io/flyx/)**：
+完整文档见 **[使用文档](https://iabap.github.io/flyxmesh/)**：
 
-- 入门：[基本概念](https://kure29.github.io/flyx/guide/concepts) · [快速上手](https://kure29.github.io/flyx/guide/getting-started) · [安装面板](https://kure29.github.io/flyx/guide/install) · [安装 Agent](https://kure29.github.io/flyx/guide/agent) · [服务器设置](https://kure29.github.io/flyx/guide/servers) · [升级指南](https://kure29.github.io/flyx/guide/upgrade)
-- 节点与中转：[内核与协议](https://kure29.github.io/flyx/guide/kernels) · [新建入站](https://kure29.github.io/flyx/guide/nodes) · [导入节点](https://kure29.github.io/flyx/guide/import) · [对接中转](https://kure29.github.io/flyx/guide/relay) · [延迟与回程](https://kure29.github.io/flyx/guide/latency)
-- 订阅与运维：[订阅与节点组](https://kure29.github.io/flyx/guide/subscription) · [凭据与流量限额](https://kure29.github.io/flyx/guide/subscription-users) · [公开状态页](https://kure29.github.io/flyx/guide/status-page) · [通知与备份](https://kure29.github.io/flyx/guide/backup) · [常见问题](https://kure29.github.io/flyx/guide/faq)
+- 入门：[基本概念](https://iabap.github.io/flyxmesh/guide/concepts) · [快速上手](https://iabap.github.io/flyxmesh/guide/getting-started) · [安装面板](https://iabap.github.io/flyxmesh/guide/install) · [安装 Agent](https://iabap.github.io/flyxmesh/guide/agent) · [服务器设置](https://iabap.github.io/flyxmesh/guide/servers) · [升级指南](https://iabap.github.io/flyxmesh/guide/upgrade)
+- 节点与中转：[内核与协议](https://iabap.github.io/flyxmesh/guide/kernels) · [新建入站](https://iabap.github.io/flyxmesh/guide/nodes) · [导入节点](https://iabap.github.io/flyxmesh/guide/import) · [对接中转](https://iabap.github.io/flyxmesh/guide/relay) · [延迟与回程](https://iabap.github.io/flyxmesh/guide/latency)
+- 订阅与运维：[订阅与节点组](https://iabap.github.io/flyxmesh/guide/subscription) · [凭据与流量限额](https://iabap.github.io/flyxmesh/guide/subscription-users) · [公开状态页](https://iabap.github.io/flyxmesh/guide/status-page) · [通知与备份](https://iabap.github.io/flyxmesh/guide/backup) · [常见问题](https://iabap.github.io/flyxmesh/guide/faq)
 
 ---
 

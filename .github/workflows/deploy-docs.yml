@@ -37,14 +37,16 @@ jobs:
           npm run build
 
       # The online demo: the panel with recorded sample data and no backend
-      # (vite-frontend/src/demo), served at /flyx/demo/.
+      # (vite-frontend/src/demo), served at /flyxmesh/demo/.
       - name: Build demo
         working-directory: vite-frontend
         run: |
           npm install -g pnpm@10.28.1
           pnpm install --frozen-lockfile
-          VITE_DEMO=true VITE_BASE=/flyx/demo/ \
-          VITE_APP_VERSION="$(git describe --tags --abbrev=0 2>/dev/null || echo dev)" \
+          # The most recent tag may be a mobile or desktop client release.
+          panel_version=$(jq -er '.admin["system/version"][0].res.data.currentVersion' src/demo/fixtures.json)
+          VITE_DEMO=true VITE_BASE=/flyxmesh/demo/ \
+          VITE_APP_VERSION="$panel_version" \
           VITE_GITHUB_REPO="https://github.com/${{ github.repository }}" \
             pnpm exec vite build --outDir ../doc/.vitepress/dist/demo --emptyOutDir
 

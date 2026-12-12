@@ -208,6 +208,12 @@ jobs:
             gh api --method POST "repos/$GH_REPO/git/refs" -f ref="$ref" -f sha="$GITHUB_SHA" >/dev/null
           fi
           if gh release view "$tag" >/dev/null 2>&1; then
+            # A manually published release can trigger this same tag push.
+            # Only an explicit workflow dispatch may replace its packages.
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              echo "Release $tag already exists. Keeping its assets."
+              exit 0
+            fi
             gh release upload "$tag" FlyxMesh-*.zip SHA256SUMS.txt --clobber
           else
             gh release create "$tag" FlyxMesh-*.zip SHA256SUMS.txt \

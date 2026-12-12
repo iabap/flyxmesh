@@ -280,19 +280,22 @@ async function answer(config: InternalAxiosRequestConfig) {
   }
 
   if (bare === "node/install") {
-    const version = "3.11.1";
+    const recorded = fixtures.admin["system/version"]?.[0]?.res.data as
+      | { currentVersion?: string }
+      | undefined;
+    const version = recorded?.currentVersion ?? "latest";
     const addr = "panel.demo.flyx.dev:6365";
     const secret = "demo8f2c4a9e1b7d3f6a0c5e2b8d4f1a";
     const makeDocker = (priv: boolean) =>
-      `sh -c 'set -eu\nname=flyx-agent\ndata=/etc/flyx-agent\nimage=ghcr.io/kure29/flyx-agent:${version}\ndocker pull "$image"\ndocker rm -f "$name" 2>/dev/null || true\ndocker run -d --name "$name" --restart unless-stopped \\\n  --network host --cap-add NET_ADMIN${priv ? " --privileged" : ""} \\\n  -v "$data:/etc/flyx-agent" \\\n  -e FLYX_AGENT_ADDR="${addr}" \\\n  -e FLYX_AGENT_SECRET="${secret}" "$image"'`;
+      `sh -c 'set -eu\nname=flyx-agent\ndata=/etc/flyx-agent\nimage=ghcr.io/iabap/flyx-agent:${version}\ndocker pull "$image"\ndocker rm -f "$name" 2>/dev/null || true\ndocker run -d --name "$name" --restart unless-stopped \\\n  --network host --cap-add NET_ADMIN${priv ? " --privileged" : ""} \\\n  -v "$data:/etc/flyx-agent" \\\n  -e FLYX_AGENT_ADDR="${addr}" \\\n  -e FLYX_AGENT_SECRET="${secret}" "$image"'`;
     const makeCompose = (priv: boolean) =>
-      `mkdir -p /opt/docker/flyx-agent\ncat <<'EOF' > /opt/docker/flyx-agent/docker-compose.yaml\nservices:\n  flyx-agent:\n    image: ghcr.io/kure29/flyx-agent:${version}\n    container_name: flyx-agent\n    restart: unless-stopped\n    network_mode: host\n    cap_add:\n      - NET_ADMIN\n${priv ? "    privileged: true\n" : ""}    volumes:\n      - /etc/flyx-agent:/etc/flyx-agent\n    environment:\n      FLYX_AGENT_ADDR: "${addr}"\n      FLYX_AGENT_SECRET: "${secret}"\nEOF\nchmod 600 /opt/docker/flyx-agent/docker-compose.yaml\ndocker compose -f /opt/docker/flyx-agent/docker-compose.yaml up -d`;
+      `mkdir -p /opt/docker/flyx-agent\ncat <<'EOF' > /opt/docker/flyx-agent/docker-compose.yaml\nservices:\n  flyx-agent:\n    image: ghcr.io/iabap/flyx-agent:${version}\n    container_name: flyx-agent\n    restart: unless-stopped\n    network_mode: host\n    cap_add:\n      - NET_ADMIN\n${priv ? "    privileged: true\n" : ""}    volumes:\n      - /etc/flyx-agent:/etc/flyx-agent\n    environment:\n      FLYX_AGENT_ADDR: "${addr}"\n      FLYX_AGENT_SECRET: "${secret}"\nEOF\nchmod 600 /opt/docker/flyx-agent/docker-compose.yaml\ndocker compose -f /opt/docker/flyx-agent/docker-compose.yaml up -d`;
 
     return {
       code: 0,
       msg: "操作成功",
       data: {
-        script: `curl -L https://github.com/kure29/flyx/releases/download/${version}/install.sh -o ./install.sh && chmod +x ./install.sh && VERSION=${version} ./install.sh -a ${addr} -s ${secret}`,
+        script: `curl -L https://github.com/iabap/flyxmesh/releases/download/${version}/install.sh -o ./install.sh && chmod +x ./install.sh && VERSION=${version} ./install.sh -a ${addr} -s ${secret}`,
         docker: makeDocker(false),
         dockerPrivileged: makeDocker(true),
         dockerCompose: makeCompose(false),
