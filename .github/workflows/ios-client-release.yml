@@ -19,7 +19,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    # The TLS loopback tests need an SDK that exposes SecIdentityCreate.
+    runs-on: xcode-27
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
