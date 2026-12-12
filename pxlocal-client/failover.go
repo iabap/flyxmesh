@@ -93,7 +93,12 @@ type failoverState struct {
 func (a *app) checkFailover(parent context.Context, probe failoverProbe, state *failoverState) {
 	a.mu.Lock()
 	cfg, revision := a.cfg, a.revision
+	// The single-outlet failover switch is hidden when Xray has groups.
+	// Probing XrayActive then can probe a different path from the chosen
+	// group, and selecting a backup would overwrite the user's selector.
+	xray, _ := a.run.(*xrayRuntime)
 	if a.closing || a.switching || a.run == nil || !cfg.AutoFailover || cfg.Mode == "direct" ||
+		(xray != nil && xray.hasPolicyGroups) ||
 		(cfg.Engine != "https" && cfg.Engine != "xray") || parent.Err() != nil {
 		a.mu.Unlock()
 		*state = failoverState{}

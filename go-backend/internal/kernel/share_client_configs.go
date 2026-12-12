@@ -38,7 +38,7 @@ func clientGroups(names []string, opts SubOptions) []clientGroup {
 		auto = clientGroup{"自动选择", false, []string{"DIRECT"}}
 	}
 	out := []clientGroup{{"节点选择", false, sel}, auto}
-	for _, g := range rulePolicyGroups(opts, regionNames) {
+	for _, g := range rulePolicyGroups(opts, regionNames, names) {
 		out = append(out, clientGroup{g.name, false, g.members})
 	}
 	return append(out, regionGroupsOut...)

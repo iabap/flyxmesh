@@ -897,7 +897,7 @@ func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string,
 				auto = "自动选择 = url-test, " + strings.Join(names, ", ") + ", url=https://www.gstatic.com/generate_204, interval=300"
 			}
 			lines = append(lines, auto)
-			for _, g := range rulePolicyGroups(opts, regionNames) {
+			for _, g := range rulePolicyGroups(opts, regionNames, names) {
 				lines = append(lines, g.name+" = select, "+strings.Join(g.members, ", "))
 			}
 			rules = surgeRules(opts)
@@ -975,7 +975,7 @@ func clashProfile(endpoints []Endpoint, withRegions bool, opts SubOptions, stash
 	rules := []interface{}{"GEOIP,LAN,DIRECT,no-resolve", "MATCH,节点选择"}
 	var providers yamlNode
 	if opts.Rules {
-		for _, g := range rulePolicyGroups(opts, regionList) {
+		for _, g := range rulePolicyGroups(opts, regionList, plain) {
 			groups = append(groups, yamlNode{{"name", g.name}, {"type", "select"}, {"proxies", g.members}})
 		}
 		providers, rules = clashRules(opts, stash)
@@ -1072,7 +1072,7 @@ func singboxProfile(endpoints []Endpoint, withRegions bool, opts SubOptions) (st
 			"url": "https://www.gstatic.com/generate_204", "interval": "5m"},
 	}
 	if opts.Rules {
-		for _, g := range rulePolicyGroups(opts, regionList) {
+		for _, g := range rulePolicyGroups(opts, regionList, plain) {
 			if g.members[0] == "REJECT" {
 				continue // sing-box rejects ads in the route instead
 			}

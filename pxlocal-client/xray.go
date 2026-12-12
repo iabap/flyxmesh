@@ -18,13 +18,14 @@ import (
 )
 
 type xrayRuntime struct {
-	process    *mihomoProcess
-	configPath string
-	nodeName   string
-	nodeFeed   string
-	routing    *xrayRouting
-	compiled   rules
-	traffic    atomic.Pointer[trafficRate]
+	process         *mihomoProcess
+	configPath      string
+	nodeName        string
+	nodeFeed        string
+	hasPolicyGroups bool
+	routing         *xrayRouting
+	compiled        rules
+	traffic         atomic.Pointer[trafficRate]
 }
 
 func (r *xrayRuntime) close() {
@@ -180,7 +181,10 @@ func (a *app) startXray(c Config) (proxyEngine, error) {
 		_ = os.Remove(path)
 		return nil, errors.New("无法启动 Xray，请检查内核文件与 Windows 权限")
 	}
-	run := &xrayRuntime{process: process, configPath: path, nodeName: node.Name, nodeFeed: node.Feed, routing: routing, compiled: compiled}
+	run := &xrayRuntime{
+		process: process, configPath: path, nodeName: node.Name, nodeFeed: node.Feed,
+		hasPolicyGroups: len(policy.groups) != 0, routing: routing, compiled: compiled,
+	}
 	if err := awaitCore(context.Background(), "xray", process, func(ctx context.Context) bool {
 		return listenerReady(ctx, c.HTTPPort) && listenerReady(ctx, c.SOCKSPort)
 	}); err != nil {

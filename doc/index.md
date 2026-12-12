@@ -19,8 +19,8 @@ hero:
       text: 下载 FlyxMesh 客户端
       link: /guide/subscription#flyxmesh
     - theme: alt
-      text: 面板与节点 3.12.0
-      link: https://github.com/iabap/flyxmesh/releases/tag/3.12.0
+      text: 面板与节点 3.12.1
+      link: https://github.com/iabap/flyxmesh/releases/tag/3.12.1
     - theme: alt
       text: GitHub
       link: https://github.com/iabap/flyxmesh

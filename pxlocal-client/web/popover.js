@@ -79,16 +79,27 @@ export function countryFlag(value, isCountryCode = false) {
   return /(?:^|[^\p{L}])港(?=原生|家宽|中转|专线|节点|[^\p{L}]|$)/u.test(name) ? "🇭🇰" : "🌐";
 }
 
-export function unflaggedName(value) {
-  return String(value ?? "").replace(regionalFlags, "").trim();
+export function flaggedName(value, isCountryCode = false) {
+  return String(value ?? "").trim().split(/\s*→\s*/u).map((name, index) => {
+    const label = name.replace(leadingFlags, "").replace(regionalFlags, (flag) => countryFlag(flag));
+    const symbol = countryFlag(name, isCountryCode);
+    if ((index && symbol === "🌐") || (regionalFlag.test(name) && label.includes(symbol))) return label;
+    return label ? `${symbol} ${label}` : symbol;
+  }).join(" → ");
 }
 
-export function flaggedName(value, isCountryCode = false) {
-  const name = String(value ?? "").trim();
-  const label = name.replace(leadingFlags, "").replace(regionalFlags, (flag) => countryFlag(flag));
-  const symbol = countryFlag(name, isCountryCode);
-  if (regionalFlag.test(name) && label.includes(symbol)) return label;
-  return label ? `${symbol} ${label}` : symbol;
+export const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[c]));
+
+// Some web views suppress the TW emoji even with a bundled flag font.
+// Keep the original text for copying and use a local icon for display.
+export function flagLabelHTML(text) {
+  return escapeHTML(text).replaceAll("🇹🇼", '<span class="tw-flag">🇹🇼</span>');
+}
+
+export function groupLabelHTML(name) {
+  return flagLabelHTML(countryFlag(name) === "🇹🇼" ? flaggedName(name) : name);
 }
 
 export function delayFailureState(reason) {
@@ -397,7 +408,8 @@ function renderNodes(model) {
   const list = $("groups");
   list.hidden = !groups.length;
   updateButtons(list, [groups.map(([name]) => name), groupName], () => groups.map(([name]) => {
-    const button = makeButton(name, "truncate");
+    const button = makeButton("", "truncate");
+    button.innerHTML = groupLabelHTML(name);
     button.dataset.key = name;
     button.title = name;
     button.setAttribute("aria-pressed", String(name === groupName));
@@ -433,7 +445,9 @@ function renderNodes(model) {
       const value = makeSpan(delay.value, "node-delay muted");
       value.dataset.tone = delay.tone;
       if (delay.reason) value.title = delay.reason;
-      button.append(check, makeSpan(flaggedName(name), "truncate"), protocol, value);
+      const label = makeSpan("", "truncate");
+      label.innerHTML = flagLabelHTML(flaggedName(name));
+      button.append(check, label, protocol, value);
       button.addEventListener("click", () => {
         if (checked) return;
         const feed_id = feedID();
@@ -492,9 +506,12 @@ function render() {
     : `系统代理 ${status.system_proxy_active ? "已接入" : "未接入"} · TUN ${status.tun_active ? "已接管" : "未接管"}`;
   const currentNode = $("active-node");
   const target = cfg.mode === "direct" ? "DIRECT" : model.target;
-  currentNode.textContent = target === "DIRECT" ? "直连" : target === "REJECT" ? "拒绝"
+  const currentName = target === "DIRECT" ? "直连" : target === "REJECT" ? "拒绝"
     : target ? flaggedName(target) : model.primary ? "等待策略组选择节点" : "尚未配置节点";
-  currentNode.title = currentNode.textContent;
+  if (currentNode.title !== currentName) {
+    currentNode.innerHTML = flagLabelHTML(currentName);
+    currentNode.title = currentName;
+  }
   const value = latency(model.current);
   $("delay-value").textContent = value.value;
   $("delay-value").dataset.tone = value.tone;

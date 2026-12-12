@@ -117,6 +117,61 @@ func TestFailoverDiscardsProbeAfterManualSelection(t *testing.T) {
 	}
 }
 
+func TestFailoverRespectsXrayPolicyGroups(t *testing.T) {
+	const groups = `
+proxy-groups:
+  - {name: 节点选择, type: select, proxies: [West, East, 自动选择]}
+  - {name: AI 服务, type: select, proxies: [节点选择, West, East]}
+  - {name: 自动选择, type: url-test, proxies: [West, East]}
+rules: ["MATCH,节点选择"]
+`
+	a := xrayGroupFixture(t, groups)
+	a.cfg.AutoFailover = true
+	a.cfg.migrateSources("")
+	if err := a.selectXrayGroup(&a.cfg, "节点选择", "East"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.selectXrayGroup(&a.cfg, "AI 服务", "West"); err != nil {
+		t.Fatal(err)
+	}
+	a.cfg.rememberSource()
+	active, policy, compiled, _ := a.xrayRuleConfig(a.cfg)
+	if active.Name != "East" || policy.proxies["AI 服务"].Now != "West" {
+		t.Fatal("service selection changed the primary node")
+	}
+	calls := 0
+	probe := func(context.Context, Config, failoverNode) error {
+		calls++
+		return errors.New("test failure")
+	}
+	for _, mode := range []string{"rule", "global"} {
+		a.cfg.Mode = mode
+		run := &xrayRuntime{hasPolicyGroups: len(policy.groups) != 0}
+		if mode == "rule" {
+			run.routing = newXrayRouting(a.cfg, policy, compiled)
+		}
+		a.run = run
+		state := failoverState{failures: 1}
+		for range 3 {
+			a.checkFailover(t.Context(), probe, &state)
+		}
+		if calls != 0 || state.failures != 0 || a.cfg.XrayGroups["节点选择"] != "East" || a.cfg.XrayGroups["AI 服务"] != "West" {
+			t.Fatalf("%s: single-node failover ran on a grouped subscription", mode)
+		}
+	}
+	// No groups: retain the user's existing single-node failover setting.
+	a.run = &xrayRuntime{}
+	a.cfg.Mode = "rule"
+	a.cfg.Feeds = slices.Clone(a.cfg.Feeds)
+	for i := range a.cfg.Feeds {
+		a.cfg.Feeds[i].YAML = ""
+	}
+	a.checkFailover(t.Context(), probe, &failoverState{})
+	if calls != 1 {
+		t.Fatalf("expected a probe on the flat subscription, got %d", calls)
+	}
+}
+
 func TestFailoverMonitorStopsWithApp(t *testing.T) {
 	a := newFailoverFixture(t)
 	previous := failoverInterval

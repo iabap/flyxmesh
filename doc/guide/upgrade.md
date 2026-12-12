@@ -1,10 +1,12 @@
 # 升级
 
-## 升级到 3.12.0
+## 升级到 3.12.1
 
-先备份完整数据库。静态 IP 池、组合和节点组关联只保存在数据库中，详见[备份与恢复](./backup.md)。升级面板后，在服务器列表逐台升级节点 Agent，以保留多内核恢复记录并准确报告重启失败。
+先备份完整数据库。静态 IP 池、组合和节点组关联只保存在数据库中，详见[备份与恢复](./backup.md)。从 3.12.0 升级只需更新面板。更新后刷新智能分流订阅，即可在 AI 等服务组中单独选择线路。使用 Xray 的桌面用户请同时更新到 v1.3.9，避免后台故障切换覆盖手动选择。
 
-本仓库的[安装文件](https://github.com/iabap/flyxmesh/releases/tag/3.12.0)与镜像由 `iabap/flyxmesh` 发布。如果现有面板从其他仓库安装，请先核对部署目录、镜像来源和数据卷，避免将全新安装当作原地升级。
+如果节点 Agent 早于 3.12.0，请在升级面板后逐台升级节点 Agent，以保留多内核恢复记录并准确报告重启失败。
+
+本仓库的[安装文件](https://github.com/iabap/flyxmesh/releases/tag/3.12.1)与镜像由 `iabap/flyxmesh` 发布。如果现有面板从其他仓库安装，请先核对部署目录、镜像来源和数据卷，避免将全新安装当作原地升级。
 
 ## FLYX 命名兼容
 
@@ -52,7 +54,7 @@ curl -L https://github.com/iabap/flyxmesh/releases/latest/download/panel_install
 到 [Releases](https://github.com/iabap/flyxmesh/releases) 复制对应版本的命令，例如：
 
 ```bash
-curl -L https://github.com/iabap/flyxmesh/releases/download/3.12.0/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
+curl -L https://github.com/iabap/flyxmesh/releases/download/3.12.1/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
 ```
 
 ## agent 升级

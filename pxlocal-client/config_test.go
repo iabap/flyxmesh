@@ -62,6 +62,7 @@ func TestEmbeddedControlPopover(t *testing.T) {
 	for path, response := range map[string]*httptest.ResponseRecorder{
 		"popover.html": popover, "popover.css": get("/popover.css"), "popover.js": get("/popover.js"),
 		"TwemojiCountryFlags.woff2": get("/TwemojiCountryFlags.woff2"),
+		"flag-tw.svg":               get("/flag-tw.svg"),
 	} {
 		embedded, err := webFiles.ReadFile("web/" + path)
 		if err != nil || !bytes.Equal(response.Body.Bytes(), embedded) {

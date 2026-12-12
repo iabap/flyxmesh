@@ -46,17 +46,17 @@
 
 ---
 
-## 面板和节点 3.12.0
+## 面板和节点 3.12.1
 
-[下载 3.12.0](https://github.com/iabap/flyxmesh/releases/tag/3.12.0) · [安装指南](https://iabap.github.io/flyxmesh/guide/install) · [升级指南](https://iabap.github.io/flyxmesh/guide/upgrade)
+[下载 3.12.1](https://github.com/iabap/flyxmesh/releases/tag/3.12.1) · [安装指南](https://iabap.github.io/flyxmesh/guide/install) · [升级指南](https://iabap.github.io/flyxmesh/guide/upgrade)
 
-本版新增可共享的订阅分流方案，修复静态 IP 组合预览、超过 500 条时的搜索和绑定，以及内核恢复和重启状态。请先备份数据库，再同步升级面板与节点 Agent。镜像支持 Linux amd64 和 arm64。
+智能分流的 AI、GitHub 等服务组可以单独选择具体线路。升级后刷新订阅即可使用。桌面端 v1.3.9 修复了 Xray 后台故障切换覆盖手选线路的问题，并补全台湾线路图标。从 3.12.0 升级无需更新节点 Agent。
 
 ## FlyxMesh 客户端下载
 
 | 平台 | 正式版 | 选择安装包 |
 | --- | --- | --- |
-| Windows 和 macOS | [v1.3.8](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.8) | Windows 选 `windows-amd64`，Apple 芯片选 `darwin-arm64`，Intel Mac 选 `darwin-amd64` |
+| Windows 和 macOS | [v1.3.9](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.9) | Windows 选 `windows-amd64`，Apple 芯片选 `darwin-arm64`，Intel Mac 选 `darwin-amd64` |
 | Android | [v1.0.9](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.9) | ARM64 手机选 `arm64`，需要 x86_64 支持时选 `universal` |
 | iOS | [v1.3.6](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.6) | iOS 17 及以上，安装前请按[签名说明](ios-client/README.md#打包-ipa-与全能签安装)重新签名 |
 

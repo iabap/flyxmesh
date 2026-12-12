@@ -336,6 +336,113 @@ func TestSubscriptionRoutingMihomoDNSAndGroups(t *testing.T) {
 	}
 }
 
+func TestSubscriptionRoutingServiceMembers(t *testing.T) {
+	const hk, tw = "🇭🇰 香港", "🇹🇼 台湾"
+	eps := namedEndpoints("香港入口", "香港中转台湾 → 台湾丽萨", "台湾丽萨", "香港入口")
+	opts := SubOptions{Rules: true, Routing: &SubscriptionRouting{
+		Mode: "smart", Services: map[string]string{"ai": "proxy", "github": tw},
+	}}
+	for _, format := range []string{FormatClash, FormatStash, FormatShadowrocket, FormatSingbox, FormatSurge, FormatLoon, FormatQX} {
+		t.Run(format, func(t *testing.T) {
+			body, _, err := Subscription(format, eps, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			direct := "DIRECT"
+			if format == FormatSingbox || format == FormatQX {
+				direct = "direct"
+			}
+			nodes := []string{"香港入口", "香港中转台湾 → 台湾丽萨", "台湾丽萨", "香港入口 #2", direct}
+			for name, prefix := range map[string][]string{
+				"AI 服务":  {builderMain, "自动选择", hk, tw},
+				"GitHub": {tw, builderMain, "自动选择", hk},
+			} {
+				want := append(prefix, nodes...)
+				got := routingGroupMembers(t, body, format, name)
+				if !slices.Equal(got, want) {
+					t.Errorf("%s: got %v, want %v", name, got, want)
+				}
+			}
+		})
+	}
+}
+
+func routingGroupMembers(t *testing.T, body, format, name string) []string {
+	t.Helper()
+	switch format {
+	case FormatSingbox:
+		var cfg struct {
+			Outbounds []struct {
+				Tag       string
+				Outbounds []string
+			}
+		}
+		if err := json.Unmarshal([]byte(body), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range cfg.Outbounds {
+			if g.Tag == name {
+				return g.Outbounds
+			}
+		}
+	case FormatClash, FormatStash, FormatShadowrocket:
+		var cfg struct {
+			Groups []struct {
+				Name    string
+				Proxies []string
+			} `yaml:"proxy-groups"`
+		}
+		if err := yaml.Unmarshal([]byte(body), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range cfg.Groups {
+			if g.Name == name {
+				return g.Proxies
+			}
+		}
+	default:
+		section, prefix := "[Proxy Group]", name+" = select,"
+		if format == FormatQX {
+			section, prefix = "[policy]", "static = "+name+","
+		}
+		for _, line := range iniSection(body, section) {
+			if members, ok := strings.CutPrefix(line, prefix); ok {
+				parts := strings.Split(members, ",")
+				for i := range parts {
+					parts[i] = strings.TrimSpace(parts[i])
+				}
+				return parts
+			}
+		}
+	}
+	t.Fatalf("missing %s in %s", name, format)
+	return nil
+}
+
+func TestSubscriptionRoutingServiceNodesRespectChain(t *testing.T) {
+	for _, format := range []string{FormatClash, FormatSingbox, FormatSurge} {
+		o := chainOpts
+		o.ChainHideRelays, o.Rules = true, true
+		o.Routing = &SubscriptionRouting{Mode: "smart", Services: map[string]string{"ai": "proxy"}}
+		body, _, err := Subscription(format, chainEndpoints(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		members := routingGroupMembers(t, body, format, "AI 服务")
+		if !slices.Contains(members, "美国 落地 01") || slices.Contains(members, "香港 中转") {
+			t.Errorf("%s: hidden relays must not be selectable in the service: %v", format, members)
+		}
+		o.Routing, o.RuleGroups = nil, []string{"ai"}
+		body, _, err = Subscription(format, chainEndpoints(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(routingGroupMembers(t, body, format, "AI 服务"), "美国 落地 01") {
+			t.Errorf("%s: changed classic groups", format)
+		}
+	}
+}
+
 func TestSubscriptionRoutingCompatibility(t *testing.T) {
 	p := &SubscriptionRouting{Mode: "smart", Services: map[string]string{"ai": "auto"}, Direct: "routing-only.example"}
 	for _, tc := range []struct{ format, slot, tpl string }{

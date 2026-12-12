@@ -35,7 +35,7 @@
 
 ## FlyxMesh 客户端 {#flyxmesh}
 
-下载 [Windows 或 macOS 版](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.8)、[Android 版](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.9)或 [iOS 版](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.6)。需要规则集或链式代理时请选择支持相应内核的完整版。`https-only` 包仅含内置 HTTPS 内核。iOS 的 IPA 需要[重新签名](https://github.com/iabap/flyxmesh/blob/ios-v1.3.6/ios-client/README.md#打包-ipa-与全能签安装)。
+下载 [Windows 或 macOS 版](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.9)、[Android 版](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.9)或 [iOS 版](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.6)。需要规则集或链式代理时请选择支持相应内核的完整版。`https-only` 包仅含内置 HTTPS 内核。iOS 的 IPA 需要[重新签名](https://github.com/iabap/flyxmesh/blob/ios-v1.3.6/ios-client/README.md#打包-ipa-与全能签安装)。
 
 在面板打开订阅详情，复制通用订阅链接，在 FlyxMesh 的「订阅」页粘贴并导入。需要 Mihomo 分流时，使用完整版并选择 Mihomo。导入同一份 FLYX 订阅时，客户端会按内核获取不同格式。
 

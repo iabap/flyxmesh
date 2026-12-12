@@ -1,6 +1,6 @@
 "use strict";
 
-import { countryFlag, delayFailureState, flaggedName, unflaggedName } from "./popover.js";
+import { delayFailureState, escapeHTML as escape, flaggedName, flagLabelHTML, groupLabelHTML } from "./popover.js";
 
 const $ = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
@@ -51,9 +51,6 @@ let changingEngine = false;
 let exiting = false;
 let noticeTimer;
 let logs = [];
-const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-}[c]));
 const local = (port) => `127.0.0.1:${port}`;
 const iconPaths = {
   alert: "m10.3 4.8-7.2 13A2 2 0 0 0 4.9 21h14.2a2 2 0 0 0 1.8-3.2l-7.2-13a2 2 0 0 0-3.4 0ZM12 9v4m0 4h.01",
@@ -1849,8 +1846,11 @@ function renderConnection(selected, node, scope, policy) {
   const nodeName = config.mode === "direct" || exit === "DIRECT" ? "直连"
     : exit === "REJECT" ? "拒绝"
       : exit ? flaggedName(exit) : policy ? (status.running ? "等待策略组选择节点" : "连接后查看策略组节点") : "尚未配置节点";
-  $("#active-node").textContent = nodeName;
-  $("#active-node").title = $("#active-node").textContent;
+  const active = $("#active-node");
+  if (active.title !== nodeName) {
+    active.innerHTML = flagLabelHTML(nodeName);
+    active.title = nodeName;
+  }
   const source = $("#active-feed");
   source.textContent = activeNodeSourceName();
   source.title = source.textContent;
@@ -1942,8 +1942,7 @@ async function testBandwidth(id) {
 }
 
 function flagMarkup(name, { code = false } = {}) {
-  const symbol = countryFlag(name, code);
-  return `<span class="country-flag" aria-hidden="true">${symbol}</span> ${escape(unflaggedName(name))}`;
+  return flagLabelHTML(flaggedName(name, code));
 }
 
 function nodeCard(node, scope, selected, canSelect, canTest, group) {
@@ -2001,7 +2000,7 @@ function newPolicyCard(name) {
     <header class="policy-group-head">
       <button type="button" class="policy-toggle quiet" data-action="policy-toggle" data-group="${escape(name)}" id="${id}-toggle" aria-controls="${id}">
         <svg class="icon policy-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-        <span class="policy-meta"><strong class="node-name" title="${escape(name)}">${escape(name)}</strong><span class="policy-type"></span></span>
+        <span class="policy-meta"><strong class="node-name" title="${escape(name)}">${groupLabelHTML(name)}</strong><span class="policy-type"></span></span>
         <span class="policy-summary"></span>
       </button>
       <button type="button" class="quiet policy-test" data-action="group-test" data-group="${escape(name)}" aria-label="测速 ${escape(name)}">测速</button>
@@ -2047,13 +2046,15 @@ function renderPolicyGroups(groups, scope, mainGroup, canTest) {
     }
     view.body.hidden = !expanded;
     const rawType = group.type?.toLowerCase();
-    const typeLabel = rawType === "selector" || rawType === "select" ? "" : (policyTypes.get(rawType) ?? protocolName(group.type));
-    const metadata = `${typeLabel ? `<span>${escape(typeLabel)}</span>` : ""}<span>${group.all.length} 个成员</span>`;
+    const { path, target, cycle } = resolvePolicy(name);
+    const typeLabel = rawType === "selector" || rawType === "select"
+      ? (path.length > 2 ? `跟随${group.now}` : "手动选择")
+      : (policyTypes.get(rawType) ?? protocolName(group.type));
+    const metadata = `<span>${flagLabelHTML(typeLabel)}</span><span>${group.all.length} 个成员</span>`;
     if (view.metadata !== metadata) {
       replaceMarkup(view.type, metadata);
       view.metadata = metadata;
     }
-    const { path, target, cycle } = resolvePolicy(name);
     const targetID = policyMemberId(target);
     const current = target || (cycle ? "循环引用" : "等待选择");
     const summary = `<span class="policy-route"${path.length > 1 ? ` title="${escape(path.join(" → "))}"` : ""}>

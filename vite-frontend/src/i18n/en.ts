@@ -684,8 +684,8 @@ export const EN_DICT: Record<string, string> = {
     "Enter one domain, IP or CIDR per line, up to 500 total. Domains include subdomains. Use domain: for an exact match and # for comments.",
   "完整域名、更具体的子域或更小的网段优先。同一条规则不能放进两个名单。":
     "Exact names, more specific subdomains and narrower networks take priority. Use each entry in only one list.",
-  "选择节点、自动测速或地区会生成独立策略组。地区缺少节点时回到「节点选择」。直连和拦截固定生效。":
-    "Node selection, auto select and regions create separate policy groups. Empty regions fall back to Node selection. Direct and Block are fixed.",
+  "服务组可在客户端单独指定一条线路，也可跟随「节点选择」或按地区自动测速。地区无可用节点时回到「节点选择」。直连和拦截固定生效。":
+    "In the client, pin a node for each service, follow Node selection, or use automatic regional selection. Empty regions fall back to Node selection. Direct and Block are fixed.",
   仅用随订阅下发的规则: "Use only rules included in the subscription",
   "无法下载规则库时可开启。仅按内置域名和手动例外分流，未收录的国内网站可能走代理。":
     "Use this if rule downloads fail. Only built-in domains and manual overrides apply. Unlisted Chinese sites may use the proxy.",

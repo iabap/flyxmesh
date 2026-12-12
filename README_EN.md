@@ -46,17 +46,17 @@ Manage servers, multi-kernel proxy nodes, relay tunnels, subscription distributi
 
 ---
 
-## Panel and node agent 3.12.0
+## Panel and node agent 3.12.1
 
-[Download 3.12.0](https://github.com/iabap/flyxmesh/releases/tag/3.12.0) · [Installation](https://iabap.github.io/flyxmesh/guide/install) · [Upgrades](https://iabap.github.io/flyxmesh/guide/upgrade)
+[Download 3.12.1](https://github.com/iabap/flyxmesh/releases/tag/3.12.1) · [Installation](https://iabap.github.io/flyxmesh/guide/install) · [Upgrades](https://iabap.github.io/flyxmesh/guide/upgrade)
 
-This release adds shared routing policies for subscriptions and fixes static IP previews, search and binding beyond 500 entries, and kernel recovery and restart reporting. Back up the database and upgrade both the panel and the node agent. Images support Linux amd64 and arm64.
+Refresh your subscription after upgrading to pin a specific route for AI, GitHub or other services. Desktop v1.3.9 keeps Xray failover from overriding manual group selections and restores Taiwan icons on relay routes. Node agents running 3.12.0 can stay on that version.
 
 ## FlyxMesh client downloads
 
 | Platform | Stable release | Package |
 | --- | --- | --- |
-| Windows and macOS | [v1.3.8](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.8) | Choose `windows-amd64` for Windows, `darwin-arm64` for Apple silicon or `darwin-amd64` for Intel Macs. |
+| Windows and macOS | [v1.3.9](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.9) | Choose `windows-amd64` for Windows, `darwin-arm64` for Apple silicon or `darwin-amd64` for Intel Macs. |
 | Android | [v1.0.9](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.9) | Choose `arm64` for ARM64 phones or `universal` for x86_64 support. |
 | iOS | [v1.3.6](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.6) | Requires iOS 17 or later. [Sign the IPA and its extensions](ios-client/README.md#打包-ipa-与全能签安装) before installation. |
 

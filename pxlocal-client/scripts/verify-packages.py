@@ -9,7 +9,7 @@ import struct
 from zipfile import ZipFile
 
 MODULE = Path(__file__).resolve().parents[1]
-WEB_FILES = ("index.html", "app.js", "style.css", "brand.svg",
+WEB_FILES = ("index.html", "app.js", "style.css", "brand.svg", "flag-tw.svg",
              "popover.html", "popover.css", "popover.js", "TwemojiCountryFlags.woff2")
 
 

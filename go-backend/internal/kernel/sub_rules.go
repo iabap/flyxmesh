@@ -157,9 +157,12 @@ type policyGroup struct {
 
 // rulePolicyGroups are the service groups plus the direct and final
 // groups. regions are the region group names in the profile.
-func rulePolicyGroups(opts SubOptions, regions []string) []policyGroup {
+func rulePolicyGroups(opts SubOptions, regions, nodes []string) []policyGroup {
 	proxies := append([]string{"节点选择", "自动选择"}, regions...)
 	if opts.plan != nil {
+		// Use the same visible, rendered names as the main selector. A service
+		// can pin one node without changing other groups or exposing hidden relays.
+		proxies = append(proxies, nodes...)
 		var groups []policyGroup
 		for _, service := range opts.plan.selectors {
 			members := append(append([]string{}, proxies...), "DIRECT")

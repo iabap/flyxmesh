@@ -411,7 +411,7 @@ type region struct {
 // short ASCII codes only as whole words.
 var regions = []region{
 	{"🇭🇰 香港", []string{"🇭🇰", "香港", "港", "hong kong", "hongkong", "hk"}},
-	{"🇹🇼 台湾", []string{"🇹🇼", "台湾", "台灣", "taiwan", "tw"}},
+	{"🇹🇼 台湾", []string{"🇹🇼", "台湾", "台灣", "臺灣", "台北", "臺北", "高雄", "新北市", "taiwan", "taipei", "kaohsiung", "tw"}},
 	{"🇯🇵 日本", []string{"🇯🇵", "日本", "东京", "大阪", "japan", "tokyo", "osaka", "jp"}},
 	{"🇸🇬 新加坡", []string{"🇸🇬", "新加坡", "狮城", "singapore", "sg"}},
 	{"🇰🇷 韩国", []string{"🇰🇷", "韩国", "韓國", "首尔", "korea", "seoul", "kr"}},

@@ -418,7 +418,7 @@ export function RoutingEditor({
           collapsible
           defaultOpen={false}
           hint={t(
-            "选择节点、自动测速或地区会生成独立策略组。地区缺少节点时回到「节点选择」。直连和拦截固定生效。",
+            "服务组可在客户端单独指定一条线路，也可跟随「节点选择」或按地区自动测速。地区无可用节点时回到「节点选择」。直连和拦截固定生效。",
           )}
           summary={t("已选 {count} 个", {
             count: Object.keys(routing.services ?? {}).length,
