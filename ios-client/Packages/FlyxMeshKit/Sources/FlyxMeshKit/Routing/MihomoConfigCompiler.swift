@@ -27,6 +27,7 @@ public enum MihomoConfigCompiler {
             throw FlyxMeshError.invalid("Mihomo requires distinct loopback ports and a controller secret")
         }
         let feed = feed ?? config.activeFeed
+        if let feed, clashYAML == nil { try config.validateRelayFilters(in: feed) }
         var root = try clashYAML.map(read) ?? [:]
         var proxies = root["proxies"]?.array() ?? []
         var groups = root["proxy-groups"]?.array() ?? []
@@ -36,6 +37,7 @@ public enum MihomoConfigCompiler {
             matcher.excludes($0, protecting: groupNames)
         })
         proxies.removeAll { $0["name"]?.string.map(excluded.contains) == true }
+        var relays = RelayFilter(excluded: excluded)
         var used = Set((proxies + groups).compactMap { $0["name"]?.string } + ["DIRECT", "REJECT", "REJECT-DROP", "GLOBAL", "COMPATIBLE", "PASS", "PASS-RULE"])
         var aliases: [String: String] = [:]
         var profileTags: [String: String] = [:]
@@ -88,6 +90,7 @@ public enum MihomoConfigCompiler {
             var resolved = Set(originalResolved.filter { !excluded.contains($0) })
             let usesProviders = !(groups[index]["use"]?.array() ?? []).isEmpty || root["proxy-providers"] != nil
                 && (ShareURIParser.isTrue(groupMap["include-all"]) || ShareURIParser.isTrue(groupMap["include-all-providers"]))
+            relays.addGroup(name, members: originalResolved, usesProviders: usesProviders)
             if !originalResolved.isEmpty, resolved.isEmpty, !usesProviders {
                 staticMembers = ["DIRECT"]
                 resolved.insert("DIRECT")
@@ -115,6 +118,7 @@ public enum MihomoConfigCompiler {
             }
         }
         let names = groups.compactMap { $0["name"]?.string }
+        try relays.validate(proxies.map { ($0["name"]?.string, $0["dialer-proxy"]?.string) })
         let originalRules = root["rules"]?.array().compactMap(\.string) ?? []
         let final = originalRules.compactMap(finalTarget).first
         let policy = config.primaryPolicyGroup(in: policyGroups, feed: feed)?.name
@@ -258,6 +262,7 @@ public enum MihomoConfigCompiler {
             throw FlyxMeshError.invalid("Unsupported synthesized Mihomo proxy type")
         }
         var proxy: [String: Any] = ["name": name, "type": type, "server": outbound["server"] ?? profile.host, "port": profile.port]
+        proxy["dialer-proxy"] = outbound["detour"]
         for key in ["username", "password", "uuid", "flow", "psk", "version"] { proxy[key] = outbound[key] }
         proxy["version"] = type == "snell" ? ShareURIParser.number(outbound["version"]) : nil
         if type == "ss" || type == "vmess" { proxy["cipher"] = outbound[type == "ss" ? "method" : "security"] }

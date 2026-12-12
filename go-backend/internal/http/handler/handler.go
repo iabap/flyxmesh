@@ -40,6 +40,7 @@ type Handler struct {
 	nftablesManager nftablesRuntimeManager
 
 	quotaControlMu    sync.Mutex
+	routingMu         sync.RWMutex
 	quotaPauseAcks    map[int64]time.Time
 	forwardPortMu     sync.Mutex
 	nftablesControlMu sync.Mutex
@@ -324,6 +325,14 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/subscription/source/refresh", h.remoteSourceRefresh)
 	mux.HandleFunc("/api/v1/subscription/source/delete", h.remoteSourceDelete)
 	mux.HandleFunc("/api/v1/subscription/preview", h.subscriptionPreview)
+	mux.HandleFunc("/api/v1/subscription/routing/preview", h.subscriptionRoutingPreview)
+	mux.HandleFunc("/api/v1/subscription/routing/check", h.subscriptionRoutingCheck)
+	mux.HandleFunc("/api/v1/subscription/routing/list", h.routingList)
+	mux.HandleFunc("/api/v1/subscription/routing/profile/save", h.routingProfileSave)
+	mux.HandleFunc("/api/v1/subscription/routing/profile/delete", h.routingProfileDelete)
+	mux.HandleFunc("/api/v1/subscription/routing/library/save", h.routingLibrarySave)
+	mux.HandleFunc("/api/v1/subscription/routing/library/delete", h.routingLibraryDelete)
+	mux.HandleFunc("/api/v1/subscription/routing/library/refresh", h.routingLibraryRefresh)
 	mux.HandleFunc("/api/v1/subscription/group/list", h.nodeGroupList)
 	mux.HandleFunc("/api/v1/subscription/group/save", h.nodeGroupSave)
 	mux.HandleFunc("/api/v1/subscription/group/delete", h.nodeGroupDelete)

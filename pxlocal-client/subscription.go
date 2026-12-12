@@ -288,9 +288,9 @@ func (a *app) importFeed(ctx context.Context, action string, input actionInput) 
 		}
 	}
 	if bodies.base64 != nil {
-		if _, err := parseXraySubscription(bodies.base64, feed.ID); err != nil && feed.Kind != "flyx" {
+		if _, err := parseXraySubscription(bodies.base64, feed.ID); err != nil && (feed.Kind != "flyx" || !validFLYXShareList(bodies.base64)) {
 			bodies.base64 = nil
-			validationErr = errors.Join(validationErr, err)
+			validationErr = errors.Join(validationErr, fmt.Errorf("Xray 订阅内容无效：%w", err))
 		}
 	}
 	fetchErr = errors.Join(fetchErr, validationErr)
@@ -366,6 +366,7 @@ func (a *app) saveFeed(feed Feed, bodies feedBodies, nodes []Profile, replaceNod
 	}
 	if exists {
 		feed.AutoSync = old.AutoSync
+		feed.UseSubscriptionDNS = old.UseSubscriptionDNS
 		feed.ExcludeKeywords = old.ExcludeKeywords
 		feed.DisabledFeedRules = old.DisabledFeedRules
 		feed.SyncSummary = old.SyncSummary

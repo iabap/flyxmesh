@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCheckUpdatesUsesManifestAndSetsCanInstall(t *testing.T) {
@@ -41,7 +42,7 @@ func TestCheckUpdatesUsesManifestAndSetsCanInstall(t *testing.T) {
 			http.Redirect(w, r, server.URL+"/cdn/updates.json", http.StatusFound)
 		case "/cdn/updates.json":
 			_ = json.NewEncoder(w).Encode(updateManifest{
-				Schema: 1,
+				Schema: 1, GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 				Desktop: &manifestPlatform{
 					Version:    "v2.0.0",
 					Tag:        "client-v2.0.0",

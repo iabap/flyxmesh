@@ -3,7 +3,8 @@ set -euo pipefail
 ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 load_script() {
-  source <(sed '/^# 执行主函数$/,$d' "$ROOT_DIR/$1")
+  # Bash 3.2 cannot reliably source a process substitution on macOS.
+  source /dev/stdin <<<"$(sed '/^# 执行主函数$/,$d' "$ROOT_DIR/$1")"
 }
 
 test_agent_installation_identity() (

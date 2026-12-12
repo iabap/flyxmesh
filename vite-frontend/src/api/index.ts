@@ -854,6 +854,79 @@ export const batchToggleInbounds = (ids: number[], enabled: boolean) =>
     ids,
     enabled,
   });
+export interface SubRouting {
+  mode: "smart" | "gfw" | "list" | "proxy" | "direct";
+  gfwLibraryId?: number;
+  libraries?: { id: number; target: "proxy" | "direct" | "reject" }[];
+  platform?: "auto" | "linux" | "windows" | "macos" | "ios" | "android";
+  singboxVersion?: "auto" | "1.12" | "1.14";
+  tun?: "inherit" | "on" | "off";
+  ipv6?: "compat" | "ipv4" | "dual";
+  localTransport?: "doh" | "dot";
+  remoteTransport?: "doh" | "dot";
+  parallelDns?: boolean;
+  intranetDns?: string;
+  intranetDomains?: string;
+  clashApiPort?: number;
+  tailscale?: boolean;
+  /** Only selected services have a policy. A missing key follows the mode. */
+  services?: Record<string, string>;
+  direct?: string;
+  proxy?: string;
+  reject?: string;
+  localDns?: "system" | "ali" | "tencent";
+  remoteDns?: "cloudflare" | "google" | "quad9";
+  proxyIPv4Only?: boolean;
+  resolveCN?: boolean;
+  inlineOnly?: boolean;
+}
+export interface SubRoutingPreview {
+  source: string;
+  library?: string;
+  kind?: "domain" | "domain_suffix" | "ip_cidr";
+  value?: string;
+  target: string;
+  preferred?: string;
+  dns?: string;
+  conditional?: boolean;
+}
+export interface RoutingProfile {
+  id: number;
+  name: string;
+  routing: SubRouting;
+  used: number;
+  updatedTime: number;
+}
+export interface RuleLibrary {
+  id: number;
+  name: string;
+  host: string;
+  format: "clash" | "text" | "singbox" | "srs" | "mrs-domain" | "mrs-ipcidr";
+  intervalHours: number;
+  count: number;
+  updatedTime: number;
+  lastFetch: number;
+  lastError: string;
+  used: number;
+}
+export interface RoutingCatalog {
+  profiles: RoutingProfile[];
+  libraries: RuleLibrary[];
+}
+export interface RoutingCheckData {
+  sample: boolean;
+  nodes: number;
+  results: {
+    format: "singbox" | "clash";
+    status: "passed" | "structural" | "template" | "failed";
+    message: string;
+    bytes?: number;
+  }[];
+}
+export type RuleLibraryDraft = Pick<
+  RuleLibrary,
+  "name" | "format" | "intervalHours"
+> & { id?: number; url: string };
 export interface SubPipeline {
   lines: "" | "relay" | "direct" | "prefer_relay";
   regions: string[];
@@ -873,6 +946,9 @@ export interface SubPipeline {
   /** Routing rules, DNS and the picked service groups (Mihomo / sing-box / Surge). */
   rules: boolean;
   ruleGroups: string[];
+  /** Omitted for subscriptions using the classic rule groups. */
+  routing?: SubRouting;
+  routingProfileId?: number;
   /** Nodes picked for the chain, by their name before the pipeline. */
   chainLandingNames: string[];
   chainRelayNames: string[];
@@ -1123,6 +1199,7 @@ export const getSubscriptions = () =>
     items: SubscriptionItem[];
     regions: string[];
     ruleGroups: SubRuleGroup[];
+    routingServices?: SubRuleGroup[];
   }>("/subscription/list");
 export const saveSubscription = (data: SubscriptionDraft) =>
   Network.post<SubscriptionItem>("/subscription/save", data);
@@ -1292,6 +1369,41 @@ export interface SubPreview {
 }
 export const previewSubscription = (data: SubscriptionDraft) =>
   Network.post<SubPreview>("/subscription/preview", data);
+export const previewSubscriptionRouting = (
+  routing: SubRouting,
+  destination: string,
+  profileId?: number,
+) =>
+  Network.post<SubRoutingPreview>("/subscription/routing/preview", {
+    ...(profileId ? { profileId } : { routing }),
+    destination,
+  });
+
+const routingAPI = "/subscription/routing";
+
+export const getRoutingCatalog = () =>
+  Network.post<RoutingCatalog>(routingAPI + "/list");
+export const saveRoutingProfile = (data: {
+  id?: number;
+  name: string;
+  routing: SubRouting;
+}) => Network.post<{ id: number }>(routingAPI + "/profile/save", data);
+export const saveRuleLibrary = (data: RuleLibraryDraft) =>
+  Network.post<{ id: number }>(routingAPI + "/library/save", data, {
+    timeout: 30000,
+  });
+export const refreshRuleLibrary = (id: number) =>
+  Network.post(routingAPI + "/library/refresh", { id }, { timeout: 30000 });
+export const deleteRoutingItem = (kind: "profile" | "library", id: number) =>
+  Network.post(routingAPI + "/" + kind + "/delete", { id });
+export const checkRoutingConfig = (data: {
+  routing?: SubRouting;
+  profileId?: number;
+  subscription?: SubscriptionDraft;
+}) =>
+  Network.post<RoutingCheckData>(routingAPI + "/check", data, {
+    timeout: 30000,
+  });
 
 /** A node group's processing (the node half of SubPipeline). */
 export type NodeGroupOptions = Pick<

@@ -191,6 +191,7 @@ public enum ClashYAMLParser {
         let username = proxy["username"] as? String ?? ""
         let password = proxy["password"] as? String ?? ""
         var out: [String: Any] = [:]
+        out["detour"] = proxy["dialer-proxy"] as? String
         let protocolName: String
         switch type {
         case "http", "https":

@@ -1,6 +1,7 @@
 import Foundation
 
 public struct BackupFeed: Codable, Equatable, Sendable {
+    public var id: String?
     public var name: String
     public var url: String
     public var kind: String
@@ -9,7 +10,8 @@ public struct BackupFeed: Codable, Equatable, Sendable {
     public var disabledFeedRules: [String] = []
 
     public init(name: String = "", url: String, kind: String = "", autoSync: Bool = false, excludeKeywords: [String] = [],
-                disabledFeedRules: [String] = []) {
+                disabledFeedRules: [String] = [], id: String? = nil) {
+        self.id = id
         self.name = name
         self.url = url
         self.kind = kind
@@ -19,20 +21,25 @@ public struct BackupFeed: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, url, kind, autoSync = "auto_sync", excludeKeywords = "exclude_keywords"
+        case id, name, url, kind, autoSync = "auto_sync", excludeKeywords = "exclude_keywords"
         case disabledFeedRules = "disabled_feed_rules"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(name: try c.decodeIfPresent(String.self, forKey: .name) ?? "",
-                  url: try c.decode(String.self, forKey: .url),
+                  url: try c.decodeIfPresent(String.self, forKey: .url) ?? "",
                   kind: try c.decodeIfPresent(String.self, forKey: .kind) ?? "",
                   autoSync: try c.value(.autoSync, false), excludeKeywords: try c.value(.excludeKeywords, []),
-                  disabledFeedRules: try c.value(.disabledFeedRules, []))
+                  disabledFeedRules: try c.value(.disabledFeedRules, []), id: try c.decodeIfPresent(String.self, forKey: .id))
     }
 
     public func normalized() throws -> Self {
+        if url.isEmpty, let id, id.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) != nil,
+           !excludeKeywords.isEmpty || !disabledFeedRules.isEmpty {
+            return Self(name: name, url: "", kind: kind, excludeKeywords: try NodeExclusionMatcher.validate(excludeKeywords),
+                        disabledFeedRules: disabledFeedRules.compactMap(FeedRule.canonicalSignature), id: id)
+        }
         var url = try subscriptionURL(url)
         let resultKind: String
         switch kind {
@@ -141,11 +148,13 @@ public struct BackupRestoreSummary: Codable, Equatable, Sendable {
     public var profiles = 0
     public var feedsAdded = 0
     public var feedsExisting = 0
+    public var skippedOfflineFeeds = 0
     public var portsKeptRunning = false
 
     private enum CodingKeys: String, CodingKey {
         case profiles, customRules = "custom_rules", feedsAdded = "feeds_added"
         case feedsExisting = "feeds_existing", portsKeptRunning = "ports_kept_running"
+        case skippedOfflineFeeds = "skipped_offline_feeds"
     }
 }
 
@@ -318,6 +327,16 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
         }
         var seen = Set<String>()
         for feed in data.feeds ?? [] {
+            if let id = feed.id, feed.url.isEmpty {
+                guard let index = next.feeds.firstIndex(where: { $0.url == nil && $0.id == id }) else {
+                    summary.skippedOfflineFeeds += 1
+                    continue
+                }
+                next.feeds[index].excludeKeywords = feed.excludeKeywords
+                next.feeds[index].disabledFeedRules = feed.disabledFeedRules
+                summary.feedsExisting += 1
+                continue
+            }
             let firstImport = seen.insert(feed.url).inserted
             if let index = indices[feed.url] {
                 next.feeds[index].name = feed.name
@@ -333,6 +352,7 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
                 summary.feedsAdded += 1
             }
         }
+        for feed in next.feeds { try next.validateRelayFilters(in: feed) }
         next.active = next.activeProfile?.id ?? ""
         config = next
         return summary

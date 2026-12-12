@@ -30,7 +30,10 @@ func mihomoRuntimeYAML(body []byte, c Config, controller, secret string) ([]byte
 		return nil, err
 	}
 	feed := c.clashFeed("mihomo")
-	excluded := filterMihomoNodes(imported, feed.ExcludeKeywords)
+	excluded, err := filterMihomoNodes(imported, feed.ExcludeKeywords)
+	if err != nil {
+		return nil, err
+	}
 	targets := namedEntries(imported, "name", "proxies", "proxy-groups")
 	rows, hasRules := imported["rules"].([]any)
 	rows = filterClashFeedRules(rows, c.disabledRulesFor(feed))
@@ -97,6 +100,11 @@ func mihomoRuntimeYAML(body []byte, c Config, controller, secret string) ([]byte
 			"fake-ip-filter":     []string{"*.lan", "*.local", "localhost.ptlogin2.qq.com", "+.msftconnecttest.com", "+.msftncsi.com"},
 			"default-nameserver": []string{"223.5.5.5", "119.29.29.29", "1.1.1.1"},
 			"nameserver":         []string{"https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "1.1.1.1"},
+		}
+	}
+	if feed.UseSubscriptionDNS {
+		if dns := mihomoFeedDNS(imported); dns != nil {
+			config["dns"] = dns
 		}
 	}
 	config["profile"] = map[string]any{"store-selected": true}
@@ -205,4 +213,25 @@ func safeProfileID(id string) bool {
 		}
 	}
 	return true
+}
+
+// Only copy resolver policy. A subscription cannot expose a DNS listener,
+// change controller settings or add arbitrary hosts files through this switch.
+func mihomoFeedDNS(imported map[string]any) map[string]any {
+	src, _ := imported["dns"].(map[string]any)
+	if src["enable"] == false || src["nameserver"] == nil {
+		return nil
+	}
+	out := map[string]any{"enable": true}
+	for _, key := range []string{
+		"ipv6", "enhanced-mode", "fake-ip-range", "fake-ip-filter", "fake-ip-filter-mode",
+		"default-nameserver", "proxy-server-nameserver", "proxy-server-nameserver-policy",
+		"direct-nameserver", "direct-nameserver-follow-policy", "nameserver", "nameserver-policy",
+		"fallback", "fallback-filter", "fallback-lazy-query", "respect-rules", "prefer-h3",
+	} {
+		if value, ok := src[key]; ok {
+			out[key] = value
+		}
+	}
+	return out
 }

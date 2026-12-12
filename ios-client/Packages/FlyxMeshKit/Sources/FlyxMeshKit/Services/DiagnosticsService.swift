@@ -160,15 +160,13 @@ public struct DiagnosticsService: Sendable {
                 return route
             }
             let live = liveMembers[name].flatMap { config.validLiveMember($0, in: group) ? $0 : nil }
-            let xray = (config.engine == .xray ? config.xrayGroups[name] : nil)
-                .flatMap { group.members.contains($0) ? $0 : nil }
             guard let member = (group.type == .direct ? "DIRECT" : nil)
-                ?? live ?? xray ?? config.selectedMember(in: group) ?? group.members.first else {
+                ?? live ?? config.selectedMember(in: group) ?? group.members.first else {
                 route.status = .warning
                 route.message = "策略组没有可用成员"
                 return route
             }
-            if live == nil, config.selectedMember(in: group) == nil, xray == nil {
+            if live == nil, config.selectedMember(in: group) == nil {
                 route.status = .warning
                 route.message = "尚未读取自动策略的实时出口，按订阅顺序显示"
             }

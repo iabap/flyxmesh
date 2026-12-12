@@ -333,17 +333,6 @@ func clashTemplateUsesMRS(content string) bool {
 	return false
 }
 
-// mergeTemplates is templates with slot set to content, leaving the
-// caller's map unchanged.
-func mergeTemplates(templates map[string]string, slot, content string) map[string]string {
-	out := make(map[string]string, len(templates)+1)
-	for k, v := range templates {
-		out[k] = v
-	}
-	out[slot] = content
-	return out
-}
-
 func checkClashTemplate(content string, names []string) (TemplateSummary, error) {
 	doc, err := parseClashTemplate(content)
 	if err != nil {

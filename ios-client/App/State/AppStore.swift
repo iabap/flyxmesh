@@ -620,8 +620,9 @@ final class AppStore {
         let pending = next.feeds.filter { $0.syncedAt == nil && $0.url != nil }
         try commit(next)
         let ports = summary.portsKeptRunning ? " 运行中的监听端口已保留。" : ""
+        let skipped = summary.skippedOfflineFeeds == 0 ? "" : " 跳过 \(summary.skippedOfflineFeeds) 个本机不存在的离线订阅。"
         notice = AppNotice(title: "已导入配置",
-                           message: "恢复 \(summary.customRules) 条规则、\(summary.profiles) 个节点，新增 \(summary.feedsAdded) 个订阅。\(ports)")
+                           message: "恢复 \(summary.customRules) 条规则、\(summary.profiles) 个节点，新增 \(summary.feedsAdded) 个订阅。\(skipped)\(ports)")
         logStore.log(.info, "已导入 flyxmesh-backup v1")
         Task {
             for feed in pending { await sync(feed, reportFailure: false) }
@@ -886,11 +887,16 @@ final class AppStore {
 
     private func apply(_ result: SubscriptionImport, activateIfNeeded: Bool = true) throws {
         guard let shared else { throw FlyxMeshError.unavailable("无法打开订阅存储目录。") }
-        for (format, body) in result.bodies { try shared.saveFeedBody(body, feedID: result.feed.id, format: format) }
         var next = config
-        result.apply(to: &next, activateIfNeeded: activateIfNeeded)
+        guard result.apply(to: &next, activateIfNeeded: activateIfNeeded, store: shared) else {
+            try commit(next, reload: false)
+            let message = next.feeds.first { $0.id == result.feed.id }?.syncError
+            throw FlyxMeshError.invalid(message ?? "部分格式同步失败，已保留上次成功的订阅。")
+        }
+        try result.validateCandidate(next)
+        try result.saveBodies(to: shared)
         try commit(next, reload: next.activeFeedID == result.feed.id)
-        for format in SubscriptionFormat.allCases where result.bodies[format] == nil {
+        for format in SubscriptionFormat.allCases where result.bodies[format] == nil && result.formatErrors[format] == nil {
             do { try shared.removeFeedBody(feedID: result.feed.id, format: format) }
             catch { logStore.log(.warning, "清理旧订阅内容失败 · \(error.localizedDescription)") }
         }
@@ -912,6 +918,19 @@ final class AppStore {
     private func commit(_ next: AppConfig, reload: Bool = true,
                         request: TunnelIPC.Request = .init(command: .reloadConfig)) throws {
         guard let shared else { throw FlyxMeshError.unavailable("无法打开配置目录。") }
+        // Older saved profiles do not include dialer metadata. Validate the
+        // original documents too, before persisting a new filter or backup.
+        for feed in next.feeds where !feed.excludeKeywords.isEmpty {
+            guard let old = config.feeds.first(where: { $0.id == feed.id }),
+                  old.excludeKeywords != feed.excludeKeywords else { continue }
+            if let yaml = try shared.loadFeedBody(feedID: feed.id, format: .clash) {
+                _ = try MihomoConfigCompiler.compile(config: next, clashYAML: yaml, feed: feed,
+                                                     controllerPort: next.settings.httpPort == 9090 ? 9091 : 9090)
+            }
+            if let json = try shared.loadFeedBody(feedID: feed.id, format: .singbox) {
+                _ = try SingboxConfigCompiler.compile(config: next, singboxJSON: json, feed: feed)
+            }
+        }
         let saved = try shared.saveConfig(next, preservingMode: next.mode == config.mode)
         adoptConfig(saved)
         reloadProxyWidgets()

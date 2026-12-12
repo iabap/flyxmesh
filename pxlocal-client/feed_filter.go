@@ -132,19 +132,58 @@ func (a *app) filteredNodeCounts(c Config) map[string]int {
 			}
 			if engine == "mihomo" {
 				if config, err := readMihomoYAML(body); err == nil {
-					result[feed.ID] = len(filterMihomoNodes(config, feed.ExcludeKeywords))
+					excluded, _ := filterMihomoNodes(config, feed.ExcludeKeywords)
+					result[feed.ID] = len(excluded)
 				}
 			} else if config, err := readSingboxJSON(body); err == nil {
-				result[feed.ID] = len(filterSingboxNodes(config, feed.ExcludeKeywords))
+				excluded, _ := filterSingboxNodes(config, feed.ExcludeKeywords)
+				result[feed.ID] = len(excluded)
 			}
 		}
 	}
 	return result
 }
 
-func filterMihomoNodes(config map[string]any, patterns []string) map[string]bool {
+// An empty selector can fall back to DIRECT for ordinary routing, but it
+// cannot replace a required intermediate hop, including in nested groups.
+type relayFilter struct {
+	empty   []string
+	parents map[string][]string
+}
+
+func (f *relayFilter) addGroup(name string, members []string) {
+	if len(members) == 0 {
+		f.empty = append(f.empty, name)
+	}
+	for _, member := range members {
+		f.parents[member] = append(f.parents[member], name)
+	}
+}
+
+func (f *relayFilter) check(excluded map[string]bool, entries []any, nameKey, hopKey string) error {
+	broken := make(map[string]bool)
+	queue := f.empty
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		if !broken[name] {
+			broken[name] = true
+			queue = append(queue, f.parents[name]...)
+		}
+	}
+	for _, value := range entries {
+		entry, _ := value.(map[string]any)
+		hop := stringField(entry, hopKey)
+		if hop != "" && (excluded[hop] || broken[hop]) {
+			return fmt.Errorf("无法过滤节点：%s 需要中转 %s，请保留中转或同时过滤该出口", stringField(entry, nameKey), hop)
+		}
+	}
+	return nil
+}
+
+func filterMihomoNodes(config map[string]any, patterns []string) (map[string]bool, error) {
 	if len(patterns) == 0 {
-		return nil
+		return nil, nil
 	}
 	filter := compileExcludeKeywords(patterns)
 	groups, _ := config["proxy-groups"].([]any)
@@ -166,6 +205,7 @@ func filterMihomoNodes(config map[string]any, patterns []string) map[string]bool
 	available := clashProxies(config)
 	providers, _ := config["proxy-providers"].(map[string]any)
 	filterMihomoProviders(providers, filter, groupNames, excluded)
+	relays := relayFilter{parents: make(map[string][]string)}
 	for _, value := range groups {
 		group, ok := value.(map[string]any)
 		if !ok {
@@ -177,19 +217,23 @@ func filterMihomoNodes(config map[string]any, patterns []string) map[string]bool
 			group["proxies"] = remaining
 		} else {
 			delete(group, "proxies")
-			usesProviders := clashHasProviderMembers(group, providers)
-			if len(clashGroupMembers(group, available)) == 0 && !usesProviders {
+		}
+		resolved := clashGroupMembers(group, available)
+		if len(resolved) != 0 || !clashHasProviderMembers(group, providers) {
+			relays.addGroup(stringField(group, "name"), resolved)
+			if len(resolved) == 0 {
 				group["proxies"] = []string{"DIRECT"}
 			}
 		}
 	}
-	for _, value := range proxies {
-		proxy, _ := value.(map[string]any)
-		if excluded[stringField(proxy, "dialer-proxy")] {
-			proxy["dialer-proxy"] = "DIRECT"
+	for _, value := range providers {
+		provider, _ := value.(map[string]any)
+		payload, _ := provider["payload"].([]any)
+		if err := relays.check(excluded, payload, "name", "dialer-proxy"); err != nil {
+			return excluded, err
 		}
 	}
-	return excluded
+	return excluded, relays.check(excluded, proxies, "name", "dialer-proxy")
 }
 
 func filterMihomoProviders(providers map[string]any, filter excludeKeywords, groups, excluded map[string]bool) {
@@ -246,9 +290,9 @@ func singboxPolicyGroup(kind string) bool {
 	return false
 }
 
-func filterSingboxNodes(config map[string]any, patterns []string) map[string]bool {
+func filterSingboxNodes(config map[string]any, patterns []string) (map[string]bool, error) {
 	if len(patterns) == 0 {
-		return nil
+		return nil, nil
 	}
 	filter := compileExcludeKeywords(patterns)
 	excluded := make(map[string]bool)
@@ -267,6 +311,7 @@ func filterSingboxNodes(config map[string]any, patterns []string) map[string]boo
 	}
 	outbounds, _ := config["outbounds"].([]any)
 	needsDirect := len(outbounds) == 0
+	relays := relayFilter{parents: make(map[string][]string)}
 	for _, value := range outbounds {
 		entry, _ := value.(map[string]any)
 		if !singboxPolicyGroup(stringField(entry, "type")) {
@@ -274,6 +319,7 @@ func filterSingboxNodes(config map[string]any, patterns []string) map[string]boo
 		}
 		members := singboxStringList(entry["outbounds"])
 		remaining := slices.DeleteFunc(members, func(name string) bool { return excluded[name] })
+		relays.addGroup(stringField(entry, "tag"), remaining)
 		if len(remaining) == len(singboxStringList(entry["outbounds"])) {
 			continue
 		}
@@ -290,14 +336,11 @@ func filterSingboxNodes(config map[string]any, patterns []string) map[string]boo
 	}
 	for _, key := range []string{"outbounds", "endpoints"} {
 		items, _ := config[key].([]any)
-		for _, value := range items {
-			entry, _ := value.(map[string]any)
-			if excluded[stringField(entry, "detour")] {
-				delete(entry, "detour")
-			}
+		if err := relays.check(excluded, items, "tag", "detour"); err != nil {
+			return excluded, err
 		}
 	}
-	return excluded
+	return excluded, nil
 }
 
 func namedEntries(config map[string]any, field string, keys ...string) map[string]bool {

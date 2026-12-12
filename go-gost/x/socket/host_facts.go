@@ -3,6 +3,7 @@ package socket
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/shirou/gopsutil/v3/host"
 	"github.com/shirou/gopsutil/v3/load"
 	"github.com/shirou/gopsutil/v3/mem"
+	"github.com/shirou/gopsutil/v3/process"
 )
 
 // HostFacts describes the machine rather than its load, after the "facts"
@@ -162,6 +164,14 @@ func getSwapInfo() (used, total uint64) {
 
 // getProcessCount returns the number of processes, 0 when unknown.
 func getProcessCount() int64 {
+	// On Darwin load.Misc only counts running and blocked processes.
+	if runtime.GOOS == "darwin" {
+		pids, err := process.Pids()
+		if err != nil {
+			return 0
+		}
+		return int64(len(pids))
+	}
 	m, err := load.Misc()
 	if err != nil || m == nil || m.ProcsTotal <= 0 {
 		return 0

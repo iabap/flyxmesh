@@ -111,6 +111,8 @@ type Feed struct {
 	SyncNodeChanges   *subscriptionChanges `json:"sync_node_changes,omitempty"`
 	ExcludeKeywords   []string             `json:"exclude_keywords,omitempty"`
 	DisabledFeedRules []string             `json:"disabled_feed_rules,omitempty"`
+	// Existing feeds keep desktop DNS until explicitly enabled.
+	UseSubscriptionDNS bool `json:"use_subscription_dns,omitempty"`
 }
 
 type Config struct {

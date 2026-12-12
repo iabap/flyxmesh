@@ -26,9 +26,38 @@ public struct SubscriptionImport: Equatable, Sendable {
         }
     }
 
+    private var warning: String? {
+        guard !formatErrors.isEmpty else { return nil }
+        return SubscriptionFormat.allCases.compactMap { formatErrors[$0] }.joined(separator: "；")
+    }
+
+    private func lostVariant(_ existing: SubscriptionFeed, previous: [ProxyProfile], store: SharedStore?) -> Bool {
+        guard !formatErrors.isEmpty else { return false }
+        if profiles.isEmpty && !previous.isEmpty { return true }
+        let sources = Set(previous.map(\.source))
+        return formatErrors.keys.contains { format in
+            if store?.hasFeedBody(feedID: existing.id, format: format) == true { return true }
+            switch format {
+            case .pxlocal: return true
+            case .base64: return sources.contains("xray") || sources.contains("share")
+            case .clash: return sources.contains("clash") || existing.clashGroups != nil
+            case .singbox: return sources.contains("singbox") || !existing.groups.isEmpty
+            }
+        }
+    }
+
     /// Applies a successful sync while retaining the feed's ID, custom rules, and user-set IP pins.
-    public func apply(to config: inout AppConfig, now: Date = Date(), activateIfNeeded: Bool = true) {
+    /// A false result updates only the failure state. Keep the previous bodies and running session.
+    @discardableResult
+    public func apply(to config: inout AppConfig, now: Date = Date(), activateIfNeeded: Bool = true,
+                      store: SharedStore? = nil) -> Bool {
         let index = config.feeds.firstIndex { $0.id == feed.id }
+        let previous = config.profiles.filter { $0.feed == feed.id }
+        if let index, let warning, lostVariant(config.feeds[index], previous: previous, store: store) {
+            config.feeds[index].attemptedAt = now
+            config.feeds[index].syncError = warning + "，已保留上次成功的订阅"
+            return false
+        }
         let before = config.activeFeedID == feed.id ? config.displayedNodeName : nil
         var updated = feed
         if let index {
@@ -38,9 +67,8 @@ public struct SubscriptionImport: Equatable, Sendable {
         }
         updated.syncedAt = now
         updated.attemptedAt = now
-        updated.syncError = nil
+        updated.syncError = warning
 
-        let previous = config.profiles.filter { $0.feed == feed.id }
         let previousActive = previous.first { $0.id == config.active }
         let nodes = profiles.map { input in
             var profile = input
@@ -77,6 +105,24 @@ public struct SubscriptionImport: Equatable, Sendable {
             config.feeds[index].syncSummary = summary
             config.feeds[index].syncNodeChanges = changed ? SubscriptionNodeChanges(added: added, removed: removed) : nil
         }
+        return true
+    }
+
+    public func validateCandidate(_ config: AppConfig) throws {
+        guard let target = config.feeds.first(where: { $0.id == feed.id }) else { return }
+        try config.validateRelayFilters(in: target)
+        let active = config.activeFeedID == target.id && !config.activeProfiles.isEmpty
+        let filtered = !target.excludeKeywords.isEmpty
+        if active && config.engine == .mihomo || filtered && bodies[.clash] != nil {
+            _ = try MihomoConfigCompiler.compile(config: config, clashYAML: bodies[.clash], feed: target,
+                                                 controllerPort: config.settings.httpPort == 9090 ? 9091 : 9090)
+        }
+        if active && config.engine == .singbox || filtered && bodies[.singbox] != nil {
+            _ = try SingboxConfigCompiler.compile(config: config, singboxJSON: bodies[.singbox], feed: target)
+        }
+        if active && config.engine == .xray {
+            _ = try XrayConfigCompiler.compile(config: config, feed: target, base64: bodies[.base64])
+        }
     }
 }
 
@@ -86,7 +132,7 @@ public struct SubscriptionService: Sendable {
     public func pull(_ link: String, format: SubscriptionFormat? = nil, existingFeed: SubscriptionFeed? = nil) async throws -> SubscriptionImport {
         let source = try subscriptionURL(link)
         guard let url = source.url else { throw FlyxMeshError.invalid("Invalid subscription URL") }
-        if format == .pxlocal || isFLYXURL(source) {
+        if format == .pxlocal || existingFeed?.kind == "flyx" || isFLYXURL(source) {
             let canonical = flyxURL(source, format: "pxlocal")
             let formats = SubscriptionFormat.allCases
             let variants = try await withThrowingTaskGroup(of: Variant.self, returning: [Variant].self) { group in
@@ -97,13 +143,14 @@ public struct SubscriptionService: Sendable {
                                 throw FlyxMeshError.invalid("Invalid FLYX subscription URL")
                             }
                             let (body, headers) = try await download(endpoint, format: format, flyx: true)
-                            let parsed = try parse(body, format: format, headers: headers)
+                            let parsed = try parse(body, format: format, headers: headers, flyx: true)
                             return Variant(format: format, body: body, parsed: parsed, error: nil)
                         } catch {
                             try Task.checkCancellation()
                             if format == .pxlocal { throw error }
+                            if case FlyxMeshError.httpStatus(let code) = error, code == 401 || code == 403 { throw error }
                             return Variant(format: format, body: nil, parsed: nil,
-                                           error: "Could not download or parse the \(format.rawValue) variant")
+                                           error: "无法加载 \(format.rawValue) 格式")
                         }
                     }
                 }
@@ -174,14 +221,15 @@ public struct SubscriptionService: Sendable {
         return .base64
     }
 
-    private func parse(_ data: Data, format: SubscriptionFormat, headers: [String: String]) throws -> ParsedSubscription {
+    private func parse(_ data: Data, format: SubscriptionFormat, headers: [String: String],
+                       flyx: Bool = false) throws -> ParsedSubscription {
         var parsed: ParsedSubscription
         switch format {
         case .pxlocal: return try FLYXSubscriptionParser.parse(data, headers: headers)
         case .singbox: parsed = try SingboxParser.parse(data)
         case .clash: parsed = try ClashYAMLParser.parse(data)
         case .base64:
-            parsed = try XrayConfigCompiler.parseSubscription(data)
+            parsed = try XrayConfigCompiler.parseSubscription(data, flyx: flyx)
         }
         parsed.meta = FLYXSubscriptionParser.withHeaders(parsed.meta, headers: headers)
         return parsed

@@ -4,6 +4,111 @@ import Yams
 @testable import FlyxMeshKit
 
 final class NodeRuleOverridesTests: XCTestCase {
+    func testXrayDefaultSelectorAndUIUseTheSameNodeAndRespectNamedRules() throws {
+        let document = Data("""
+        proxies:
+          - {name: Alpha, type: socks5, server: 192.0.2.1, port: 1080}
+          - {name: Beta, type: socks5, server: 192.0.2.2, port: 1080}
+        proxy-groups:
+          - {name: PROXY, type: select, proxies: [Alpha, Beta]}
+          - {name: Fixed, type: select, proxies: [Alpha, Beta]}
+        rules:
+          - DOMAIN,other.example,Fixed
+          - MATCH,PROXY
+        """.utf8)
+        var config = AppConfig(engine: .xray)
+        let imported = try SubscriptionService().importOffline(document)
+        imported.apply(to: &config)
+        config.active = try XCTUnwrap(config.activeProfiles.first { $0.name == "Beta" }?.id)
+        func address(for domain: String? = nil) throws -> String {
+            let root = try jsonObject(XrayConfigCompiler.compile(config: config))
+            let routes = try XCTUnwrap((root["routing"] as? [String: Any])?["rules"] as? [[String: Any]])
+            let match = domain.map { value in routes.first { $0["domain"] as? [String] == ["full:" + value] } } ?? routes.last
+            let tag = try XCTUnwrap(match?["outboundTag"] as? String)
+            let outbounds = try XCTUnwrap(root["outbounds"] as? [[String: Any]])
+            let target = outbounds.first { $0["tag"] as? String == tag }
+            return try XCTUnwrap((target?["settings"] as? [String: Any])?["address"] as? String)
+        }
+        XCTAssertEqual(config.primaryPolicyGroup?.name, "PROXY")
+        XCTAssertEqual(config.displayedNodeName, "Beta")
+        XCTAssertEqual(try address(), "192.0.2.2")
+        XCTAssertEqual(try address(for: "other.example"), "192.0.2.1")
+        config.xrayGroups = ["PROXY": "Alpha"]
+        XCTAssertEqual(config.displayedNodeName, "Alpha")
+        XCTAssertEqual(try address(), "192.0.2.1")
+        XCTAssertTrue(config.selectGroupMember("Beta", in: "PROXY"))
+        XCTAssertEqual(try address(), "192.0.2.2")
+        config.mode = .global
+        XCTAssertTrue(config.activePolicyGroups.isEmpty)
+        XCTAssertEqual(try address(), "192.0.2.2")
+    }
+
+    func testExcludingRequiredRelayLeavesWorkingConfigurationIntact() throws {
+        let yaml = """
+        proxies:
+          - {name: Exit, type: socks5, server: 192.0.2.1, port: 1080, dialer-proxy: Relay}
+          - {name: Relay, type: socks5, server: 192.0.2.2, port: 1080}
+          - {name: Spare, type: socks5, server: 192.0.2.3, port: 1080}
+        proxy-groups:
+          - {name: Hop, type: select, proxies: [Relay]}
+          - {name: PROXY, type: select, proxies: [Exit, Spare]}
+        rules: ["MATCH,PROXY"]
+        """
+        let json = """
+        {"outbounds":[
+          {"type":"selector","tag":"PROXY","outbounds":["Exit","Spare"]},
+          {"type":"selector","tag":"Hop","outbounds":["Relay"]},
+          {"type":"socks","tag":"Exit","server":"192.0.2.1","server_port":1080,"detour":"Relay"},
+          {"type":"socks","tag":"Relay","server":"192.0.2.2","server_port":1080},
+          {"type":"socks","tag":"Spare","server":"192.0.2.3","server_port":1080}
+        ],"route":{"final":"PROXY"}}
+        """
+        for source in [yaml, yaml.replacingOccurrences(of: "dialer-proxy: Relay", with: "dialer-proxy: Hop"),
+                       json, json.replacingOccurrences(of: #""detour":"Relay""#, with: #""detour":"Hop""#)] {
+            let body = Data(source.utf8)
+            let imported = try SubscriptionService().importOffline(body)
+            var config = AppConfig(engine: imported.feed.kind == "clash" ? .mihomo : .singbox)
+            imported.apply(to: &config)
+            let previous = config
+            try imported.validateCandidate(config)
+            XCTAssertThrowsError(try config.setExcludeKeywords(["Relay"], forFeedID: imported.feed.id))
+            XCTAssertEqual(config, previous)
+            config.feeds[0].excludeKeywords = ["Relay"]
+            XCTAssertThrowsError(try imported.validateCandidate(config))
+            if config.engine == .mihomo {
+                XCTAssertThrowsError(try MihomoConfigCompiler.compile(config: config, clashYAML: body))
+            } else {
+                XCTAssertThrowsError(try SingboxConfigCompiler.compile(config: config, singboxJSON: body))
+            }
+            try config.setExcludeKeywords(["Exit", "Relay"], forFeedID: imported.feed.id)
+            try imported.validateCandidate(config)
+            XCTAssertEqual(config.activeProfiles.map(\.name), ["Spare"])
+        }
+    }
+
+    func testRestoreDesktopOfflineMetadataSkipsUnknownSourceAndKeepsManualNodes() throws {
+        let id = "0123456789abcdef0123456789abcdef"
+        let body = """
+        {"format":"flyxmesh-backup","version":1,"includes_secrets":true,"data":{
+         "engine":"https","mode":"rule","http_port":7890,"socks_port":7891,
+         "profiles":[{"id":"manual","host":"proxy.example","port":443}],
+         "feeds":[{"id":"\(id)","kind":"mihomo","exclude_keywords":["quota"],"disabled_feed_rules":["DOMAIN,ads.example"]}]}}
+        """
+        let backup = try ConfigBackup.decode(Data(body.utf8))
+        var config = AppConfig()
+        XCTAssertEqual(try backup.restore(into: &config).skippedOfflineFeeds, 1)
+        XCTAssertEqual(config.profiles.map(\.id), ["manual"])
+        XCTAssertTrue(config.feeds.isEmpty)
+        config.feeds = [SubscriptionFeed(id: id, name: "offline", kind: "clash")]
+        XCTAssertEqual(try backup.restore(into: &config).feedsExisting, 1)
+        XCTAssertEqual(config.feeds.first?.excludeKeywords, ["quota"])
+        XCTAssertEqual(config.feeds.first?.disabledFeedRules, ["DOMAIN,ads.example"])
+        for invalid in [body.replacingOccurrences(of: id, with: "bad"), body.replacingOccurrences(of: "true", with: "false"),
+                        body.replacingOccurrences(of: #""kind":"mihomo""#, with: #""url":"file:///bad""#)] {
+            XCTAssertThrowsError(try ConfigBackup.decode(Data(invalid.utf8)))
+        }
+    }
+
     func testDisablingARuleOnlyChangesItsOwnSubscription() {
         let rule = FeedRule(type: .domain, value: "ads.example.com", action: .reject)
         let first = SubscriptionFeed(name: "First", rules: [rule])

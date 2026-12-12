@@ -5,8 +5,43 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 
 class UpdateManifestTest {
+    @Test
+    fun staleManifestChoosesOnlyANewerStableRelease() {
+        val now = Instant.parse("2026-07-01T12:00:00Z")
+        val sha = "b".repeat(64)
+        val old = """{"generated_at":"2026-06-30T12:00:00Z","android":{"version":"v1.0.0","version_code":7,"notes":"old"}}"""
+        val releases = """[
+            {"tag_name":"android-v1.0.0"},
+            {"tag_name":"android-v3.0.0","prerelease":true},
+            {"tag_name":"android-v2.0.0-rc.1"},
+            {"tag_name":"android-v1.2.0","assets":[{"name":"FlyxMesh-android-v1.2.0-arm64.apk",
+              "browser_download_url":"https://github.com/test/new.apk","digest":"sha256:$sha"}]}
+        ]"""
+        fun resolve(body: String?, fetch: () -> String) = UpdateManifestParser.resolveAndroidUpdate(
+            body, true, "arm64-v8a", now = now, fetchReleases = fetch
+        )
+        val newer = requireNotNull(resolve(old) { releases })
+        assertEquals("v1.2.0", newer.version)
+        assertEquals(sha, newer.sha256)
+        assertEquals("https://github.com/test/new.apk", newer.downloadUrl)
+        assertEquals(null, newer.versionCode)
+        assertEquals("", newer.notes)
+        assertEquals(newer, resolve(null) { releases })
+        assertEquals(newer, resolve(old.replace("2026-06-30T12:00:00Z", "broken")) { releases })
+        val original = UpdateManifestParser.parseAndroidManifest(old, true, "arm64-v8a")
+        assertEquals(original, resolve(old) { error("offline") })
+        assertEquals(original, resolve(old) { """[{"tag_name":"android-v1.0.0"}]""" })
+        var requested = false
+        assertEquals(original, resolve(old.replace("2026-06-30", "2026-07-01")) {
+            requested = true
+            releases
+        })
+        assertFalse(requested)
+    }
+
     @Test
     fun parsesManifestAndSelectsVariantAsset() {
         val sha = "a".repeat(64)

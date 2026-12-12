@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -154,10 +156,64 @@ var singboxOverrideFields = []struct{ key, kind string }{
 	{"rule_set", "RULE-SET"}, {"geosite", "GEOSITE"}, {"geoip", "GEOIP"}, {"protocol", "PROTOCOL"},
 }
 
+// Identify opaque rules by their canonical JSON, so reordering unrelated rules
+// on refresh doesn't move a disabled flag. Count duplicates independently.
+type singboxRuleIDs map[string]int
+
+func (ids singboxRuleIDs) key(entry map[string]any) string {
+	body, _ := json.Marshal(entry)
+	hash := feedID("singbox-rule:", string(body))
+	ids[hash]++
+	return feedRuleKey("RULE", hash+"-"+strconv.Itoa(ids[hash]))
+}
+
+// Previous builds used one key for all compound rows, but only suppressed
+// logical rules. Preserve that behavior while making each row editable.
+func (a *app) migrateSingboxRuleKeys(c *Config) {
+	const legacy = "RULE,复合条件"
+	global := slices.Contains(c.DisabledFeedRules, legacy)
+	withoutLegacy := func(keys []string) []string {
+		return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return key == legacy })
+	}
+	if global {
+		c.DisabledFeedRules = withoutLegacy(c.DisabledFeedRules)
+	}
+	for i := range c.Feeds {
+		feed := &c.Feeds[i]
+		if !slices.Contains(feed.DisabledFeedRules, legacy) {
+			if !global || (feed.Singbox == "" && feed.Kind != "flyx" && feed.Kind != "singbox") {
+				continue
+			}
+			feed.DisabledFeedRules = append(slices.Clone(feed.DisabledFeedRules), legacy)
+		}
+		body, err := a.readClashFeed("singbox", *feed)
+		if err != nil {
+			continue // A restored backup may not have fetched its profile yet.
+		}
+		cfg, err := readSingboxJSON(body)
+		if err != nil {
+			continue
+		}
+		route, _ := cfg["route"].(map[string]any)
+		rows, _ := route["rules"].([]any)
+		ids := make(singboxRuleIDs)
+		keys := withoutLegacy(feed.DisabledFeedRules)
+		for _, value := range rows {
+			entry, _ := value.(map[string]any)
+			if _, logical := entry["rules"].([]any); logical {
+				keys = append(keys, ids.key(entry))
+			}
+		}
+		slices.Sort(keys)
+		feed.DisabledFeedRules = slices.Compact(keys)
+	}
+}
+
 func filterSingboxRules(rows []any, disabled, excluded map[string]bool, fallback string) []any {
 	if len(disabled) == 0 && len(excluded) == 0 {
 		return rows
 	}
+	ids := make(singboxRuleIDs)
 	result := make([]any, 0, len(rows))
 	for _, value := range rows {
 		entry, ok := value.(map[string]any)
@@ -165,50 +221,67 @@ func filterSingboxRules(rows []any, disabled, excluded map[string]bool, fallback
 			result = append(result, value)
 			continue
 		}
-		entry = maps.Clone(entry)
-		removed := false
-		for _, field := range singboxOverrideFields {
-			values := slices.Clone(singboxStringList(entry[field.key]))
-			remaining := slices.DeleteFunc(values, func(value string) bool {
-				return disabled[feedRuleKey(field.kind, value)]
-			})
-			if len(values) == len(remaining) {
-				continue
-			}
-			removed = true
-			if len(remaining) == 0 {
-				delete(entry, field.key)
-			} else {
-				entry[field.key] = remaining
-			}
-		}
-		if entry["ip_is_private"] == true && disabled[feedRuleKey("IP-PRIVATE", "LAN / 私有地址")] {
-			delete(entry, "ip_is_private")
-			removed = true
-		}
-		if children, ok := entry["rules"].([]any); ok {
-			remaining := filterSingboxRules(children, disabled, excluded, fallback)
-			if len(remaining) == 0 && len(children) > 0 {
-				delete(entry, "rules")
-				removed = true
-			} else {
-				entry["rules"] = remaining
-			}
-		}
-		if removed && !singboxHasMatch(entry) {
+		if len(disabled) != 0 && disabled[ids.key(entry)] {
 			continue
 		}
-		if excluded[stringField(entry, "outbound")] {
-			entry["outbound"] = fallback
+		filtered, _ := filterSingboxCondition(entry, disabled)
+		if filtered == nil {
+			continue
 		}
-		if disabled[feedRuleKey("RULE", "复合条件")] {
-			if _, logical := entry["rules"]; logical {
-				continue
-			}
+		if excluded[stringField(filtered, "outbound")] {
+			filtered["outbound"] = fallback
 		}
-		result = append(result, entry)
+		result = append(result, filtered)
 	}
 	return result
+}
+
+// Removing a conjunct or narrowing an inverted condition would widen the
+// match. Drop it instead. OR branches and list values are alternatives.
+func filterSingboxCondition(original map[string]any, disabled map[string]bool) (map[string]any, bool) {
+	entry := maps.Clone(original)
+	changed := false
+	for _, field := range singboxOverrideFields {
+		values := singboxStringList(entry[field.key])
+		remaining := slices.DeleteFunc(slices.Clone(values), func(value string) bool {
+			return disabled[feedRuleKey(field.kind, value)]
+		})
+		if len(values) == len(remaining) {
+			continue
+		}
+		if len(remaining) == 0 {
+			return nil, true
+		}
+		entry[field.key], changed = remaining, true
+	}
+	if entry["ip_is_private"] == true && disabled[feedRuleKey("IP-PRIVATE", "LAN / 私有地址")] {
+		return nil, true
+	}
+	if children, ok := entry["rules"].([]any); ok {
+		remaining := make([]any, 0, len(children))
+		for _, value := range children {
+			child, ok := value.(map[string]any)
+			if !ok {
+				remaining = append(remaining, value)
+				continue
+			}
+			filtered, edited := filterSingboxCondition(child, disabled)
+			changed = changed || edited
+			if filtered != nil {
+				remaining = append(remaining, filtered)
+			} else if entry["mode"] != "or" {
+				return nil, true
+			}
+		}
+		if len(remaining) == 0 && len(children) > 0 {
+			return nil, true
+		}
+		entry["rules"] = remaining
+	}
+	if changed && entry["invert"] == true {
+		return nil, true
+	}
+	return entry, changed
 }
 
 func singboxHasMatch(rule map[string]any) bool {

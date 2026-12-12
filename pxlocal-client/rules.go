@@ -108,7 +108,7 @@ type compiledRule struct {
 type rules struct {
 	custom          []compiledRule
 	feed            []compiledRule
-	defaultProxy    bool
+	defaultAction   string
 	fallbackFromSub bool
 	feedTarget      string
 	feedID          string
@@ -299,21 +299,21 @@ func compileRules(custom []CustomRule, feed []compiledRule, fallback, feedDefaul
 		}
 		compiledCustom = append(compiledCustom, item)
 	}
-	result := rules{custom: compiledCustom, feed: feed}
-	switch fallback {
-	case "proxy":
-		result.defaultProxy = true
-	case "direct":
-		result.defaultProxy = false
-	default: // "", "auto"
-		if feedDefault == "proxy" {
-			result.defaultProxy = true
-			result.fallbackFromSub = true
-		} else if feedDefault == "direct" {
-			result.fallbackFromSub = true
-		}
+	return rules{
+		custom: compiledCustom, feed: feed,
+		defaultAction:   effectiveRuleFallback(fallback, feedDefault),
+		fallbackFromSub: (fallback == "" || fallback == "auto") && feedDefault != "",
+	}, nil
+}
+
+func effectiveRuleFallback(fallback, feedDefault string) string {
+	if fallback == "proxy" || fallback == "direct" {
+		return fallback
 	}
-	return result, nil
+	if feedDefault == "proxy" || feedDefault == "reject" {
+		return feedDefault
+	}
+	return "direct"
 }
 
 func customProxyTarget(target, fallback string, targets []map[string]bool) string {
@@ -391,7 +391,10 @@ func (r rules) decision(mode, host string, addresses []netip.Addr) ruleDecision 
 				return ruleDecision{Action: item.action, Target: item.target, Rule: item.label(), match: item, feedID: r.feedID}
 			}
 		}
-		if r.defaultProxy {
+		switch r.defaultAction {
+		case "reject":
+			return ruleDecision{Action: "reject", Rule: "订阅兜底 · 默认拒绝"}
+		case "proxy":
 			if r.fallbackFromSub {
 				return ruleDecision{Action: "proxy", Rule: "订阅兜底 · 默认代理"}
 			}

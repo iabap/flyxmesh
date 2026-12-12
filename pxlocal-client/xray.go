@@ -109,6 +109,7 @@ func (a *app) engineNeedsRestart(old, next Config) bool {
 	case "mihomo", "singbox":
 		prev, current := old.clashFeed(old.Engine), next.clashFeed(next.Engine)
 		return prev.ID != current.ID || prev.clashVersion(old.Engine) != current.clashVersion(next.Engine) ||
+			prev.UseSubscriptionDNS != current.UseSubscriptionDNS ||
 			!slices.Equal(old.CustomRules, next.CustomRules) || !slices.Equal(prev.ExcludeKeywords, current.ExcludeKeywords) ||
 			!slices.Equal(prev.DisabledFeedRules, current.DisabledFeedRules) ||
 			!slices.Equal(old.DisabledFeedRules, next.DisabledFeedRules) ||
@@ -129,6 +130,11 @@ func (a *app) engineNeedsRestart(old, next Config) bool {
 		}
 		feedsChanged := prev.Base64 != current.Base64
 		if next.Mode == "rule" && (feedsChanged || next.DelayTestURL != old.DelayTestURL) {
+			if feedsChanged && slices.ContainsFunc(next.CustomRules, func(rule CustomRule) bool {
+				return rule.Enabled && rule.Type != "process_name" && rule.Action == "proxy" && rule.Target != ""
+			}) {
+				return true
+			}
 			for _, cfg := range []Config{old, next} {
 				if proxies, _ := a.xrayPolicyGroups(cfg); len(proxies) != 0 {
 					return true

@@ -77,7 +77,8 @@ func run(minimized, waitRestart bool) error {
 		cfg: cfg, path: path, platform: platform,
 		probes: make(map[string]probeResult), controlPort: listener.Addr().(*net.TCPAddr).Port,
 	}
-	a.rules = a.compileEffectiveRules(cfg)
+	a.migrateSingboxRuleKeys(&a.cfg)
+	a.rules = a.compileEffectiveRules(a.cfg)
 	a.startFailover(a.probeFailoverNode)
 	if cfg.Settings.AutoStart {
 		if err := platform.autoStart(true); err != nil {

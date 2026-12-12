@@ -47,8 +47,7 @@ public enum XrayConfigCompiler {
             while let group = groups.first(where: { $0.name == target }) {
                 guard seen.insert(target).inserted else { return nil }
                 if group.type == .direct { return "direct" }
-                let saved = config.xrayGroups[target].flatMap { group.members.contains($0) ? $0 : nil }
-                guard let member = saved ?? config.selectedMember(in: group) ?? group.members.first else { return nil }
+                guard let member = config.selectedMember(in: group) ?? group.members.first else { return nil }
                 target = member
             }
             guard let node = nodes.first(where: { $0.name == target }) else {
@@ -115,28 +114,49 @@ public enum XrayConfigCompiler {
     }
 
     public static func parseSubscription(_ data: Data) throws -> ParsedSubscription {
+        try parseSubscription(data, flyx: false)
+    }
+
+    static func parseSubscription(_ data: Data, flyx: Bool) throws -> ParsedSubscription {
         guard data.count <= 8 << 20, let body = String(data: data, encoding: .utf8) else {
             throw FlyxMeshError.invalid("Expected a UTF-8 share URI subscription below 8 MiB")
         }
         let text = body.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}")))
         let decoded = text.contains("://") ? text : ShareURIParser.decodeBase64(text).map { String(decoding: $0, as: UTF8.self) } ?? ""
-        let profiles = decoded.trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}"))
-            .components(separatedBy: .newlines).compactMap { line -> ProxyProfile? in
-                let uri = line.trimmed
-                var profile = try? ShareURIParser.parse(uri)
-                if profile == nil, let link = try? readLink(uri) {
-                    let host = canonicalHost(link.host)
-                    profile = try? ProxyProfile(id: stableID(uri), name: link.name, host: host, port: link.port,
-                                                username: link.protocolName == "socks5" ? link.user : "",
-                                                password: link.protocolName == "socks5" ? link.password : "",
-                                                protocolName: link.protocolName, rawURI: uri).normalized()
-                    if let profile, (try? outbound(for: profile)) == nil { return nil }
-                }
-                profile?.source = "xray"
-                return profile
+        let lines = decoded.trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}"))
+            .components(separatedBy: .newlines).lazy.map(\.trimmed).filter { !$0.isEmpty }
+        let profiles: [ProxyProfile] = lines.compactMap { uri -> ProxyProfile? in
+            var profile = try? ShareURIParser.parse(uri)
+            if profile == nil, let link = try? readLink(uri) {
+                let host = canonicalHost(link.host)
+                profile = try? ProxyProfile(id: stableID(uri), name: link.name, host: host, port: link.port,
+                                            username: link.protocolName == "socks5" ? link.user : "",
+                                            password: link.protocolName == "socks5" ? link.password : "",
+                                            protocolName: link.protocolName, rawURI: uri).normalized()
+                if let profile, (try? outbound(for: profile)) == nil { return nil }
             }
-        guard !profiles.isEmpty else { throw FlyxMeshError.invalid("No supported share URIs found") }
+            profile?.source = "xray"
+            return profile
+        }
+        // An authoritative FLYX list with only other protocols removes
+        // previous share nodes. Damaged responses must retain the snapshot.
+        if profiles.isEmpty {
+            guard flyx, text.isEmpty || (!lines.isEmpty && lines.allSatisfy(isOtherFLYXLink)) else {
+                throw FlyxMeshError.invalid("No supported share URIs found")
+            }
+        }
         return ParsedSubscription(profiles: profiles)
+    }
+
+    private static func isOtherFLYXLink(_ line: String) -> Bool {
+        guard let url = URLComponents(string: line), let host = url.host, validHost(canonicalHost(host)),
+              let port = url.port, validPort(port), let user = url.user, !user.isEmpty else { return false }
+        switch url.scheme {
+        case "anytls": return true
+        case "tuic": return UUID(uuidString: user) != nil && url.password?.isEmpty == false
+        case "naive+https": return url.password?.isEmpty == false
+        default: return false
+        }
     }
 
     static func outbound(for input: ProxyProfile) throws -> [String: Any] {

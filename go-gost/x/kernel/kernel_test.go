@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -120,6 +121,81 @@ func applyRequest(srv *httptest.Server, config string, enabled bool) ApplyReques
 		Hash:    hashString(config),
 		Enabled: enabled,
 		Ports:   []Port{{InboundID: 7, Port: 443, Network: "tcp"}, {InboundID: 8, Port: 8388, Network: "tcp,udp"}},
+	}
+}
+
+func TestRestoreRetainsUninstalledKernels(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as fake kernel")
+	}
+	stubNft(t)
+	srv, _ := serveKernel(t, zipWith(t, map[string]string{"xray": fakeKernel}))
+	base := t.TempDir()
+	m := NewManager(base)
+	defer m.Shutdown()
+	unavailable := applyRequest(srv, "{}", true)
+	unavailable.Type = "singbox"
+	unavailable.Download.URL = srv.URL + "/missing-{ARCH}.zip"
+	unavailable.Ports = nil
+	ready := applyRequest(srv, "{}", false)
+	saved, err := json.Marshal([]ApplyRequest{unavailable, ready})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.statePath(), saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.restore()
+	if st := m.state(unavailable.Type, false); st.Error == "" || st.Running || st.ConfigHash != "" {
+		t.Fatalf("failed install reported as applied: %+v", st)
+	}
+	if st := m.state(ready.Type, false); st.ConfigHash != ready.Hash {
+		t.Fatalf("second kernel not restored: %+v", st)
+	}
+	if _, err := m.Control("xray", "remove"); err != nil {
+		t.Fatal(err)
+	}
+	// A later boot can retry the failed request without a panel push.
+	dir := m.binDir(unavailable.Type, unavailable.Version)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, unavailable.Download.BinName), []byte(fakeKernel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	next := NewManager(base)
+	defer next.Shutdown()
+	next.restore()
+	if st := next.state(unavailable.Type, false); !st.Running || st.ConfigHash != unavailable.Hash {
+		t.Fatalf("restored retry: %+v", st)
+	}
+	if st := next.state(ready.Type, false); st.ConfigHash != "" {
+		t.Fatalf("removed kernel restored: %+v", st)
+	}
+}
+
+func TestControlReportsFailedStartup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as fake kernel")
+	}
+	stubNft(t)
+	srv, _ := serveKernel(t, zipWith(t, map[string]string{"xray": fakeKernel}))
+	m := NewManager(t.TempDir())
+	defer m.Shutdown()
+	if st, err := m.Apply(applyRequest(srv, "{}", true)); err != nil || !st.Running {
+		t.Fatalf("apply: %+v %v", st, err)
+	}
+	if err := os.WriteFile(filepath.Join(m.runDir("xray"), "config.json"), []byte("crash"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"restart", "start"} {
+		st, err := m.Control("xray", action)
+		if err == nil || st.Running || !strings.Contains(st.Error, "config error") || !strings.Contains(err.Error(), st.Error) {
+			t.Fatalf("%s did not report startup failure: %+v %v", action, st, err)
+		}
+		if _, err := m.Control("xray", "stop"); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

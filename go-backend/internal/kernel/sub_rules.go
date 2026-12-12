@@ -119,6 +119,12 @@ func enabledRuleGroups(opts SubOptions) []ruleGroupDef {
 type ruleStep struct {
 	set    ruleSet
 	target string
+	// Inline matches precede remote lists, even for clients that can only
+	// load local rules before all downloaded rules.
+	matches []routingMatch
+	source  string
+	library string
+	resolve bool // resolve a still-unmatched domain before testing this IP set
 	// reject marks the ad step, which sing-box rejects outright: it has no
 	// reject outbound to put in a group.
 	reject bool
@@ -127,6 +133,9 @@ type ruleStep struct {
 // ruleSteps lists the rules in order; the final rule (ruleFinalGroup) is
 // left to each format.
 func ruleSteps(opts SubOptions) []ruleStep {
+	if opts.plan != nil {
+		return opts.plan.steps
+	}
 	steps := []ruleStep{{set: ruleSet{sites: []string{"private"}, ips: []string{"private"}, lists: []string{"Lan"}}, target: ruleDirectGroup}}
 	for _, d := range enabledRuleGroups(opts) {
 		if d.beforeTarget != "" {
@@ -150,6 +159,21 @@ type policyGroup struct {
 // groups. regions are the region group names in the profile.
 func rulePolicyGroups(opts SubOptions, regions []string) []policyGroup {
 	proxies := append([]string{"节点选择", "自动选择"}, regions...)
+	if opts.plan != nil {
+		var groups []policyGroup
+		for _, service := range opts.plan.selectors {
+			members := append(append([]string{}, proxies...), "DIRECT")
+			for i, name := range members {
+				if name == service.preferred {
+					copy(members[1:i+1], members[:i])
+					members[0] = name
+					break
+				}
+			}
+			groups = append(groups, policyGroup{service.name, members})
+		}
+		return groups
+	}
 	var out []policyGroup
 	for _, d := range enabledRuleGroups(opts) {
 		var members []string
@@ -256,14 +280,21 @@ func clashRules(opts SubOptions, yamlSets bool) (yamlNode, []interface{}) {
 	}
 	var rules []interface{}
 	for _, s := range ruleSteps(opts) {
+		for _, m := range s.matches {
+			rules = append(rules, m.native(s.target))
+		}
 		for _, n := range s.set.sites {
 			rules = append(rules, "RULE-SET,"+provider("site", n)+","+s.target)
 		}
 		for _, n := range s.set.ips {
-			rules = append(rules, "RULE-SET,"+provider("ip", n)+","+s.target+",no-resolve")
+			line := "RULE-SET," + provider("ip", n) + "," + s.target
+			if !s.resolve {
+				line += ",no-resolve"
+			}
+			rules = append(rules, line)
 		}
 	}
-	return providers, append(rules, "MATCH,"+ruleFinalGroup)
+	return providers, append(rules, "MATCH,"+opts.finalTarget())
 }
 
 // clashRuleSettings are the top-level Mihomo settings that go with the
@@ -271,24 +302,28 @@ func clashRules(opts SubOptions, yamlSets bool) (yamlNode, []interface{}) {
 // rest over DoH through the proxies, plus sniffing.
 func clashRuleSettings() yamlNode {
 	private, cn := ruleSetTag("site", "private"), ruleSetTag("site", "cn")
+	return clashDNSSettings(yamlNode{
+		{"enable", true},
+		{"ipv6", true},
+		{"enhanced-mode", "fake-ip"},
+		{"fake-ip-range", "198.18.0.1/16"},
+		{"fake-ip-filter", []string{"rule-set:" + private + "," + cn, "+.lan", "+.local",
+			"+.msftconnecttest.com", "+.msftncsi.com"}},
+		// DNS queries follow the rules, so the foreign DoH servers are
+		// reached through the proxies.
+		{"respect-rules", true},
+		{"default-nameserver", []string{"223.5.5.5", "119.29.29.29"}},
+		{"proxy-server-nameserver", domesticDoH},
+		{"nameserver", foreignDoH},
+		{"nameserver-policy", yamlNode{{"rule-set:" + private + "," + cn, domesticDoH}}},
+	})
+}
+
+func clashDNSSettings(dns yamlNode) yamlNode {
 	return yamlNode{
 		{"unified-delay", true},
 		{"tcp-concurrent", true},
-		{"dns", yamlNode{
-			{"enable", true},
-			{"ipv6", true},
-			{"enhanced-mode", "fake-ip"},
-			{"fake-ip-range", "198.18.0.1/16"},
-			{"fake-ip-filter", []string{"rule-set:" + private + "," + cn, "+.lan", "+.local",
-				"+.msftconnecttest.com", "+.msftncsi.com"}},
-			// DNS queries follow the rules, so the foreign DoH servers are
-			// reached through the proxies.
-			{"respect-rules", true},
-			{"default-nameserver", []string{"223.5.5.5", "119.29.29.29"}},
-			{"proxy-server-nameserver", domesticDoH},
-			{"nameserver", foreignDoH},
-			{"nameserver-policy", yamlNode{{"rule-set:" + private + "," + cn, domesticDoH}}},
-		}},
+		{"dns", dns},
 		{"sniffer", yamlNode{
 			{"enable", true},
 			{"parse-pure-ip", true},
@@ -327,15 +362,32 @@ func singboxRules(opts SubOptions) ([]interface{}, []interface{}, map[string]int
 		}
 		return tags
 	}
-	rules := []interface{}{map[string]interface{}{"ip_is_private": true, "outbound": ruleDirectGroup}}
+	private := ruleDirectGroup
+	if opts.plan != nil {
+		private = "direct"
+	}
+	rules := []interface{}{map[string]interface{}{"ip_is_private": true, "outbound": private}}
 	for _, s := range ruleSteps(opts) {
-		rule := map[string]interface{}{"rule_set": ruleSetTags(s.set)}
-		if s.reject {
+		if s.resolve {
+			rules = append(rules, obj{"action": "resolve"})
+		}
+		rule := obj{}
+		if tags := ruleSetTags(s.set); len(tags) > 0 {
+			rule["rule_set"] = tags
+		}
+		for _, m := range s.matches {
+			values, _ := rule[m.kind].([]string)
+			rule[m.kind] = append(values, m.value)
+		}
+		if s.reject || s.target == "REJECT" {
 			rule["action"] = "reject"
 		} else {
 			rule["outbound"] = ruleTarget(s.target, "direct")
 		}
 		rules = append(rules, rule)
+	}
+	if opts.plan != nil {
+		return rules, sets, smartSingboxDNS(opts)
 	}
 	dns := map[string]interface{}{
 		"servers": []interface{}{
@@ -355,9 +407,18 @@ func singboxRules(opts SubOptions) ([]interface{}, []interface{}, map[string]int
 func surgeRules(opts SubOptions) []string {
 	var lines []string
 	for _, s := range ruleSteps(opts) {
+		for _, m := range s.matches {
+			lines = append(lines, m.native(s.target))
+		}
 		for _, n := range s.set.lists {
 			lines = append(lines, "RULE-SET,"+listRuleURL("Surge", n, ".list")+","+s.target)
 		}
+		if opts.plan != nil && s.source == "cn" && len(s.set.ips) > 0 {
+			lines = append(lines, "GEOIP,CN,DIRECT")
+		}
 	}
-	return append(lines, "GEOIP,CN,"+ruleDirectGroup, "FINAL,"+ruleFinalGroup+",dns-failed")
+	if opts.plan == nil {
+		lines = append(lines, "GEOIP,CN,"+ruleDirectGroup)
+	}
+	return append(lines, "FINAL,"+opts.finalTarget()+",dns-failed")
 }

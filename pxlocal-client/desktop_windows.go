@@ -16,6 +16,7 @@ const (
 	// Retain the window class for compatibility with previous builds.
 	desktopClass         = "PxLocalDesktopWindow"
 	appIconResource      = "APP"
+	trayIconResource     = "TRAY"
 	showDesktopMessage   = 0x8002 // WM_APP + 2
 	stopDesktopMessage   = 0x8003
 	webViewErrorMessage  = 0x8004
@@ -71,9 +72,9 @@ func runDesktop(ctx context.Context, a *app, url string, minimized bool, quit fu
 	className := windows.StringToUTF16Ptr(desktopClass)
 	title := windows.StringToUTF16Ptr(appName)
 	instance, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
-	bigIcon, releaseBigIcon := loadAppIcon(instance, win32.SM_CXICON, win32.SM_CYICON)
+	bigIcon, releaseBigIcon := loadAppIcon(instance, appIconResource, win32.SM_CXICON, win32.SM_CYICON, 0)
 	defer releaseBigIcon()
-	smallIcon, releaseSmallIcon := loadAppIcon(instance, win32.SM_CXSMICON, win32.SM_CYSMICON)
+	smallIcon, releaseSmallIcon := loadAppIcon(instance, appIconResource, win32.SM_CXSMICON, win32.SM_CYSMICON, 0)
 	defer releaseSmallIcon()
 	cursor, _, _ := user32.NewProc("LoadCursorW").Call(0, 32512) // IDC_ARROW
 	d.taskbarCreated, _, _ = user32.NewProc("RegisterWindowMessageW").Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("TaskbarCreated"))))
@@ -111,7 +112,9 @@ func runDesktop(ctx context.Context, a *app, url string, minimized bool, quit fu
 		setTitleBarTheme(hwnd, theme == "dark")
 	}
 
-	d.tray = newTrayIcon(hwnd, smallIcon)
+	trayHandle, releaseTrayIcon := loadAppIcon(instance, trayIconResource, win32.SM_CXSMICON, win32.SM_CYSMICON, smallIcon)
+	defer releaseTrayIcon()
+	d.tray = newTrayIcon(hwnd, trayHandle)
 	if err := d.tray.add(); err != nil {
 		return err
 	}
@@ -159,14 +162,16 @@ func runDesktop(ctx context.Context, a *app, url string, minimized bool, quit fu
 	}
 }
 
-func loadAppIcon(instance uintptr, widthMetric, heightMetric win32.SYSTEM_METRICS_INDEX) (uintptr, func()) {
+func loadAppIcon(instance uintptr, resource string, widthMetric, heightMetric win32.SYSTEM_METRICS_INDEX, fallback uintptr) (uintptr, func()) {
 	width, _ := win32.GetSystemMetrics(widthMetric)
 	height, _ := win32.GetSystemMetrics(heightMetric)
-	icon, _ := win32.LoadImageW(win32.HINSTANCE(instance), windows.StringToUTF16Ptr(appIconResource), win32.IMAGE_ICON, width, height, 0)
+	icon, _ := win32.LoadImageW(win32.HINSTANCE(instance), windows.StringToUTF16Ptr(resource), win32.IMAGE_ICON, width, height, 0)
 	if icon != 0 {
 		return uintptr(icon), func() { win32.DestroyIcon(win32.HICON(icon)) }
 	}
-	fallback, _, _ := user32.NewProc("LoadIconW").Call(0, 32512) // IDI_APPLICATION, shared handle
+	if fallback == 0 {
+		fallback, _, _ = user32.NewProc("LoadIconW").Call(0, 32512) // IDI_APPLICATION, shared handle
+	}
 	return fallback, func() {}
 }
 

@@ -75,9 +75,14 @@ type SubOptions struct {
 	// RegionGroups there.
 	Rules      bool
 	RuleGroups []string
+	// Routing is opt-in. Without it, keep the original rules and groups.
+	Routing *SubscriptionRouting
+	plan    *routingPlan
 	// SingboxSnell puts Snell nodes in sing-box profiles: the client is
 	// sing-box 1.14+ (see SingboxClientHasSnell).
 	SingboxSnell bool
+	// ControllerSecret is derived per subscription, outside the shared policy.
+	ControllerSecret string
 	// Templates are the user's own profiles by template kind
 	// (TemplateClash, ...; see sub_template.go). A format with a template
 	// renders into it instead of the built-in profile and rules.
@@ -161,6 +166,11 @@ func EndpointRegion(e Endpoint) string {
 
 // Validate checks the expressions in the options.
 func (o SubOptions) Validate() error {
+	if o.Rules && o.Routing != nil {
+		if _, err := o.Routing.compile(); err != nil {
+			return err
+		}
+	}
 	if _, err := ParseRenameRules(o.Rename); err != nil {
 		return err
 	}

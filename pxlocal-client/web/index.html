@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
-<body>
+<body class="is-booting">
   <aside class="sidebar" aria-label="FlyxMesh">
     <a class="sidebar-status-card" href="/" data-tab="overview" aria-label="代理状态与概览">
       <span class="status" id="status" role="status"><i aria-hidden="true"></i><span>正在连接</span></span>
@@ -43,12 +43,12 @@
     </nav>
     <div class="sidebar-controls">
       <div id="engine-label" class="control-label">代理内核</div>
-      <div class="segments engine-switch" role="group" aria-labelledby="engine-label">
+      <div class="segments engine-switch" role="group" aria-label="代理内核">
         <button type="button" data-engine="https" aria-pressed="false" title="内置 HTTPS">HTTPS</button><button type="button" data-engine="mihomo" aria-pressed="false">Mihomo</button>
         <button type="button" data-engine="singbox" aria-pressed="false">sing-box</button><button type="button" data-engine="xray" aria-pressed="false">Xray</button>
       </div>
       <div id="mode-label" class="control-label">分流模式</div>
-      <div class="segments" id="modes" role="group" aria-labelledby="mode-label">
+      <div class="segments" id="modes" role="group" aria-label="分流模式">
         <button type="button" data-mode="rule" aria-pressed="false" title="规则分流">规则</button><button type="button" data-mode="global" aria-pressed="false" title="全局代理">全局</button><button type="button" data-mode="direct" aria-pressed="false" title="全局直连">直连</button>
       </div>
       <button type="button" id="toggle" class="quiet" data-proxy-toggle disabled>
@@ -287,12 +287,15 @@
           <div class="label-line">
             <h2 id="domain-trace-title">域名链路诊断</h2>
             <output id="domain-trace-summary" class="small"></output>
+            <button type="button" class="quiet" id="domain-trace-copy" hidden title="仅复制域名、内核、模式和规则走向，可粘贴到面板的分流预演">复制分流摘要</button>
           </div>
           <form id="domain-trace-form" class="domain-trace-form">
             <input id="domain-trace-target" placeholder="输入域名或网址" aria-label="诊断域名或网址" maxlength="2048" autocomplete="off" spellcheck="false" required>
             <button type="submit" id="domain-trace-submit" class="primary">开始诊断</button>
           </form>
           <div id="domain-trace-presets" class="filter-chips" role="group" aria-label="快速诊断域名">
+            <button type="button" data-domain="img14.360buyimg.com">京东图片</button>
+            <button type="button" data-domain="v3.douyinvod.com">抖音视频</button>
             <button type="button" data-domain="openai.com">openai.com</button>
             <button type="button" data-domain="google.com">google.com</button>
             <button type="button" data-domain="github.com">github.com</button>
@@ -422,6 +425,10 @@
           </label>
         </form>
         <div id="custom-rule-list" class="custom-rule-list" aria-label="自定义规则列表"></div>
+      </div>
+      <div id="feed-dns-bar" class="surface rule-options" hidden>
+        <label class="auto-sync">使用当前订阅的 DNS<input id="feed-dns" type="checkbox" role="switch"></label>
+        <p class="small">仅对当前来源的 Mihomo 和 sing-box 生效。请使用可信订阅，切换会重启运行中的内核。订阅未提供 DNS 时沿用客户端默认设置。</p>
       </div>
       <div id="rule-fallback-bar" class="surface rule-options" hidden>
         <fieldset class="rule-fallback" id="rule-fallback">

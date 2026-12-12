@@ -69,8 +69,14 @@ type manifestPlatform struct {
 }
 
 type updateManifest struct {
-	Schema  int               `json:"schema"`
-	Desktop *manifestPlatform `json:"desktop,omitempty"`
+	Schema      int               `json:"schema"`
+	GeneratedAt string            `json:"generated_at"`
+	Desktop     *manifestPlatform `json:"desktop,omitempty"`
+}
+
+func (m updateManifest) fresh(now time.Time) bool {
+	generated, err := time.Parse(time.RFC3339, m.GeneratedAt)
+	return err == nil && !generated.After(now) && now.Sub(generated) < 24*time.Hour
 }
 
 type updateCheckResponse struct {
@@ -170,19 +176,27 @@ func (a *app) checkUpdates(ctx context.Context) updateCheckResponse {
 					defer direct.CloseIdleConnections()
 					manifest, ok = fetchClientManifest(ctx, direct)
 				}
-				if ok && manifest.Desktop != nil && releaseVersionPattern.MatchString(manifest.Desktop.Version) {
-					item.Latest = manifest.Desktop.Version
-					item.Notes = manifest.Desktop.Notes
-					if manifest.Desktop.ReleaseURL != "" {
-						item.URL = manifest.Desktop.ReleaseURL
-					}
-					if asset, ok := manifest.Desktop.Assets[desktopAssetKey()]; ok {
-						item.DownloadURL = asset.URL
-						item.SHA256 = asset.SHA256
-						item.Size = asset.Size
-					}
-				} else {
+				if !ok || manifest.Desktop == nil || !releaseVersionPattern.MatchString(manifest.Desktop.Version) {
 					item.Latest, item.Error = fetchLatestClientRelease(ctx, client, updateEndpoints[item.ID])
+					return
+				}
+				if !manifest.fresh(time.Now()) {
+					latest, failure := fetchLatestClientRelease(ctx, client, updateEndpoints[item.ID])
+					if failure == "" && compareVersion(manifest.Desktop.Version, latest) < 0 {
+						// Never offer the old package or checksum for a newer tag.
+						item.Latest = latest
+						return
+					}
+				}
+				item.Latest = manifest.Desktop.Version
+				item.Notes = manifest.Desktop.Notes
+				if manifest.Desktop.ReleaseURL != "" {
+					item.URL = manifest.Desktop.ReleaseURL
+				}
+				if asset, ok := manifest.Desktop.Assets[desktopAssetKey()]; ok {
+					item.DownloadURL = asset.URL
+					item.SHA256 = asset.SHA256
+					item.Size = asset.Size
 				}
 			} else {
 				item.Latest, item.Error = fetchLatestRelease(ctx, client, updateEndpoints[item.ID])
@@ -238,14 +252,18 @@ func fetchLatestClientRelease(ctx context.Context, client *http.Client, endpoint
 		if failure := fetchReleaseJSON(ctx, client, url, &releases); failure != "" {
 			return "", failure
 		}
+		var best string
 		for _, release := range releases {
 			if release.Draft || release.Prerelease || !strings.HasPrefix(release.Tag, "client-v") {
 				continue
 			}
 			version := strings.TrimPrefix(release.Tag, "client-")
-			if releaseVersionPattern.MatchString(version) {
-				return version, ""
+			if releaseVersionPattern.MatchString(version) && !strings.Contains(version, "-") && (best == "" || compareVersion(best, version) < 0) {
+				best = version
 			}
+		}
+		if best != "" {
+			return best, ""
 		}
 		if len(releases) < pageSize {
 			return "", "未获取到有效的 FlyxMesh 发布版本"

@@ -298,6 +298,64 @@ final class LoopbackTests: XCTestCase {
         XCTAssertTrue(config.groups(for: .https, feed: imported.feed).isEmpty)
     }
 
+    func testFLYXShareVariantDistinguishesOtherProtocolsFromDamagedResponses() async throws {
+        let service = SubscriptionService()
+        let valid = [
+            "naive+https://user:pass@edge.example:443#Other",
+            "tuic://00000000-0000-4000-8000-000000000001:pass@edge.example:443?alpn=h3",
+            "anytls://pass@edge.example:443/?sni=edge.example"
+        ].joined(separator: "\n")
+        for body in [valid, "", "naive+https://missing@edge.example:443", "<html>gateway error</html>"] {
+            let encoded = Data(body.utf8).base64EncodedString()
+            let fixture = try LoopbackFixture { request in
+                if request.contains("format=pxlocal") { return httpResponse(200, body: #"{"version":1,"nodes":[]}"#) }
+                if request.contains("format=base64") { return httpResponse(200, body: encoded) }
+                return httpResponse(503)
+            }
+            let imported = try await service.pull("http://127.0.0.1:\(fixture.port)/open_api/sub/id")
+            XCTAssertEqual(imported.formatErrors[.base64] == nil, body.isEmpty || body == valid)
+            XCTAssertEqual(imported.bodies[.base64] != nil, body.isEmpty || body == valid)
+            XCTAssertThrowsError(try service.importOffline(Data(encoded.utf8), format: .base64))
+        }
+    }
+
+    func testPartialRefreshKeepsCachedVariantsAndReportsFailure() async throws {
+        let partial = try LoopbackFixture { request in
+            request.contains("format=pxlocal") ? httpResponse(200, body: #"{"version":1,"nodes":[]}"#) : httpResponse(503)
+        }
+        let service = SubscriptionService()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        var initial = try service.importOffline(Data("socks5://192.0.2.1:1080#First".utf8), format: .base64)
+        let url = "http://127.0.0.1:\(partial.port)/open_api/sub/id"
+        initial.feed.url = url
+        initial.feed.kind = "flyx"
+        var config = AppConfig(engine: .xray)
+        initial.apply(to: &config)
+        try initial.saveBodies(to: store)
+        let previous = config
+        let result = try await service.pull(url, existingFeed: config.activeFeed)
+        XCTAssertEqual(result.formatErrors.count, 3)
+        XCTAssertFalse(result.apply(to: &config, store: store))
+        XCTAssertEqual(config.profiles, previous.profiles)
+        XCTAssertEqual(config.active, previous.active)
+        XCTAssertEqual(config.activeFeed?.syncedAt, previous.activeFeed?.syncedAt)
+        XCTAssertNotNil(config.activeFeed?.syncError)
+        XCTAssertEqual(try store.loadFeedBody(feedID: initial.feed.id, format: .base64), initial.bodies[.base64])
+        XCTAssertNoThrow(try XrayConfigCompiler.compile(config: config))
+        var first = AppConfig()
+        XCTAssertTrue(result.apply(to: &first))
+        XCTAssertNotNil(first.activeFeed?.syncError)
+        let denied = try LoopbackFixture { request in
+            request.contains("format=pxlocal") ? httpResponse(200, body: #"{"version":1,"nodes":[]}"#) : httpResponse(403)
+        }
+        do {
+            _ = try await service.pull("http://127.0.0.1:\(denied.port)/open_api/sub/id", existingFeed: config.activeFeed)
+            XCTFail("Expected explicit denial")
+        } catch FlyxMeshError.httpStatus(403) {}
+    }
+
     func testDiagnosticsClassificationAndTraceFallbackOnLoopback() async throws {
         let fixture = try LoopbackFixture { request in
             if request.hasPrefix("GET /challenge ") {

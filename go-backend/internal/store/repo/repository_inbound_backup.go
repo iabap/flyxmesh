@@ -85,6 +85,12 @@ func (r *Repository) exportInbounds() (*model.InboundsBackup, error) {
 			RelayOnly: src.RelayOnly, Kind: src.Kind, Role: src.Role, UserAgent: src.UserAgent, Enabled: src.Enabled, CreatedTime: src.CreatedTime,
 		})
 	}
+	if err := r.db.Order("id ASC").Find(&out.RoutingProfiles).Error; err != nil {
+		return nil, err
+	}
+	if err := r.db.Order("id ASC").Find(&out.RuleLibraries).Error; err != nil {
+		return nil, err
+	}
 	var templates []model.SubscriptionTemplate
 	if err := r.db.Order("id ASC").Find(&templates).Error; err != nil {
 		return nil, err
@@ -166,6 +172,18 @@ func importInbounds(tx *gorm.DB, b *model.InboundsBackup, now int64) (int, error
 			Columns:   []clause.Column{{Name: "id"}},
 			DoUpdates: clause.AssignmentColumns([]string{"name", "url", "interval_hours", "relay_only", "kind", "role", "user_agent", "enabled", "updated_time"}),
 		}).Create(&item).Error; err != nil {
+			return 0, err
+		}
+	}
+
+	// Keep the last good snapshot so restores also work offline.
+	for _, row := range b.RuleLibraries {
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, UpdateAll: true}).Create(&row).Error; err != nil {
+			return 0, err
+		}
+	}
+	for _, row := range b.RoutingProfiles {
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, UpdateAll: true}).Create(&row).Error; err != nil {
 			return 0, err
 		}
 	}

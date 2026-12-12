@@ -7,13 +7,25 @@ import java.net.URLDecoder
 object ShareURIParser {
     private val schemes = setOf("vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "anytls", "tuic", "http", "https", "socks", "socks5")
 
-    fun parseList(document: String): List<ProxyProfile> {
+    fun parseList(document: String, flyx: Boolean = false): List<ProxyProfile> {
         val text = document.trim().trimStart('\uFEFF')
         val decoded = if ("://" in text) text else runCatching { unbase64(text) }.getOrDefault(text)
-        return decoded.lineSequence().map(String::trim).filter { it.isNotEmpty() && !it.startsWith('#') }
-            .mapNotNull { runCatching { parse(it) }.getOrNull() }.distinctBy { it.id }.toList().also {
-                require(it.isNotEmpty()) { "未找到支持的分享链接" }
-            }
+        val lines = decoded.lineSequence().map(String::trim).filter(String::isNotEmpty)
+        val profiles = lines.filterNot { it.startsWith('#') }.mapNotNull { runCatching { parse(it) }.getOrNull() }
+            .distinctBy { it.id }.toList()
+        // A FLYX refresh can withdraw the last supported share link while
+        // still publishing NaiveProxy nodes for other clients.
+        require(profiles.isNotEmpty() || flyx && (text.isBlank() || decoded.isNotBlank() && lines.all(::isNaiveLink))) {
+            "未找到支持的分享链接"
+        }
+        return profiles
+    }
+
+    private fun isNaiveLink(line: String): Boolean {
+        val uri = runCatching { URI(line) }.getOrNull() ?: return false
+        val credentials = uri.rawUserInfo ?: return false
+        return uri.scheme == "naive+https" && validHost(canonicalHost(uri.host.orEmpty())) && uri.port in 1..65535 &&
+            credentials.substringBefore(':').isNotEmpty() && credentials.substringAfter(':', "").isNotEmpty()
     }
 
     fun parse(input: String): ProxyProfile {

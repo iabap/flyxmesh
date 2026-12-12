@@ -2,6 +2,9 @@
   "RT_GROUP_ICON": {
     "APP": {
       "0000": "../vite-frontend/public/pwa-512x512.png"
+    },
+    "TRAY": {
+      "0000": "icon_tray_windows.png"
     }
   },
   "RT_VERSION": {

@@ -77,9 +77,14 @@ func loonConfig(endpoints []Endpoint, opts SubOptions) string {
 			lines = append(lines, g.name+" = select,"+strings.Join(g.members, ","))
 		}
 	}
-	// Local rules come before the remote ones, so only the final rule is
-	// local; Chinese IPs come from a list instead of GEOIP.
-	lines = append(lines, "", "[Rule]", "FINAL,"+ruleFinalGroup, "", "[Remote Rule]")
+	// Keep the IP list remote so it does not precede service-specific lists.
+	lines = append(lines, "", "[Rule]")
+	for _, s := range ruleSteps(opts) {
+		for _, m := range s.matches {
+			lines = append(lines, m.native(s.target))
+		}
+	}
+	lines = append(lines, "FINAL,"+opts.finalTarget(), "", "[Remote Rule]")
 	for _, s := range ruleSteps(opts) {
 		for _, n := range append(append([]string{}, s.set.lists...), s.set.ipLists...) {
 			lines = append(lines, listRuleURL("Loon", n, ".list")+",policy="+s.target+",tag="+n+",enabled=true")
@@ -142,9 +147,22 @@ func qxConfig(endpoints []Endpoint, opts SubOptions) string {
 	}
 	lines = append(lines, "", "[rewrite_remote]", "", "[server_local]")
 	lines = append(lines, servers...)
-	// Local filters come before the remote ones, so only the final one is
-	// local.
-	lines = append(lines, "", "[filter_local]", "final, "+ruleFinalGroup, "", "[rewrite_local]", "", "[mitm]")
+	lines = append(lines, "", "[filter_local]")
+	for _, s := range ruleSteps(opts) {
+		for _, m := range s.matches {
+			kind := "host-suffix"
+			if m.kind == "domain" {
+				kind = "host"
+			} else if m.kind == "ip_cidr" {
+				kind = "ip-cidr"
+				if strings.Contains(m.value, ":") {
+					kind = "ip6-cidr"
+				}
+			}
+			lines = append(lines, kind+", "+m.value+", "+qxPolicy(s.target))
+		}
+	}
+	lines = append(lines, "final, "+qxPolicy(opts.finalTarget()), "", "[rewrite_local]", "", "[mitm]")
 	return strings.Join(lines, "\n") + "\n"
 }
 
@@ -166,6 +184,9 @@ func shadowrocketConfig(endpoints []Endpoint, opts SubOptions) string {
 	providers := yamlNode{}
 	var rules []interface{}
 	for _, s := range ruleSteps(opts) {
+		for _, m := range s.matches {
+			rules = append(rules, m.native(s.target))
+		}
 		for _, n := range s.set.lists {
 			tag := "list-" + strings.ToLower(n)
 			providers = append(providers, yamlField{tag, yamlNode{
@@ -175,8 +196,14 @@ func shadowrocketConfig(endpoints []Endpoint, opts SubOptions) string {
 			}})
 			rules = append(rules, "RULE-SET,"+tag+","+s.target)
 		}
+		if s.source == "cn" && len(s.set.ips) > 0 {
+			rules = append(rules, "GEOIP,CN,DIRECT")
+		}
 	}
-	rules = append(rules, "GEOIP,CN,"+ruleDirectGroup, "MATCH,"+ruleFinalGroup)
+	if opts.plan == nil {
+		rules = append(rules, "GEOIP,CN,"+ruleDirectGroup)
+	}
+	rules = append(rules, "MATCH,"+opts.finalTarget())
 	return marshalYAML(yamlNode{
 		{"mode", "rule"},
 		{"proxies", proxies},

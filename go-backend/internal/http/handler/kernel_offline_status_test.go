@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,7 +11,58 @@ import (
 	"go-backend/internal/http/response"
 	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
+	"go-backend/internal/ws"
 )
+
+func TestKernelRestartChecksAgentState(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reply      ws.CommandResult
+		restricted bool
+		wantError  string
+	}{
+		{"old failure", ws.CommandResult{Success: true, Data: map[string]interface{}{"running": false, "error": "exit status 1"}}, false, "exit status 1"},
+		{"not running", ws.CommandResult{Success: true, Data: map[string]interface{}{"running": false}}, false, "未运行"},
+		{"restricted", ws.CommandResult{Success: true, Data: map[string]interface{}{"running": false, "error": "sensitive"}}, true, "已隐藏配置详情"},
+		{"failed command", ws.CommandResult{Success: false, Message: "startup failed", Data: map[string]interface{}{"running": false}}, false, "startup failed"},
+		{"running", ws.CommandResult{Success: true, Data: map[string]interface{}{"running": true}}, false, ""},
+		{"legacy acknowledgement", ws.CommandResult{Success: true}, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newCleanupAgentWithReply(t, func(cmd cleanupAgentCommand) ws.CommandResult {
+				if cmd.Type == "KernelControl" {
+					return tc.reply
+				}
+				return ws.CommandResult{Success: true}
+			})
+			k := &model.NodeKernel{NodeID: 1, KernelType: "xray", Status: kernelStatusRunning, Enabled: 1}
+			if err := a.h.repo.CreateNodeKernel(k); err != nil {
+				t.Fatal(err)
+			}
+			if tc.restricted {
+				if err := a.h.repo.DB().Create(&model.StaticProxyKernelSync{KernelID: k.ID, NodeID: 1}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec := httptest.NewRecorder()
+			body := fmt.Sprintf(`{"id":%d,"action":"restart"}`, k.ID)
+			a.h.kernelControl(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+			var out response.R
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+			if (out.Code != 0) != (tc.wantError != "") || !strings.Contains(out.Msg, tc.wantError) || strings.Contains(out.Msg, "sensitive") {
+				t.Fatalf("restart result: %+v", out)
+			}
+			if tc.wantError != "" {
+				got, err := a.h.repo.GetNodeKernel(k.ID)
+				if err != nil || got == nil || got.Status != kernelStatusError || got.LastError != out.Msg {
+					t.Fatalf("stored state: %+v %v", got, err)
+				}
+			}
+		})
+	}
+}
 
 // A server that went offline (e.g. reinstalled) must not keep showing its
 // kernels as running.

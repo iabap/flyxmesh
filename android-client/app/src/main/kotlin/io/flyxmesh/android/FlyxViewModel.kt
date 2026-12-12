@@ -147,9 +147,11 @@ class FlyxViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveNodeExclusions(feedID: String, keywords: List<String>) {
         update { config ->
+            val normalized = NodeExclusions.normalize(keywords)
             val updated = config.copy(feeds = config.feeds.map { feed ->
-                if (feed.id == feedID) feed.copy(excludeKeywords = keywords) else feed
+                if (feed.id == feedID) feed.copy(excludeKeywords = normalized) else feed
             })
+            updated.feeds.find { it.id == feedID }?.let(updated::validateRelayFilters)
             if (config.activeFeedID == feedID) updated.migrated() else updated
         }
     }
@@ -277,13 +279,14 @@ class FlyxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importBackup(file: Uri) = runAction("导入备份") {
+        var skippedOffline = 0
         withContext(Dispatchers.IO) {
             val document = requireNotNull(app.contentResolver.openInputStream(file)) { "无法读取备份文件" }
                 .use { it.readLimited(BackupService.LIMIT).decodeToString(throwOnInvalidSequence = true) }
-            FlyxState.update { BackupService.import(document, it) }
+            FlyxState.update { BackupService.import(document, it) { count -> skippedOffline = count } }
         }
         FlyxVpnService.reload(app)
-        notify("备份已导入")
+        notify(if (skippedOffline == 0) "备份已导入" else "备份已导入，跳过 $skippedOffline 个本机不存在的离线订阅")
     }
 
     fun checkExit() {
@@ -408,8 +411,9 @@ private suspend fun syncFeed(context: Context, link: String, format: Subscriptio
             imported.formatErrors.values.forEach { FlyxState.log("warn", it) }
         } catch (error: Exception) {
             if (error is CancellationException) throw error
+            val message = error.localizedMessage.orEmpty().replace(Regex("https?://[^\\s]+"), "链接").take(240)
             if (previous != null) FlyxState.update { config -> config.copy(feeds = config.feeds.map {
-                if (it.id == previous.id) it.copy(attemptedAt = swiftDateNow(), syncError = "同步失败") else it
+                if (it.id == previous.id) it.copy(attemptedAt = swiftDateNow(), syncError = message.ifBlank { "同步失败" }) else it
             }) }
             throw error
         }

@@ -23,6 +23,7 @@ public enum SingboxConfigCompiler {
             throw FlyxMeshError.invalid("The loopback Clash API requires a valid port and secret")
         }
         let feed = feed ?? config.activeFeed
+        if let feed, singboxJSON == nil { try config.validateRelayFilters(in: feed) }
         let groups = feed.map { config.groups(for: .singbox, feed: $0) } ?? []
         let compatible = config.profiles(for: .singbox, overriding: feed).filter { $0.feed == (feed?.id ?? "") }
         var root = try singboxJSON.map(SingboxParser.configuration) ?? [:]
@@ -36,6 +37,13 @@ public enum SingboxConfigCompiler {
         let excluded = Set((outbounds + endpoints).compactMap { $0["tag"] as? String }.filter {
             matcher.excludes($0, protecting: groupNames)
         })
+        var relays = RelayFilter(excluded: excluded)
+        for entry in outbounds {
+            if let name = entry["tag"] as? String, let members = entry["outbounds"] as? [String] {
+                relays.addGroup(name, members: members)
+            }
+        }
+        try relays.validate((outbounds + endpoints).map { ($0["tag"] as? String, $0["detour"] as? String) })
         outbounds.removeAll { ($0["tag"] as? String).map(excluded.contains) == true }
         endpoints.removeAll { ($0["tag"] as? String).map(excluded.contains) == true }
         if root["endpoints"] != nil { root["endpoints"] = endpoints }

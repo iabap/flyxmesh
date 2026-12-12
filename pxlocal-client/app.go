@@ -193,6 +193,22 @@ func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error
 	if err := next.validate(); err != nil {
 		return err
 	}
+	a.migrateSingboxRuleKeys(&next)
+	for _, feed := range next.Feeds {
+		if len(feed.ExcludeKeywords) == 0 {
+			continue
+		}
+		prev, _ := old.feed(feed.ID)
+		for _, engine := range []string{"mihomo", "singbox"} {
+			version := feed.clashVersion(engine)
+			if version == "" || version == prev.clashVersion(engine) && slices.Equal(feed.ExcludeKeywords, prev.ExcludeKeywords) {
+				continue
+			}
+			if _, err := a.filteredClashConfig(engine, feed); err != nil {
+				return err
+			}
+		}
+	}
 	if feed, ok := next.feed(next.sourceID()); ok && len(feed.ExcludeKeywords) != 0 {
 		next.XrayActive = selectedXrayNode(next.XrayActive, a.xrayNodes(next)).ID
 		next.rememberSource()

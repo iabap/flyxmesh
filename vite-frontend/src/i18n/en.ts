@@ -8,6 +8,7 @@ export const EN_DICT: Record<string, string> = {
   "加载时间比平时长，可能是网络不稳定或面板没有响应":
     "Taking longer than usual — the network may be unstable or the panel is not responding.",
   重新加载: "Reload",
+  加载更多: "Load more",
   搜索: "Search",
   清除搜索: "Clear search",
   更多: "More",
@@ -472,6 +473,230 @@ export const EN_DICT: Record<string, string> = {
   "到期：": "Expiry: ",
 
   // ─── Subscriptions & Node Groups ────────────────────────────────────
+  // Subscription routing
+  "转换二进制规则需要面板安装对应内核。仅导入可信来源，无法转换的条件会阻止更新。":
+    "Binary conversion requires the corresponding engine on the panel. Use trusted sources only. Unsupported conditions prevent the update.",
+  分流方案: "Routing profile",
+  共享方案: "Shared profiles",
+  独立设置: "Independent settings",
+  共享方案不可用: "Shared profile unavailable",
+  复制为独立设置: "Make an independent copy",
+  "跟随共享方案更新。在「订阅 → 分流」中编辑。":
+    "Updates with the shared profile. Edit it under Subscriptions → Routing.",
+  "集中管理共享分流方案和规则库，订阅可以独立设置或引用同一方案。":
+    "Manage routing profiles and rule lists. Each subscription can use its own settings or a shared profile.",
+  读取分流方案失败: "Could not load routing profiles",
+  日常分流: "Everyday routing",
+  "演示站不运行内核，请在实际面板校验配置。":
+    "The demo cannot run proxy engines. Check the configuration in your own panel.",
+  规则库: "Rule lists",
+  "GFW 规则库": "GFW rule list",
+  "IPv4 / IPv6 双栈": "Dual stack",
+  "IPv6 策略": "IPv6 policy",
+  "{count} 条订阅引用": "Used by {count} subscriptions",
+  上次成功: "Last successful refresh",
+  "下载 GFWList": "Download GFWList",
+  下载失败: "Download failed",
+  下载并保存: "Download and save",
+  与预演一致: "Matches the preview",
+  "与预演不同，请检查运行模式、订阅更新时间和本地覆盖规则。":
+    "Different from the preview. Check the mode, last subscription update and local overrides.",
+  "也可在输入框粘贴桌面端的分流诊断摘要。仅将域名发送给面板预演。":
+    "You can paste a desktop routing summary here. Only its domain goes to the panel.",
+  "仅 IPv4": "IPv4 only",
+  "需要带 Tailscale 支持的 sing-box 1.14+。首次在设备上登录，面板不保存密钥。":
+    "Requires sing-box 1.14+ with Tailscale support. Sign in on the device. The panel stores no key.",
+  "sing-box 目标版本": "Target sing-box version",
+  "自动识别 · 未知版本兼容 1.12": "Auto · use 1.12 if unknown",
+  "仅当所有设备都支持时固定为 1.14+。选择 1.12 时不下发并行解析、Tailscale 和 Snell 节点。":
+    "Only select 1.14+ if every device supports it. The 1.12 profile omits parallel DNS, Tailscale and Snell nodes.",
+  仅手动刷新: "Manual only",
+  "仅监听 127.0.0.1。每条订阅的控制密码随配置下发，重置订阅链接时更新。":
+    "Listens on 127.0.0.1 only. Each subscription includes its own controller password. Resetting the link rotates it.",
+  "代理 DNS 协议": "Proxy DNS protocol",
+  使用上次成功版本: "Using the last good copy",
+  "使用示例节点检查生成的配置，不测试连通性。":
+    "Validate the configuration with a sample node. No connectivity test.",
+  "关闭客户端远程规则下载，保留内置域名、例外和面板缓存的规则库。未收录的国内网站可能走代理。":
+    "Skip client downloads. Keep built-in domains, overrides and cached lists. Unlisted Chinese sites may use the proxy.",
+  "兼容模式在代理 DNS 过滤 IPv6 相关记录。使用系统解析或直接连接 IP 时，应用仍可能发起 IPv6 连接。":
+    "Compatibility mode filters IPv6 records on proxy DNS. Apps using system DNS or connecting to an IP can still use IPv6.",
+  "内网 DNS": "Intranet DNS",
+  "内网 DNS 地址": "Intranet DNS address",
+  内网域名: "Intranet domains",
+  刷新失败: "Refresh failed",
+  刷新规则库: "Refresh rule list",
+  "命中 GFW 名单的域名走代理，未命中时直连。所选服务策略优先。":
+    "Proxy GFWList matches and connect directly otherwise. Selected service policies take priority.",
+  "国内 IP": "China IPs",
+  国内域名: "China domains",
+  "在「订阅 → 分流 → 规则库」添加域名或网段名单后即可引用。":
+    "Add domains or IP ranges under Subscriptions → Routing → Rule lists.",
+  "在订阅的「规则」中引用。修改后，下次刷新订阅时生效。":
+    "Select a profile under Rules. Changes apply on the next subscription refresh.",
+  "填 0 仅手动刷新。单库最多 12,000 条，转换后不超过 256 KiB。只接受完整域名、域名后缀和 IP 网段，不执行脚本或规则中的出口。":
+    "Use 0 for manual updates. Each list allows 12,000 entries and 256 KiB after conversion. Only exact domains, suffixes and IP ranges are accepted.",
+  "填写私网 IP 后，局域网域名和此处的域名后缀优先直连并使用该 DNS。多个后缀用空格或换行分隔。":
+    "Enter a private IP to resolve local domains and these suffixes through that server. Separate suffixes with spaces or new lines.",
+  客户端估算: "Client estimate",
+  客户端诊断: "Client diagnostics",
+  "局域网、手动例外与规则库优先，其他流量走代理。服务策略已暂停。":
+    "Proxy traffic after LAN rules, overrides and rule lists. Service policies are paused.",
+  常用来源: "Presets",
+  平台与高级设置: "Platform and advanced settings",
+  并行解析: "Parallel DNS",
+  并行解析未知域名: "Resolve unknown domains in parallel",
+  引用规则库: "Linked rule lists",
+  "手动例外与规则库优先，其他流量直连。服务策略已暂停。":
+    "Connect directly after manual overrides and rule lists. Service policies are paused.",
+  "按所选节点组检查生成的配置，不测试连通性。":
+    "Validate the configuration with the selected groups. No connectivity test.",
+  "按顺序匹配，排在手动例外之后、服务策略之前。每个方案最多引用 4 个库，含 GFW 名单。":
+    "Rules are processed in order after manual overrides and before service policies. Up to four lists including GFWList.",
+  文件格式: "File format",
+  "文本 · 域名、IP 或经典规则": "Text · domains, IPs or classic rules",
+  新建分流方案: "New routing profile",
+  新建方案: "New profile",
+  "智能兼容 · 直连双栈，代理 IPv4": "Auto · dual stack direct, IPv4 proxy",
+  "更新间隔（小时）": "Update interval (hours)",
+  "未知域名会同时发送给两边的 DNS。sing-box 1.14+ 最多等 500 毫秒优先采用国内结果，Mihomo 使用本机 GeoIP 筛选。旧版 sing-box 沿用单路解析。":
+    "Both resolvers see unknown domains. sing-box 1.14+ waits up to 500 ms for a Chinese IP. Mihomo uses local GeoIP. Older sing-box versions use one resolver.",
+  本地控制端口: "Local controller port",
+  "来源为 MetaCubeX，面板每天刷新。也可选择自己的代理名单。":
+    "Updated daily from MetaCubeX. You can also choose a custom proxy list.",
+  校验失败: "Validation failed",
+  校验配置: "Check configuration",
+  "正在被 {count} 处引用。修改会同步生效，解除引用后才能删除。":
+    "Used in {count} places. Updates apply to all. Unlink before deleting.",
+  "每 {hours} 小时": "Every {hours} h",
+  沿用原生默认: "Use native defaults",
+  添加规则库: "Add rule list",
+  留空保留原地址: "Leave blank to keep the current URL",
+  "直连 DNS 协议": "Direct DNS protocol",
+  "确认删除此项？": "Delete this item?",
+  编辑分流方案: "Edit routing profile",
+  编辑规则库: "Edit rule list",
+  规则地址: "Rule URL",
+  规则库出口: "Rule list target",
+  规则库已更新: "Rule list updated",
+  规则库缺失: "Rule list missing",
+  "请粘贴桌面端复制的分流诊断摘要。":
+    "Paste a routing summary copied from the desktop client.",
+  请选择已下载的名单: "Select a downloaded list",
+  运行平台: "Platform",
+  "还没有共享方案。可以先创建一套国内直连规则，供手机和电脑共同使用。":
+    "No profiles yet. Create one profile for direct access to Chinese sites on your phone and computer.",
+  "适用于 Mihomo 和 sing-box 原生配置。托管内核的客户端可自行接管 TUN、监听端口和控制器。":
+    "For native Mihomo and sing-box configurations. Clients may manage TUN, ports and the controller themselves.",
+  "面板定时下载并转换，随订阅下发规则内容。源地址不会发给客户端。":
+    "The panel downloads and converts lists on schedule. Clients receive the rules without the source URLs.",
+  "预演未覆盖远程规则，暂无法对比":
+    "Remote rules are outside the preview. Comparison unavailable.",
+  额外内网域名: "Additional intranet domains",
+  "默认保留 sing-box 的 TUN 入站，Mihomo 交给客户端。显式开启时按平台调整路由或 MTU。":
+    "Defaults keep the sing-box TUN inbound and let the Mihomo client decide. Enabling TUN applies platform-specific routing or MTU settings.",
+  "面板未安装对应内核，仅完成格式检查":
+    "Format checked. The engine is unavailable on the panel.",
+  "并行 DNS 需要本地 GeoIP 数据，仅完成格式检查":
+    "Format checked. Parallel DNS requires a local GeoIP database.",
+  内核配置检查通过: "Engine validation passed",
+  内核检查超时或已取消: "Engine validation timed out or was canceled",
+  "内核拒绝了生成的配置，请检查内核版本、节点协议和高级选项":
+    "The engine rejected this configuration. Check the engine version, node protocols and advanced settings.",
+  "已选模板优先，请在模板页校验":
+    "A template takes priority. Validate it in Templates.",
+  "配置超过桌面端的 8 MiB 限制":
+    "Configuration exceeds the desktop limit of 8 MiB",
+  生成配置失败: "Could not generate configuration",
+  通用: "Generic",
+  智能分流: "Smart routing",
+  经典规则: "Classic rules",
+  内置分流: "Built-in routing",
+  分流模式: "Routing mode",
+  国内直连: "Direct in China",
+  名单代理: "Proxy listed only",
+  默认代理: "Proxy by default",
+  默认直连: "Direct by default",
+  直连: "Direct",
+  代理: "Proxy",
+  拦截: "Block",
+  节点选择: "Node selection",
+  自动选择: "Auto select",
+  按地区分组: "Group by region",
+  跟随模式: "Use mode default",
+  服务策略: "Service policies",
+  手动例外: "Manual overrides",
+  局域网保护: "Local network",
+  国内常用域名: "Common Chinese domains",
+  兜底规则: "Fallback",
+  "系统 DNS": "System DNS",
+  "阿里 DNS": "AliDNS",
+  "腾讯 DNS": "Tencent DNS",
+  拒绝解析: "DNS blocked",
+  "直连 DNS": "Direct DNS",
+  "代理 DNS": "Proxy DNS",
+  "DNS 与兼容性": "DNS and compatibility",
+  按解析结果补充国内直连: "Route resolved Chinese IPs directly",
+  "代理 DNS 仅返回 IPv4": "IPv4 only for proxy DNS",
+  "预演域名或 IP": "Domain or IP to check",
+  "输入域名或 IP 查看走向": "Enter a domain or IP",
+  预演: "Check",
+  试一试: "Examples",
+  预演失败: "Could not check this destination",
+  京东: "JD",
+  抖音: "Douyin",
+  广告服务: "Advertising",
+  "AI 服务": "AI services",
+  国外媒体: "Global media",
+  苹果服务: "Apple",
+  微软服务: "Microsoft",
+  游戏平台: "Gaming",
+  订阅模板: "Subscription templates",
+  "{clients} 已选模板，模板优先。下方预演只检查内置分流。":
+    "Templates take priority for {clients}. The check below only covers built-in routing.",
+  "智能分流可直接下发常用域名。经典规则保留原有分组和默认出口。":
+    "Smart routing includes common domains in the profile. Classic rules keep the original groups and defaults.",
+  "为 Mihomo、sing-box 和 Surge 按地区生成自动测速组":
+    "Create regional latency groups for Mihomo, sing-box and Surge.",
+  "经典规则依赖远程规则库。AI 优先美国，微软、苹果和游戏默认直连，广告默认拦截。":
+    "Classic rules use remote lists. AI prefers US nodes. Microsoft, Apple and games default to direct. Ads are blocked by default.",
+  "已包含地区分组。Shadowrocket、Loon、Quantumult X 将收到完整配置。通用 Base64 和离线节点文件不含分流。":
+    "Includes regional groups. Shadowrocket, Loon and Quantumult X receive full profiles. Base64 and offline node exports omit routing rules.",
+  "模板提供策略组、规则和 DNS，面板只填入节点。未使用模板的客户端采用内置设置。":
+    "Templates provide policies, rules and DNS. The panel inserts nodes. Other clients use the built-in settings.",
+  "Stash 未单独选择时会沿用不含 .mrs 的 Mihomo 模板。Shadowrocket 可选 Mihomo 格式的模板。Loon 和 Quantumult X 使用内置设置。":
+    "Stash inherits the Mihomo template unless it uses .mrs files. Shadowrocket accepts Mihomo templates. Loon and Quantumult X use built-in settings.",
+  "未命中内置条目，仅显示兜底。客户端的远程规则或 IP 库可能改变结果。":
+    "No inline match. This is only the fallback. Client rule lists and IP databases may change the result.",
+  "该地区没有可用节点时回到「节点选择」。":
+    "If this region has no nodes, the group defaults to Node selection.",
+  "京东、抖音等国内服务直连，其他流量走代理。":
+    "Connect directly to Chinese services such as JD and Douyin. Proxy other traffic.",
+  "仅代理指定的服务和手动代理名单，其他流量直连。":
+    "Proxy only chosen services and manual proxy entries. Connect directly by default.",
+  "除局域网和手动例外外，全部走代理。服务策略已暂停。":
+    "Proxy everything except local traffic and manual overrides. Service policies are paused.",
+  "除手动例外外，全部直连。服务策略已暂停。":
+    "Connect directly except for manual overrides. Service policies are paused.",
+  "局域网始终直连，其次匹配手动例外。":
+    " Local traffic always connects directly. Manual overrides come next.",
+  "每行一个域名、IP 或 CIDR，共 500 条。域名包含子域，前缀 domain: 只匹配完整域名。用 # 写注释。":
+    "Enter one domain, IP or CIDR per line, up to 500 total. Domains include subdomains. Use domain: for an exact match and # for comments.",
+  "完整域名、更具体的子域或更小的网段优先。同一条规则不能放进两个名单。":
+    "Exact names, more specific subdomains and narrower networks take priority. Use each entry in only one list.",
+  "选择节点、自动测速或地区会生成独立策略组。地区缺少节点时回到「节点选择」。直连和拦截固定生效。":
+    "Node selection, auto select and regions create separate policy groups. Empty regions fall back to Node selection. Direct and Block are fixed.",
+  仅用随订阅下发的规则: "Use only rules included in the subscription",
+  "无法下载规则库时可开启。仅按内置域名和手动例外分流，未收录的国内网站可能走代理。":
+    "Use this if rule downloads fail. Only built-in domains and manual overrides apply. Unlisted Chinese sites may use the proxy.",
+  "以下设置适用于 Mihomo 和 sing-box 原生配置。客户端可能覆盖 DNS 设置。代理 DNS 通过「节点选择」访问。":
+    "The settings below apply to native Mihomo and sing-box profiles. Clients may override DNS. Proxy DNS uses Node selection.",
+  "未匹配的域名先解析，再按中国 IP 库判断是否直连。可能增加首次连接耗时。":
+    "Resolve unmatched domains and check the China IP list before routing. This can add latency to the first connection.",
+  "过滤代理 DNS 的 AAAA、HTTPS 和 SVCB 记录，直连仍可使用 IPv6。":
+    "Filter AAAA, HTTPS and SVCB records on proxy DNS. Direct connections can still use IPv6.",
+  "演示站仅提供「国内直连」默认设置下的三个快捷示例。":
+    "The demo supports only the three examples with the default Direct in China settings.",
   "每个订阅一个链接：选节点组、分流和链式代理，客户端自动识别格式":
     "One link per subscription: pick node groups, routing rules, and chained proxies with auto client detection",
   "节点组：从自建、导入的节点和订阅源里挑选，筛选、改名后给订阅用，多个订阅可以共用":

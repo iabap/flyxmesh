@@ -18,6 +18,7 @@ import (
 
 type instance struct {
 	req     ApplyRequest
+	pending *ApplyRequest     // saved at restart, not yet installed
 	binDir  string            // main binary directory
 	bins    map[string]string // "" = main binary, else extra name -> path
 	version string
@@ -90,19 +91,46 @@ func (m *Manager) Restore() {
 }
 
 func (m *Manager) restore() {
-	if b, err := os.ReadFile(m.statePath()); err == nil {
-		var reqs []ApplyRequest
-		if err := json.Unmarshal(b, &reqs); err != nil {
-			fmt.Printf("⚠️ 内核状态文件损坏: %v\n", err)
-		} else {
-			for _, req := range reqs {
-				if _, err := m.Apply(req); err != nil {
-					fmt.Printf("⚠️ 恢复内核 %s 失败: %v\n", req.Type, err)
-				}
-			}
+	m.restoreKernels()
+	m.restoreMux()
+}
+
+func (m *Manager) restoreKernels() {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	b, err := os.ReadFile(m.statePath())
+	if err != nil {
+		return
+	}
+	var reqs []ApplyRequest
+	if err := json.Unmarshal(b, &reqs); err != nil {
+		fmt.Printf("⚠️ 内核状态文件损坏: %v\n", err)
+		return
+	}
+
+	// Each successful apply rewrites state.json. Stage every valid request
+	// first, including entries whose download may fail. Only installed
+	// requests may contribute ports, marks or a reported config hash.
+	valid := make([]ApplyRequest, 0, len(reqs))
+	for _, req := range reqs {
+		if err := req.validate(); err != nil {
+			fmt.Printf("⚠️ 恢复内核 %s 失败: %v\n", req.Type, err)
+			continue
+		}
+		valid = append(valid, req)
+	}
+	m.mu.Lock()
+	for _, req := range valid {
+		if m.instances[req.Type] == nil {
+			m.instances[req.Type] = &instance{logs: &logRing{}, pending: &req}
 		}
 	}
-	m.restoreMux()
+	m.mu.Unlock()
+	for _, req := range valid {
+		if _, err := m.applyLocked(req); err != nil {
+			fmt.Printf("⚠️ 恢复内核 %s 失败: %v\n", req.Type, err)
+		}
+	}
 }
 
 func (m *Manager) restoreMux() {
@@ -152,7 +180,9 @@ func (m *Manager) persist() {
 	m.mu.Lock()
 	reqs := make([]ApplyRequest, 0, len(m.instances))
 	for _, inst := range m.instances {
-		if inst.req.Type != "" {
+		if inst.pending != nil {
+			reqs = append(reqs, *inst.pending)
+		} else if inst.req.Type != "" {
 			reqs = append(reqs, inst.req)
 		}
 	}
@@ -265,7 +295,11 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 	}
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
+	return m.applyLocked(req)
+}
 
+// applyLocked takes a validated request with applyMu held.
+func (m *Manager) applyLocked(req ApplyRequest) (State, error) {
 	m.mu.Lock()
 	inst := m.instances[req.Type]
 	if inst == nil {
@@ -320,6 +354,7 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 	}
 	prev := prevApply{req: inst.req, binDir: inst.binDir, bins: inst.bins, version: inst.version, files: prevFiles}
 	inst.req = req
+	inst.pending = nil
 	inst.binDir = binDir
 	inst.bins = bins
 	inst.err = ""
@@ -541,8 +576,19 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 		m.stopProcesses(inst)
 		m.mu.Lock()
 		inst.req.Enabled = false
+		if inst.pending != nil {
+			inst.pending.Enabled = false
+		}
 		m.mu.Unlock()
 	case "start", "restart":
+		if inst.pending != nil {
+			req := *inst.pending
+			req.Enabled = true
+			return m.applyLocked(req)
+		}
+		if inst.req.Type == "" {
+			return m.state(kernelType, false), fmt.Errorf("内核 %s 未部署", kernelType)
+		}
 		m.stopProcesses(inst)
 		m.mu.Lock()
 		inst.req.Enabled = true
@@ -558,7 +604,14 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 		return State{}, fmt.Errorf("未知操作: %s", action)
 	}
 	m.persist()
-	return m.state(kernelType, false), nil
+	st := m.state(kernelType, false)
+	if (action == "start" || action == "restart") && !st.Running {
+		if st.Error != "" {
+			return st, fmt.Errorf("内核启动失败: %s", st.Error)
+		}
+		return st, fmt.Errorf("内核启动失败")
+	}
+	return st, nil
 }
 
 func (m *Manager) state(kernelType string, withLogs bool) State {
@@ -570,6 +623,9 @@ func (m *Manager) state(kernelType string, withLogs bool) State {
 		return st
 	}
 	st.Enabled = inst.req.Enabled
+	if inst.pending != nil {
+		st.Enabled = inst.pending.Enabled
+	}
 	st.ConfigHash = inst.req.Hash
 	st.Version = inst.version
 	st.Error = inst.err

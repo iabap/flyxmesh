@@ -69,6 +69,10 @@ body {
   background: var(--canvas);
   font: 14px/1.5 "Twemoji Country Flags", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
 }
+/* The temporary hide expires even if the module cannot load. */
+:root:not([data-theme]) { color-scheme: light dark; }
+body.is-booting { animation: wait-for-theme 800ms step-end; }
+@keyframes wait-for-theme { from { visibility: hidden; background: Canvas; } }
 h1, h2, p, dl, dd { margin: 0; }
 h1 { font-size: 22px; font-weight: 600; line-height: 1.3; }
 h2 { font-size: 15px; font-weight: 650; line-height: 1.35; }
@@ -138,7 +142,7 @@ main button .icon { width: 15px; height: 15px; }
   flex-direction: column;
   min-height: 0;
   padding: 12px;
-  overflow-y: auto;
+  overflow: hidden;
   background: linear-gradient(165deg, color-mix(in srgb, var(--accent) 4%, var(--mica)), var(--mica) 55%);
   border-right: 1px solid var(--line);
 }
@@ -190,7 +194,8 @@ main button .icon { width: 15px; height: 15px; }
   0%, 40%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent); }
   68% { box-shadow: 0 0 0 5px transparent; }
 }
-.sidebar nav { display: grid; gap: 3px; margin-block: 12px 14px; }
+.sidebar nav { display: grid; gap: 3px; margin-block: 12px 14px; min-height: 0; overflow-y: auto; }
+.sidebar nav button:focus-visible { outline-offset: -2px; }
 .sidebar nav button { position: relative; justify-content: flex-start; gap: 9px; padding: 7px 9px 7px 12px; background: transparent; border-color: transparent; text-align: left; }
 .sidebar nav button[aria-selected="true"] { background: var(--wash); color: var(--accent); font-weight: 650; }
 .sidebar nav button[aria-selected="true"]::before { content: ""; position: absolute; inset: 8px auto 8px 0; width: 3px; border-radius: 4px; background: var(--accent); }
@@ -198,6 +203,9 @@ main button .icon { width: 15px; height: 15px; }
 .nav-count { margin-inline-start: auto; min-width: 23px; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, currentColor 9%, transparent); color: inherit; text-align: center; font-size: 11px; font-variant-numeric: tabular-nums; }
 .nav-count.update-badge { color: #fff; background: var(--accent); font-weight: 700; }
 .sidebar-controls {
+  position: sticky;
+  bottom: 0;
+  flex: none;
   display: grid;
   gap: 6px;
   margin-top: auto;
@@ -503,8 +511,9 @@ button.policy-test { min-width: 68px; }
 #live-pause[aria-pressed="true"] { border-color: var(--accent-line); background: var(--selected); color: var(--accent); }
 #live-note { margin: 0 12px 10px; }
 #live-filter { margin: 0 12px 8px; }
-#live-table { max-height: min(50vh, 440px); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); }
-#live-table table { min-width: 820px; table-layout: fixed; }
+#live-table { max-height: min(50vh, 440px); overflow-x: auto; overscroll-behavior-x: contain; border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); }
+#live-table table { min-width: 860px; table-layout: fixed; }
+#live-table .compact-chain { display: none; }
 #live-table th { white-space: nowrap; }
 #live-table th, #live-table td { padding: 9px 10px; min-width: 0; overflow-wrap: anywhere; }
 #live-table td { vertical-align: top; }
@@ -551,6 +560,7 @@ button.policy-test { min-width: 68px; }
 .feed-list { display: grid; gap: 10px; }
 .settings-stack { display: grid; gap: 12px; }
 .settings-card { display: grid; gap: 10px; padding: 14px 16px; }
+.settings-card .setting { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; border-bottom: 0; padding-block: 2px; }
 .settings-inline-form { padding-top: 2px; }
 .settings-details { padding-top: 10px; border-top: 1px solid var(--line); }
 .settings-details > p.small { margin: 8px 0; }
@@ -718,7 +728,33 @@ dialog form { display: grid; gap: 10px; }
 
 @media (min-width: 1080px) { .node-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 800px) { body { grid-template-columns: 193px minmax(0, 1fr); } }
-@media (max-width: 745px) { .workspace { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 745px), (max-height: 620px) { .workspace { grid-template-columns: minmax(0, 1fr); } }
+@media (max-height: 600px) {
+  .sidebar { padding: 6px; }
+  .sidebar nav { margin-block: 8px; }
+  .sidebar nav button { padding-block: 5px; min-height: 32px; }
+  .sidebar-controls { grid-template-columns: minmax(0, 1fr) auto; gap: 4px; padding: 5px 4px; }
+  .sidebar-controls .control-label { display: none; }
+  .sidebar-controls .segments { grid-column: 1 / -1; }
+  /* Keep the 2×2 engine grid: four labels cannot fit one row without truncation. */
+  #toggle { margin: 0; padding-inline: 2px; gap: 3px; font-size: 12px; }
+  .dock-actions button { padding-inline: 3px; font-size: 11px; }
+  .dock-actions .icon { display: none; }
+}
+/* The full five-column table needs ~1140px of window; below that fold the
+   policy chain into the actions cell instead of scrolling sideways. */
+@media (max-width: 1139px) {
+  #live-table { overflow-x: auto; }
+  #live-table table { min-width: 100%; }
+  #live-table th, #live-table td { padding: 8px 6px; font-size: 12px; white-space: normal; }
+  #live-table th:nth-child(1) { width: 27%; }
+  #live-table th:nth-child(2) { width: 17%; }
+  #live-table th:nth-child(3) { width: 20%; }
+  #live-table :is(th, td):nth-child(4) { display: none; }
+  #live-table th:nth-child(5) { width: 27%; }
+  #live-table .compact-chain { display: block; font-size: 11px; color: var(--muted); }
+  #live-table td .compact-chain { margin-top: 4px; }
+}
 @media (max-width: 900px) { .domain-trace-pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 680px) {
   button.policy-toggle { grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; row-gap: 3px; }
@@ -751,7 +787,7 @@ dialog form { display: grid; gap: 10px; }
   :focus-visible, button:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; }
+  *:not(.is-booting), *::before, *::after { animation: none !important; transition: none !important; }
 }
 
 #global-hotkeys { margin-top: 10px; }

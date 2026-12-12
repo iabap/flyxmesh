@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/netip"
+	"strconv"
 	"strings"
 )
 
@@ -21,8 +22,8 @@ type feedRulesResponse struct {
 	FeedID      string         `json:"feed_id,omitempty"`
 	FeedName    string         `json:"feed_name,omitempty"`
 	Source      string         `json:"source"`                 // "runtime", "feed", "none"
-	Fallback    string         `json:"fallback"`               // effective fallback for https/xray: "direct" or "proxy"
-	FeedDefault string         `json:"feed_default,omitempty"` // subscription MATCH/FINAL: "", "direct", "proxy"
+	Fallback    string         `json:"fallback"`               // effective fallback for https/xray: direct, proxy or reject
+	FeedDefault string         `json:"feed_default,omitempty"` // subscription MATCH/FINAL, if present
 	Unsupported int            `json:"unsupported"`
 	Rules       []feedRuleView `json:"rules"`
 }
@@ -148,16 +149,7 @@ func (a *app) feedRulesView(_ context.Context) (feedRulesResponse, error) {
 			}
 		}
 	}
-	switch cfg.RuleFallback {
-	case "proxy":
-		resp.Fallback = "proxy"
-	case "direct":
-		resp.Fallback = "direct"
-	default:
-		if resp.FeedDefault == "proxy" {
-			resp.Fallback = "proxy"
-		}
-	}
+	resp.Fallback = effectiveRuleFallback(cfg.RuleFallback, resp.FeedDefault)
 	return resp, nil
 }
 
@@ -217,12 +209,7 @@ func (a *app) xrayRuleConfig(c Config) (xrayNode, xrayPolicy, rules, feedRulesRe
 	if rows != nil {
 		view.Source = "feed"
 	}
-	switch {
-	case c.RuleFallback == "proxy", c.RuleFallback != "direct" && compiled.defaultProxy:
-		view.Fallback = "proxy"
-	case c.RuleFallback != "direct" && parsed.defaultAction == "reject":
-		view.Fallback = "reject"
-	}
+	view.Fallback = compiled.defaultAction
 	return active, policy, compiled, view
 }
 
@@ -256,9 +243,6 @@ func parseClashRules(rows []any, policy xrayPolicy, geo *xrayGeoData) parsedClas
 				if supported {
 					feedDefault = action
 					defaultTarget = target
-					if action == "reject" && len(policy.groups) == 0 {
-						feedDefault = "direct"
-					}
 				}
 			}
 			if !supported {
@@ -359,7 +343,8 @@ func parseSingboxFeedRules(body []byte) []feedRuleView {
 	}
 	rawRules, _ := route["rules"].([]any)
 	views := make([]feedRuleView, 0, len(rawRules)+1)
-	for _, entry := range rawRules {
+	ids := make(singboxRuleIDs)
+	for index, entry := range rawRules {
 		m, ok := entry.(map[string]any)
 		if !ok {
 			continue
@@ -390,7 +375,7 @@ func parseSingboxFeedRules(body []byte) []feedRuleView {
 			}
 		}
 		if !matched {
-			views = append(views, feedRuleView{Type: "RULE", Payload: "复合条件", Target: target, Action: action, Supported: true})
+			views = append(views, feedRuleView{Key: ids.key(m), Type: "RULE", Payload: "复合条件 #" + strconv.Itoa(index+1), Target: target, Action: action, Supported: true})
 		}
 	}
 	if final := stringField(route, "final"); final != "" {

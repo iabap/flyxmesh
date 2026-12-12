@@ -745,6 +745,21 @@ func FormatForUserAgent(ua string) string {
 	return FormatBase64
 }
 
+// SubscriptionTemplateSlot also handles Stash's compatible Mihomo fallback.
+// A template does not depend on built-in policy snapshots.
+func SubscriptionTemplateSlot(format string, opts SubOptions) string {
+	slot := templateFor(format)
+	if slot != "" && strings.TrimSpace(opts.Templates[slot]) != "" {
+		return slot
+	}
+	if format == FormatStash {
+		if tpl := opts.Templates[TemplateClash]; strings.TrimSpace(tpl) != "" && !clashTemplateUsesMRS(tpl) {
+			return TemplateClash
+		}
+	}
+	return ""
+}
+
 // Subscription renders every supported endpoint in the requested format and
 // returns the body with its content type.
 func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string, string, error) {
@@ -755,13 +770,9 @@ func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string,
 	}
 	// Stash reads Mihomo templates: without one of its own it takes the
 	// Mihomo template, unless that uses .mrs rule sets Stash cannot read.
-	if format == FormatStash && strings.TrimSpace(opts.Templates[TemplateStash]) == "" {
-		if tpl := opts.Templates[TemplateClash]; strings.TrimSpace(tpl) != "" && !clashTemplateUsesMRS(tpl) {
-			opts.Templates = mergeTemplates(opts.Templates, TemplateStash, tpl)
-		}
-	}
-	if slot := templateFor(format); slot != "" && strings.TrimSpace(opts.Templates[slot]) != "" {
-		tpl, kind := opts.Templates[slot], TemplateKindOf(slot)
+	if source := SubscriptionTemplateSlot(format, opts); source != "" {
+		slot := templateFor(format)
+		tpl, kind := opts.Templates[source], TemplateKindOf(slot)
 		endpoints = uniqueNamesExcept(withNotices(ApplySubOptions(endpoints, opts), opts), templateGroupNames(kind, tpl))
 		body, err := templateProfile(slot, tpl, endpoints, opts)
 		if err != nil {
@@ -771,7 +782,35 @@ func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string,
 			TemplateSingbox: "application/json; charset=utf-8", TemplateSurge: "text/plain; charset=utf-8"}[kind]
 		return body, contentType, nil
 	}
-	endpoints = uniqueNames(withNotices(ApplySubOptions(endpoints, opts), opts), opts.Rules)
+	// Xray pairs the nodes in the Base64 feed with the Clash policies by
+	// name. Reserve the same selector names even in the node-only feed.
+	if opts.Rules && opts.Routing != nil {
+		plan, err := opts.Routing.compile()
+		if err != nil {
+			return "", "", err
+		}
+		opts.plan = plan
+		// Browsers and subscription managers sometimes hide the engine UA.
+		// Explicit targets only affect built-in sing-box profiles.
+		if format == FormatSingbox {
+			switch opts.Routing.SingboxVersion {
+			case "1.12":
+				opts.SingboxSnell = false
+			case "1.14":
+				opts.SingboxSnell = true
+			}
+		}
+	}
+	var reserved []string
+	if opts.plan != nil {
+		if opts.Routing.Tailscale {
+			reserved = append(reserved, tailscaleEndpoint)
+		}
+		for _, s := range opts.plan.selectors {
+			reserved = append(reserved, s.name)
+		}
+	}
+	endpoints = uniqueNames(withNotices(ApplySubOptions(endpoints, opts), opts), opts.Rules, reserved...)
 	groups := opts.RegionGroups || opts.Rules
 	switch format {
 	case FormatBase64:
@@ -852,6 +891,12 @@ func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string,
 		}
 		rules := []string{"GEOIP,LAN,DIRECT", "FINAL,节点选择"}
 		if opts.Rules {
+			// Service selectors reference this group even without region matches.
+			auto := "自动选择 = select, DIRECT"
+			if len(names) > 0 {
+				auto = "自动选择 = url-test, " + strings.Join(names, ", ") + ", url=https://www.gstatic.com/generate_204, interval=300"
+			}
+			lines = append(lines, auto)
 			for _, g := range rulePolicyGroups(opts, regionNames) {
 				lines = append(lines, g.name+" = select, "+strings.Join(g.members, ", "))
 			}
@@ -942,12 +987,17 @@ func clashProfile(endpoints []Endpoint, withRegions bool, opts SubOptions, stash
 		{"log-level", "warning"},
 	}
 	if opts.Rules && !stash {
-		profile = append(profile, clashRuleSettings()...)
+		if opts.plan != nil {
+			profile = append(profile, smartClashSettings(opts)...)
+			profile = append(profile, opts.nativeClashSettings()...)
+		} else {
+			profile = append(profile, clashRuleSettings()...)
+		}
 	}
 	profile = append(profile,
 		yamlField{"proxies", proxies},
 		yamlField{"proxy-groups", append(groups, append(chainNodes, regionNodes...)...)})
-	if opts.Rules {
+	if len(providers) > 0 {
 		profile = append(profile, yamlField{"rule-providers", providers})
 	}
 	profile = append(profile, yamlField{"rules", rules})
@@ -1056,10 +1106,16 @@ func singboxProfile(endpoints []Endpoint, withRegions bool, opts SubOptions) (st
 		rules, sets, dns := singboxRules(opts)
 		route := cfg["route"].(map[string]interface{})
 		route["rules"] = append(route["rules"].([]interface{})[:2], rules...)
-		route["rule_set"] = sets
-		route["final"] = ruleFinalGroup
+		if len(sets) > 0 {
+			route["rule_set"] = sets
+		}
+		route["final"] = ruleTarget(opts.finalTarget(), "direct")
 		route["default_domain_resolver"] = "dns-local"
 		cfg["dns"] = dns
+		if opts.plan != nil {
+			cfg["experimental"] = obj{"cache_file": obj{"enabled": true}}
+			opts.applySingboxSettings(cfg, &wgEndpoints)
+		}
 	}
 	if len(wgEndpoints) > 0 {
 		cfg["endpoints"] = wgEndpoints
@@ -1074,8 +1130,8 @@ func singboxProfile(endpoints []Endpoint, withRegions bool, opts SubOptions) (st
 // uniqueNames suffixes duplicate endpoint names; Clash proxy names and
 // sing-box tags must be unique or the whole profile is rejected. With
 // rules, the rule groups' names are taken too.
-func uniqueNames(endpoints []Endpoint, rules bool) []Endpoint {
-	taken := []string{"节点选择", "自动选择"}
+func uniqueNames(endpoints []Endpoint, rules bool, extra ...string) []Endpoint {
+	taken := append([]string{"节点选择", "自动选择"}, extra...)
 	if rules {
 		taken = append(taken, ruleGroupNames()...)
 	}

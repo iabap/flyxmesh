@@ -73,7 +73,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/ios-v') || inputs.publish_release == true
+    if: github.event_name == 'push' || inputs.publish_release == true
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -138,3 +138,11 @@ jobs:
             gh release create "$tag" "$full" "$https" SHA256SUMS.txt --verify-tag --latest=false \
               --title "FlyxMesh iOS $VERSION" --notes-file "$RUNNER_TEMP/ios-release-notes.md"
           fi
+
+  update-manifest:
+    needs: [build, release]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/client-update-manifest.yml
+    with:
+      published_tag: ios-${{ needs.build.outputs.version }}

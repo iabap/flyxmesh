@@ -80,7 +80,10 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 		return nil, err
 	}
 	feed := c.clashFeed("singbox")
-	excluded := filterSingboxNodes(config, feed.ExcludeKeywords)
+	excluded, err := filterSingboxNodes(config, feed.ExcludeKeywords)
+	if err != nil {
+		return nil, err
+	}
 	config["log"] = map[string]any{"level": "warn"}
 	host := proxyListenHost(c.AllowLAN)
 	inbounds := []map[string]any{
@@ -163,11 +166,25 @@ func singboxRuntimeJSON(body []byte, c Config, controller, secret string) ([]byt
 	if tun {
 		route["auto_detect_interface"] = true
 	}
-	config["dns"] = map[string]any{
-		"servers": []map[string]any{{"type": "local", "tag": "dns-local"}},
-		"final":   "dns-local",
+	dns, _ := config["dns"].(map[string]any)
+	servers, _ := dns["servers"].([]any)
+	if !feed.UseSubscriptionDNS || len(servers) == 0 {
+		config["dns"] = map[string]any{
+			"servers": []map[string]any{{"type": "local", "tag": "dns-local"}},
+			"final":   "dns-local",
+		}
+		route["default_domain_resolver"] = "dns-local"
+	} else if route["default_domain_resolver"] == nil {
+		// Preserve system resolution for the proxy host. A default pointing
+		// back at a proxied DoH server would create a bootstrap loop.
+		bootstrap := "flyxmesh-bootstrap"
+		used := namedEntries(dns, "tag", "servers")
+		for used[bootstrap] {
+			bootstrap += "-"
+		}
+		dns["servers"] = append(servers, map[string]any{"type": "local", "tag": bootstrap})
+		route["default_domain_resolver"] = bootstrap
 	}
-	route["default_domain_resolver"] = "dns-local"
 	original, _ := route["rules"].([]any)
 	disabled := c.disabledRulesFor(feed)
 	original = filterSingboxRules(original, disabled, excluded, global)

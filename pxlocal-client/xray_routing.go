@@ -174,7 +174,7 @@ func newXrayRouting(c Config, p xrayPolicy, compiled rules) *xrayRouting {
 		if compiled.feedTarget != "" {
 			if name := p.targetName(compiled.feedTarget); name != "" {
 				r.fallback = r.resolve(name)
-			} else if compiled.defaultProxy {
+			} else if compiled.defaultAction == "proxy" {
 				r.fallback = r.resolve(p.main)
 			}
 		}

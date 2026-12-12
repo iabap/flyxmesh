@@ -16,7 +16,7 @@ import path from "node:path";
 const dir = path.resolve(process.argv[2] || "dist-demo");
 const BASE = "/flyx/demo/";
 // Admins' 监控 redirects to 节点, which is already on the list.
-const ADMIN_PAGES = ["dashboard", "node", "inbound", "relay", "forward", "tunnel", "subscription", "user", "panel-sharing", "config", "profile"];
+const ADMIN_PAGES = ["dashboard", "node", "inbound", "relay", "forward", "tunnel", "static-proxy", "static-proxy-bindings", "subscription", "user", "panel-sharing", "config", "profile"];
 const USER_PAGES = ["forward", "my-subscription", "profile"];
 const SETTLE_MS = 2500;
 
@@ -99,8 +99,9 @@ async function visit(role, route) {
   current = `${role} #/${route}`;
   await page("Page.navigate", { url: `${origin}${BASE}#/${route}` });
   await sleep(SETTLE_MS);
-  const state = await evaluate(`({ hash: location.hash, text: document.body.innerText.length })`);
-  if (!state.hash.startsWith(`#/${route}`)) problems.push(`${current}: ended up at ${state.hash} (signed out?)`);
+  const state = await evaluate(`({ hash: location.hash, text: document.body?.innerText.length ?? 0, ready: document.readyState })`);
+  if (!state || state.ready === "loading") problems.push(`${current}: page did not finish loading`);
+  else if (!state.hash.startsWith(`#/${route}`)) problems.push(`${current}: ended up at ${state.hash} (signed out?)`);
   else if (state.text < 40) problems.push(`${current}: blank page`);
 }
 

@@ -93,7 +93,7 @@ export default function StaticProxyBindingsPage() {
       try {
         const [bindRes, poolRes, srcRes] = await Promise.all([
           listStaticProxyBindings(),
-          listStaticProxies({ page: 1, pageSize: 500 }),
+          listStaticProxies(),
           getStaticProxyBindingSources(),
         ]);
 

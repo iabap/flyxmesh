@@ -41,6 +41,46 @@ func TestParseClashFeedRules(t *testing.T) {
 	}
 }
 
+func TestRejectFallbackWithoutGroups(t *testing.T) {
+	for _, kind := range []string{"MATCH", "FINAL"} {
+		t.Run(kind, func(t *testing.T) {
+			a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
+			feed := Feed{ID: uniqueID(), Name: "Example", Kind: "flyx"}
+			bodies := feedBodies{yaml: []byte("proxies: []\nrules:\n  - " + kind + ",REJECT\n"), base64: []byte(testXrayLink)}
+			if err := a.saveFeed(feed, bodies, []Profile{{Name: "Upstream", Host: "proxy.example", Port: 443}}, true, false); err != nil {
+				t.Fatal(err)
+			}
+			cfg, compiled := a.routing()
+			view, err := a.feedRulesView(t.Context())
+			if err != nil || view.Fallback != "reject" || view.FeedDefault != "reject" || compiled.decision("rule", "sample.example", nil).Action != "reject" {
+				t.Fatalf("HTTPS decision and view: %+v %v", view, err)
+			}
+			cfg.Engine, cfg.Mode = "xray", "rule"
+			node, _, compiled, view := a.xrayRuleConfig(cfg)
+			body, err := xrayRuntimeJSON(cfg, compiled, node, "")
+			runtime := decodeXrayRuntime(t, body, err)
+			routes := runtime.Routing.Rules
+			last := routes[len(routes)-1]
+			if view.Fallback != "reject" || last.Network != "tcp,udp" || last.OutboundTag != "reject" || !strings.Contains(string(body), "blackhole") {
+				t.Fatalf("Xray fallback: %+v %s", view, body)
+			}
+			if bin := os.Getenv("XRAY_TEST_BIN"); bin != "" {
+				checkCoreConfig(t, bin, body, "run", "-test", "-config")
+			}
+			for _, override := range []string{"direct", "proxy"} {
+				cfg.RuleFallback = override
+				if got := a.compileEffectiveRules(cfg).decision("rule", "sample.example", nil).Action; got != override {
+					t.Fatalf("override %q yielded %q", override, got)
+				}
+			}
+			cfg.RuleFallback, cfg.DisabledFeedRules = "auto", []string{kind + ","}
+			if got := a.compileEffectiveRules(cfg).decision("rule", "sample.example", nil).Action; got != "direct" {
+				t.Fatalf("disabled fallback: %s", got)
+			}
+		})
+	}
+}
+
 func TestImmediateFeedRulesViewAndCustomRulesAPI(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pxlocal.json")
 	cfg, err := loadConfig(path)

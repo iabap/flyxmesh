@@ -30,6 +30,39 @@ private val localSuffixes = listOf("local", "lan", "localhost", "home.arpa")
 private fun profileData(profile: ProxyProfile): JsonObject? = (profile.outboundJSON
     ?: profile.rawURI?.let { ShareURIParser.parse(it).outboundJSON })?.let { objectJson(unbase64(it)).also(::validateOutboundReferences) }
 
+private fun resolveRelay(profile: ProxyProfile, name: String, resolve: (String) -> String?): String =
+    requireNotNull(resolve(name)) { "节点 ${profile.name} 需要中转 $name，请检查订阅和节点过滤设置" }
+
+// Use the original groups. The UI substitutes DIRECT for empty groups, which
+// is unsafe when another node uses the group as its required dialer.
+fun AppConfig.validateRelayFilters(feed: SubscriptionFeed) {
+    val excluded = excludedNodeNames(feed)
+    if (excluded.isEmpty()) return
+    val retained = profiles.filter { it.feed == feed.id && it.name !in excluded }
+    for ((source, nodes) in retained.groupBy { it.source }) {
+        val groups = if (source == "clash") feed.clashGroups ?: feed.groups else feed.groups
+        val parents = mutableMapOf<String, MutableList<String>>()
+        val broken = mutableSetOf<String>()
+        for (group in groups) {
+            if (group.type == GroupKind.DIRECT) continue
+            val members = group.members.filterNot { it in excluded }
+            if (members.isEmpty() && group.members.isNotEmpty()) broken += group.name
+            for (member in members) parents.getOrPut(member) { mutableListOf() } += group.name
+        }
+        val pending = ArrayDeque(broken)
+        while (pending.isNotEmpty()) {
+            for (parent in parents[pending.removeFirst()].orEmpty()) if (broken.add(parent)) pending.addLast(parent)
+        }
+        for (node in nodes) {
+            val raw = profileData(node) ?: continue
+            val relay = raw.string("dialer-proxy") ?: raw.string("detour") ?: continue
+            require(relay !in excluded && relay !in broken) {
+                "无法过滤节点：${node.name} 需要中转 $relay，请保留中转或同时过滤该出口"
+            }
+        }
+    }
+}
+
 internal fun supportedGroups(original: List<PolicyGroup>, profiles: List<ProxyProfile>): List<PolicyGroup> {
     val live = profiles.map { it.name }.toSet() + NodeExclusions.builtins
     var groups = original
@@ -55,6 +88,7 @@ object MihomoConfigCompiler {
     fun compile(config: AppConfig, localPort: Int = config.settings.httpPort, controllerPort: Int,
                 secret: String, tunFd: Int? = null): CompiledConfig {
         require(localPort in 1..65535 && controllerPort in 1..65535 && secret.isNotBlank())
+        config.activeFeed?.let(config::validateRelayFilters)
         val nodes = config.profilesFor(ProxyEngine.MIHOMO)
         val groups = supportedGroups(config.groupsFor(ProxyEngine.MIHOMO).also(::validateGroupGraph), nodes)
         val tags = Tags(listOf("DIRECT", "REJECT", "REJECT-DROP", "GLOBAL", "COMPATIBLE", "PASS"))
@@ -98,6 +132,30 @@ object MihomoConfigCompiler {
             val label = if (type == RuleType.IP_CIDR && ':' in value) "IP-CIDR6" else type.label
             return "$label,$value,$target" + if (type == RuleType.IP_CIDR) ",no-resolve" else ""
         }
+        val native = config.activeFeed?.clashRouting?.takeIf { config.mode == RoutingMode.RULE && it.rules.isNotEmpty() }
+        var final = target(finalAction(config), config.activeFeed?.defaultTarget.takeIf { config.ruleFallback == RuleFallback.FEED })
+        val subscriptionRules = if (native != null) buildList {
+            val disabled = config.disabledFeedRuleSignatures
+            for (line in native.rules) {
+                val fields = clashFields(line)
+                val kind = fields.first().uppercase()
+                if (kind == "MATCH" || kind == "FINAL") {
+                    if (config.ruleFallback == RuleFallback.FEED && fields.size == 2) {
+                        final = if ("$kind," in disabled) "DIRECT" else resolve(fields[1]) ?: target(RuleAction.target(fields[1]), fields[1])
+                    }
+                    break
+                }
+                if (fields.size < 3) continue
+                val type = RuleType.parse(kind)
+                if ("$kind,${fields[1]}" in disabled || type != null && disabled.isNotEmpty() &&
+                    runCatching { ruleSignature(type, fields[1]) in disabled }.getOrDefault(false)) continue
+                val dest = fields[2]
+                fields[2] = resolve(dest) ?: target(RuleAction.target(dest), dest)
+                add(fields.joinToString(","))
+            }
+        } else config.enabledFeedRules().filter { it.type != RuleType.PROCESS_NAME }.map {
+            rule(it.type, normalizeRule(it.type, it.value), target(it.action, it.target))
+        }
         val rules = RuleEngine.lanRanges.map { rule(RuleType.IP_CIDR, it, "DIRECT") } +
             localSuffixes.map { "DOMAIN-SUFFIX,$it,DIRECT" } +
             bypassDomainRules(config.settings.proxyBypass).map { rule(it.first, it.second, "DIRECT") } +
@@ -106,18 +164,21 @@ object MihomoConfigCompiler {
                 RoutingMode.GLOBAL -> listOf("MATCH,$global")
                 RoutingMode.RULE -> activeRules(config).map {
                     rule(it.type, it.value, target(it.action, it.target.takeIf { config.activeFeed != null }))
-                } +
-                    config.enabledFeedRules().filter { it.type != RuleType.PROCESS_NAME }.map {
-                        rule(it.type, normalizeRule(it.type, it.value), target(it.action, it.target))
-                    } + "MATCH,${target(finalAction(config), config.activeFeed?.defaultTarget.takeIf { config.ruleFallback == RuleFallback.FEED })}"
+                } + subscriptionRules + "MATCH,$final"
             }
         val result = buildJsonObject {
             put("mixed-port", localPort); put("bind-address", "127.0.0.1"); put("allow-lan", false)
             put("external-controller", "127.0.0.1:$controllerPort"); put("secret", secret)
             put("mode", "rule"); put("log-level", "warning"); put("ipv6", true)
             putJsonObject("profile") { put("store-selected", true); put("store-fake-ip", false) }
-            put("proxies", JsonArray(nodes.map { outbound(it, proxyTags.getValue(it.id)) }))
+            put("proxies", JsonArray(nodes.map { outbound(it, proxyTags.getValue(it.id), ::resolve) }))
             put("proxy-groups", JsonArray(compiledGroups)); put("rules", strings(rules))
+            if (native != null && native.providers.isNotEmpty()) {
+                put("rule-providers", JsonObject(native.sanitizedProviders().mapValues { (_, provider) ->
+                    val name = provider.string("proxy") ?: return@mapValues provider
+                    JsonObject(provider + ("proxy" to JsonPrimitive(resolve(name) ?: preferred)))
+                }))
+            }
             if (tunFd != null) {
                 require(tunFd > 0)
                 putJsonObject("dns") {
@@ -143,12 +204,34 @@ object MihomoConfigCompiler {
         url?.let { put("url", it) }; interval?.let { put("interval", it) }; tolerance?.let { put("tolerance", it) }
     }
 
-    private fun outbound(input: ProxyProfile, tag: String): JsonObject {
+    // Logical conditions contain commas of their own. Only split top-level
+    // fields, keeping rule modifiers (e.g. no-resolve) intact.
+    private fun clashFields(line: String): MutableList<String> {
+        val fields = mutableListOf<String>()
+        var start = 0
+        var depth = 0
+        line.forEachIndexed { index, c ->
+            when (c) {
+                '(' -> depth++
+                ')' -> depth--
+                ',' -> if (depth == 0) {
+                    fields += line.substring(start, index).trim()
+                    start = index + 1
+                }
+            }
+        }
+        fields += line.substring(start).trim()
+        return fields
+    }
+
+    private fun outbound(input: ProxyProfile, tag: String, resolve: (String) -> String?): JsonObject {
         val profile = input.normalized()
         val raw = profileData(profile)
+        val relay = (raw?.string("dialer-proxy") ?: raw?.string("detour"))?.takeIf(String::isNotBlank)
+            ?.let { resolveRelay(profile, it, resolve) }
         if (profile.source == "clash" && raw?.string("server") != null && "server_port" !in raw) {
-            // A source device's interface name and local dialer cannot be applied on Android.
-            return JsonObject(raw.filterKeys { it !in setOf("interface-name", "routing-mark", "dialer-proxy") } +
+            return JsonObject(raw.filterKeys { it !in setOf("interface-name", "routing-mark") } +
+                (relay?.let { mapOf("dialer-proxy" to JsonPrimitive(it)) } ?: emptyMap()) +
                 ("name" to JsonPrimitive(tag)) + ("server" to JsonPrimitive(profile.upstreamIP.ifBlank { profile.host })) +
                 ("port" to JsonPrimitive(profile.port)) +
                 if (profile.sni.isNotBlank() || profile.upstreamIP.isNotBlank() && profile.protocolName == "https") {
@@ -162,6 +245,7 @@ object MihomoConfigCompiler {
         val kind = when (profile.protocolName) { "https" -> "http"; "socks" -> "socks5"; "shadowsocks" -> "ss"; else -> profile.protocolName }
         return buildJsonObject {
             put("name", tag); put("type", kind); put("server", profile.upstreamIP.ifBlank { profile.host }); put("port", profile.port)
+            relay?.let { put("dialer-proxy", it) }
             put("udp", kind != "http")
             if (kind == "http" || kind == "socks5") {
                 if (profile.username.isNotEmpty()) { put("username", profile.username); put("password", profile.password) }
@@ -222,6 +306,7 @@ object SingboxConfigCompiler {
             root.obj("route")?.let(::validateOutboundReferences)
             root.obj("dns")?.let(::validateOutboundReferences)
         } }
+        config.activeFeed?.let(config::validateRelayFilters)
         val nodes = config.profilesFor(ProxyEngine.SINGBOX)
         val groups = supportedGroups(config.groupsFor(ProxyEngine.SINGBOX).also(::validateGroupGraph), nodes)
         val tags = Tags()
@@ -344,6 +429,32 @@ object SingboxConfigCompiler {
 
     fun outboundJSON(profile: ProxyProfile): String = outbound(profile, "proxy").toString()
 
+    // A single outbound cannot be probed in isolation if it requires a
+    // relay. Resolve only its selected chain for the temporary probe.
+    fun diagnosticOutbounds(config: AppConfig, profile: ProxyProfile): String {
+        val nodes = config.profilesFor(ProxyEngine.SINGBOX).associateBy { it.name }
+        val groups = config.groupsFor(ProxyEngine.SINGBOX).associateBy { it.name }
+        val entries = mutableListOf<JsonObject>()
+        val visited = mutableSetOf<String>()
+        fun add(node: ProxyProfile, tag: String) {
+            require(visited.add(node.id) && visited.size <= 32) { "中转链路循环或过长" }
+            entries += outbound(node, tag) { relay ->
+                val group = groups[relay]
+                val member = if (group == null) relay else config.resolvedMember(group, emptyMap())
+                    ?: group.members.firstOrNull()
+                val nextTag = "hop-${visited.size}"
+                when {
+                    member in listOf("DIRECT", "COMPATIBLE", "PASS") -> entries += named("direct", nextTag)
+                    member != null && member in nodes -> add(nodes.getValue(member), nextTag)
+                    else -> return@outbound null
+                }
+                nextTag
+            }
+        }
+        add(profile, "proxy")
+        return JsonArray(entries).toString()
+    }
+
     internal fun outbound(input: ProxyProfile, tag: String, resolve: (String) -> String? = { null }): JsonObject {
         val profile = input.normalized()
         val original = profileData(profile)
@@ -353,12 +464,14 @@ object SingboxConfigCompiler {
         return buildJsonObject {
             raw?.filterKeys { it !in setOf("tag", "server", "server_port", "tls", "detour", "bind_interface", "routing_mark") }
                 ?.forEach { (key, value) -> put(key, value) }
-            raw?.string("detour")?.let(resolve)?.let { put("detour", it) }
+            raw?.string("detour")?.takeIf(String::isNotBlank)?.let { put("detour", resolveRelay(profile, it, resolve)) }
             put("tag", tag)
             put("type", raw?.string("type") ?: when (profile.protocolName) {
                 "https" -> "http"; "socks5" -> "socks"; "ss" -> "shadowsocks"; else -> profile.protocolName
             })
-            put("server", profile.upstreamIP.ifBlank { profile.host }); put("server_port", profile.port)
+            if (profile.source != "singbox" || raw?.string("detour") == null || "server" in raw || "server_port" in raw) {
+                put("server", profile.upstreamIP.ifBlank { profile.host }); put("server_port", profile.port)
+            }
             if (profile.protocolName in ProxyProfile.simpleProtocols) {
                 if (profile.username.isNotEmpty()) { put("username", profile.username); put("password", profile.password) }
                 if (profile.protocolName.startsWith("socks")) put("version", "5")
@@ -378,6 +491,7 @@ object SingboxConfigCompiler {
     private fun clashToSingbox(profile: ProxyProfile, raw: JsonObject) = buildJsonObject {
         val kind = when (profile.protocolName) { "https" -> "http"; "socks5" -> "socks"; "ss" -> "shadowsocks"; else -> profile.protocolName }
         put("type", kind)
+        raw["dialer-proxy"]?.let { put("detour", it) }
         for (key in listOf("uuid", "password", "flow", "plugin")) raw[key]?.let { put(key, it) }
         if (kind in setOf("vmess", "shadowsocks")) raw["cipher"]?.let { put(if (kind == "vmess") "security" else "method", it) }
         raw["alterId"]?.let { put("alter_id", it) }
@@ -430,7 +544,7 @@ object XrayConfigCompiler {
             if (name in setOf("REJECT", "REJECT-DROP")) return "reject"
             val group = groups[name] ?: return byName[name]
             if (group.type == GroupKind.DIRECT) return "direct"
-            val pinned = listOfNotNull(config.xrayGroups[name], config.groupSelections[name], group.current)
+            val pinned = listOfNotNull(config.groupSelections[name], group.current)
                 .firstOrNull { it in group.members }
             return (listOfNotNull(pinned) + group.members).firstNotNullOfOrNull { selection(it, path + name) }
         }

@@ -304,7 +304,7 @@ func (a *app) controlHandlerWithMatrix(host, token string, quit func(), env matr
 		}
 		if action == "action" {
 			switch input.Action {
-			case "interrupt-on-switch", "feed-filter", "toggle-feed-rule":
+			case "interrupt-on-switch", "feed-filter", "toggle-feed-rule", "feed-dns":
 				action = input.Action
 			}
 		}
@@ -521,6 +521,16 @@ func (a *app) actionContext(ctx context.Context, action string, input actionInpu
 			c.AutoFailover = input.Enabled
 		case "interrupt-on-switch":
 			c.InterruptOnSwitch = input.Enabled
+		case "feed-dns":
+			if !supportsTUN(c.Engine) {
+				return errors.New("使用订阅 DNS 需要 Mihomo 或 sing-box")
+			}
+			feed := c.clashFeed(c.Engine)
+			if feed.ID == "" || feed.ID != input.ID {
+				return errors.New("当前订阅已变更，请重新选择")
+			}
+			feed.UseSubscriptionDNS = input.Enabled
+			c.storeFeed(feed)
 		case "feed-filter":
 			feed, ok := c.feed(input.ID)
 			if !ok {

@@ -132,6 +132,64 @@ func TestCheckUpdatesHTTP(t *testing.T) {
 	}
 }
 
+func TestCheckUpdatesRechecksStaleManifest(t *testing.T) {
+	oldEndpoints, oldManifest, oldVersion := updateEndpoints, updateManifestURL, appVersion
+	t.Cleanup(func() {
+		updateEndpoints, updateManifestURL, appVersion = oldEndpoints, oldManifest, oldVersion
+	})
+	appVersion = "v1.0.0"
+	for _, tc := range []struct {
+		name, generated, release, want string
+		checkRelease                   bool
+	}{
+		{"stale", "2024-01-01T00:00:00Z", "client-v1.2.0", "v1.2.0", true},
+		{"unknown age", "", "client-v1.2.0", "v1.2.0", true},
+		{"release unavailable", "invalid", "", "v1.1.0", true},
+		{"older release", "", "client-v1.0.0", "v1.1.0", true},
+		{"fresh", time.Now().UTC().Format(time.RFC3339), "client-v1.2.0", "v1.1.0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/updates.json":
+					sendJSON(w, updateManifest{Schema: 1, GeneratedAt: tc.generated, Desktop: &manifestPlatform{
+						Version: "v1.1.0", ReleaseURL: "https://github.com/old", Notes: "old",
+						Assets: map[string]manifestAsset{desktopAssetKey(): {URL: "https://github.com/old.zip", SHA256: strings.Repeat("a", 64), Size: 10}},
+					}})
+				case "/flyxmesh":
+					calls.Add(1)
+					if tc.release == "" {
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					sendJSON(w, []githubRelease{{Tag: "client-v9.0.0-rc.1"}, {Tag: "client-v0.9.0"}, {Tag: tc.release}})
+				default:
+					sendJSON(w, githubRelease{Tag: "v1.0.0"})
+				}
+			}))
+			defer srv.Close()
+			updateEndpoints = map[string]string{}
+			for k := range oldEndpoints {
+				updateEndpoints[k] = srv.URL + "/" + k
+			}
+			updateManifestURL = srv.URL + "/updates.json"
+			a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "pxlocal.json")}
+			item := a.checkUpdates(t.Context()).Items[0]
+			if item.Error != "" || item.Latest != tc.want || !item.HasUpdate || (calls.Load() > 0) != tc.checkRelease {
+				t.Fatalf("result %+v (release checks %d)", item, calls.Load())
+			}
+			if tc.want == "v1.2.0" {
+				if item.DownloadURL != "" || item.CanInstall || item.SHA256 != "" || item.Notes != "" || item.Size != 0 || item.URL != releasePage("flyxmesh") {
+					t.Fatalf("mixed release with stale metadata: %+v", item)
+				}
+			} else if item.SHA256 == "" || item.Notes != "old" {
+				t.Fatalf("lost usable manifest: %+v", item)
+			}
+		})
+	}
+}
+
 func TestOpenReleaseWhitelist(t *testing.T) {
 	handler := (&app{}).controlHandler("local.test", "token", func() {})
 	if w := updateTestRequest(handler, http.MethodPost, "/api/open-release", `{"id":"mihomo"}`, false); w.Code != http.StatusUnauthorized {

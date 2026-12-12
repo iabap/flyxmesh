@@ -16,7 +16,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import urllib.request
 
 DEFAULT_REPO = "iabap/flyxmesh"
 MANIFEST_TAG = "updates-manifest"
@@ -53,21 +52,27 @@ def parse_sha256sums(text: str) -> dict[str, str]:
 
 
 def fetch_releases(repo: str) -> list[dict]:
-    raw = run_gh("api", f"repos/{repo}/releases?per_page=100")
-    return json.loads(raw)
+    # Infrequently released platforms can fall off the first page.
+    raw = run_gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100")
+    return [release for page in json.loads(raw) for release in page]
+
+
+def stable_release(rel: dict, prefix: str) -> bool:
+    tag = rel.get("tag_name", "")
+    return (
+        not rel.get("draft")
+        and not rel.get("prerelease")
+        and tag.startswith(prefix)
+        and re.fullmatch(r"v\d+\.\d+\.\d+", tag[len(prefix):]) is not None
+    )
 
 
 def select_latest(releases: list[dict], prefix: str) -> dict | None:
     candidates: list[tuple[tuple[int, int, int, int, str], dict]] = []
     for rel in releases:
-        if rel.get("draft") or rel.get("prerelease"):
+        if not stable_release(rel, prefix):
             continue
-        tag = rel.get("tag_name", "")
-        if not tag.startswith(prefix):
-            continue
-        ver = tag[len(prefix) :]
-        if not SEMVER_RE.match(ver):
-            continue
+        ver = rel["tag_name"][len(prefix) :]
         candidates.append((semver_key(ver), rel))
     if not candidates:
         return None
@@ -85,10 +90,16 @@ def extract_assets(repo: str, rel: dict, mapping: dict[str, str]) -> dict[str, d
         asset = by_name.get(filename)
         if not asset:
             continue
+        checksum = sums.get(filename, "")
+        digest = (asset.get("digest") or "").lower()
+        if re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            if checksum and digest != f"sha256:{checksum}":
+                raise ValueError(f"Checksum mismatch for {filename}")
+            checksum = digest.removeprefix("sha256:")
         result[key] = {
             "name": filename,
             "url": asset["browser_download_url"],
-            "sha256": sums.get(filename, ""),
+            "sha256": checksum,
             "size": asset.get("size", 0),
         }
     return result
@@ -182,10 +193,7 @@ def build_manifest(
     ios_releases = [
         (semver_key(rel["tag_name"].removeprefix("ios-")), rel)
         for rel in releases
-        if not rel.get("draft")
-        and not rel.get("prerelease")
-        and rel.get("tag_name", "").startswith("ios-")
-        and SEMVER_RE.match(rel["tag_name"].removeprefix("ios-"))
+        if stable_release(rel, "ios-")
     ]
     ios_releases.sort(key=lambda item: item[0], reverse=True)
     for _, rel in ios_releases[:8]:
@@ -241,6 +249,51 @@ def build_manifest(
     return manifest, altstore
 
 
+def keep_build_numbers(repo: str, manifest: dict, releases: list[dict]) -> None:
+    # The optional numbers come from manual builds, not the release API.
+    # Never transfer them across versions or overwrite explicit CLI values.
+    rolling = next((r for r in releases if r.get("tag_name") == MANIFEST_TAG), None)
+    asset = next((a for a in (rolling or {}).get("assets", []) if a["name"] == "updates.json"), None)
+    if not asset:
+        return
+    try:
+        previous = json.loads(fetch_asset_text(repo, asset["id"]))
+    except json.JSONDecodeError:
+        return
+    if not isinstance(previous, dict):
+        return
+    for platform, field in (("ios", "build_number"), ("android", "version_code")):
+        current = manifest.get(platform)
+        old = previous.get(platform)
+        if not current or not isinstance(old, dict) or current["tag"] != old.get("tag"):
+            continue
+        if type(old.get(field)) is int and old[field] > 0:
+            current.setdefault(field, old[field])
+
+
+def validate_manifest(manifest: dict, releases: list[dict], required_tag: str) -> None:
+    prefix = required_tag.split("-", 1)[0] + "-"
+    if prefix not in ("client-", "android-", "ios-") or not any(
+        rel.get("tag_name") == required_tag and stable_release(rel, prefix) for rel in releases
+    ):
+        raise ValueError(f"Stable release not found: {required_tag}")
+    # Rebuild all platforms under the same lock. Do not replace the shared
+    # manifest while a concurrent release is missing packages or checksums.
+    for platform, prefix, count in (("desktop", "client-", 6), ("android", "android-", 3), ("ios", "ios-", 2)):
+        latest = select_latest(releases, prefix)
+        if not latest:
+            continue
+        entry = manifest.get(platform)
+        if not entry or entry["tag"] != latest["tag_name"]:
+            raise ValueError(f"Missing release: {latest['tag_name']}")
+        if len(entry["assets"]) != count:
+            raise ValueError(f"Incomplete asset set for {entry['tag']}")
+        for asset in entry["assets"].values():
+            expected = f"https://github.com/{manifest['repository']}/releases/download/{entry['tag']}/{asset['name']}"
+            if asset["url"] != expected or asset["size"] <= 0 or not re.fullmatch(r"[0-9a-f]{64}", asset["sha256"]):
+                raise ValueError(f"Invalid asset metadata for {asset['name']}")
+
+
 def publish_release(repo: str, manifest_path: Path, altstore_path: Path) -> None:
     check = subprocess.run(
         ["gh", "release", "view", MANIFEST_TAG, "--repo", repo],
@@ -280,6 +333,7 @@ def publish_release(repo: str, manifest_path: Path, altstore_path: Path) -> None
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repository (owner/name)")
+    parser.add_argument("--require-tag", help="Validate packages and require this published stable release")
     parser.add_argument("--output-dir", type=Path, help="Directory to write updates.json and altstore-source.json")
     parser.add_argument("--android-version-code", type=int, help="Optional Android versionCode for latest release")
     parser.add_argument("--ios-build-number", type=int, help="Optional iOS CFBundleVersion for latest release")
@@ -293,6 +347,10 @@ def main() -> int:
         android_version_code=args.android_version_code,
         ios_build_number=args.ios_build_number,
     )
+    if args.require_tag:
+        validate_manifest(manifest, releases, args.require_tag)
+    if args.publish or args.require_tag:
+        keep_build_numbers(args.repo, manifest, releases)
 
     if args.output_dir:
         out_dir = args.output_dir

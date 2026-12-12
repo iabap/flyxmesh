@@ -44,11 +44,23 @@ func newCleanupAgent(t *testing.T) *cleanupAgent {
 
 func newCleanupAgentWithReply(t *testing.T, reply func(cleanupAgentCommand) ws.CommandResult) *cleanupAgent {
 	t.Helper()
+	return newCleanupAgentConfigured(t, reply, nil)
+}
+
+// Register test-local callbacks before the WebSocket can start writing node
+// state. Leave them in place until this test's database closes.
+func newCleanupAgentConfigured(t *testing.T, reply func(cleanupAgentCommand) ws.CommandResult, configure func(*gorm.DB) error) *cleanupAgent {
+	t.Helper()
 	r, err := repo.Open(filepath.Join(t.TempDir(), "cleanup.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.Close() })
+	if configure != nil {
+		if err := configure(r.DB()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const secret = "cleanup-regression-node"
 	if err := r.DB().Create(&model.Node{ID: 1, Name: "relay", Secret: secret, ServerIP: "127.0.0.1", Port: "30000", Status: 1}).Error; err != nil {
 		t.Fatal(err)

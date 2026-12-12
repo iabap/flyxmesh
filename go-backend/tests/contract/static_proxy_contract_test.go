@@ -42,6 +42,47 @@ func callHandlerMuxPOST(t *testing.T, mux http.Handler, path string, payload int
 	return reply
 }
 
+func TestStaticProxyListIncludesOlderEntriesBeyondFirstPage(t *testing.T) {
+	r, err := repo.Open(t.TempDir() + "/sp-pool.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	mux := http.NewServeMux()
+	handler.New(r, "contract-test-jwt-secret").Register(mux)
+	now := time.Now().UnixMilli()
+	rows := make([]*model.StaticProxy, 501)
+	for i := range rows {
+		rows[i] = &model.StaticProxy{
+			Name: fmt.Sprintf("proxy-%03d", i), Protocol: "socks5", Host: "192.0.2.1",
+			Port: 1080, Enabled: true, Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}
+	}
+	if err := r.CreateStaticProxiesTx(rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body  map[string]int
+		count int
+		last  string
+	}{
+		{map[string]int{}, 501, "proxy-000"},
+		{map[string]int{"page": 1, "pageSize": 500}, 500, "proxy-001"},
+		{map[string]int{"page": 2, "pageSize": 500}, 1, "proxy-000"},
+	} {
+		res := callHandlerMuxPOST(t, mux, "/api/v1/static-proxy/list", tc.body)
+		if res.Code != 0 {
+			t.Fatal(res.Msg)
+		}
+		data := res.Data.(map[string]interface{})
+		items := data["items"].([]interface{})
+		if data["total"] != float64(len(rows)) || len(items) != tc.count ||
+			items[len(items)-1].(map[string]interface{})["name"] != tc.last {
+			t.Fatalf("filter %v: total=%v count=%d, expected %d ending in %s", tc.body, data["total"], len(items), tc.count, tc.last)
+		}
+	}
+}
+
 func TestStaticProxyEndToEndRebindSubscriptionAndRedaction(t *testing.T) {
 	r, err := repo.Open(t.TempDir() + "/sp-contract.db")
 	if err != nil {
@@ -229,6 +270,32 @@ func TestStaticProxyEndToEndRebindSubscriptionAndRedaction(t *testing.T) {
 		t.Fatal("group save did not create a new group")
 	}
 
+	preview := func(groupID int64, fields map[string]interface{}, want int) {
+		t.Helper()
+		fields["groupIds"] = []int64{groupID}
+		reply := callHandlerMuxPOST(t, mux, "/api/v1/subscription/preview", fields)
+		if reply.Code != 0 {
+			t.Fatalf("preview failed: %+v", reply)
+		}
+		data := reply.Data.(map[string]interface{})
+		if int(data["total"].(float64)) != want || len(data["items"].([]interface{})) != want {
+			t.Fatalf("preview fields=%v want %d static nodes, got %v", fields, want, data)
+		}
+		body, _ := json.Marshal(data)
+		for _, forbidden := range []string{sub.UUID, sub.Password, "203.0.113.10", "upUserA", "upPassSecretA"} {
+			if strings.Contains(string(body), forbidden) {
+				t.Errorf("preview exposed private subscription data: %s", body)
+			}
+		}
+	}
+	preview(group.ID, map[string]interface{}{}, 2)
+	preview(staticGroupID, map[string]interface{}{"id": sub.ID, "enabled": true}, 1)
+	for _, fields := range []map[string]interface{}{
+		{"enabled": false}, {"expireTime": now - 1}, {"trafficLimit": 1}, {"maxOnlineIps": 1},
+	} {
+		preview(group.ID, fields, 0)
+	}
+
 	for _, format := range []string{"base64", "clash", "singbox", "surge"} {
 		body := fetchSub("/api/v1/open_api/sub/" + sub.Token + "?format=" + format)
 		if format == "base64" {
@@ -285,6 +352,13 @@ func TestStaticProxyEndToEndRebindSubscriptionAndRedaction(t *testing.T) {
 	}
 
 	// Enable TrafficLimit on CustomerSub -> derived static binding credentials MUST be revoked.
+	sub.MaxOnlineIPs = 1
+	if err := r.SaveSubscription(sub); err != nil {
+		t.Fatal(err)
+	}
+	preview(group.ID, map[string]interface{}{"id": sub.ID}, 0)
+	preview(group.ID, map[string]interface{}{"id": sub.ID, "maxOnlineIps": 0}, 2)
+	sub.MaxOnlineIPs = 0
 	sub.TrafficLimit = 1024 * 1024
 	if err := r.SaveSubscription(sub); err != nil {
 		t.Fatal(err)

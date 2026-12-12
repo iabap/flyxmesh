@@ -475,16 +475,31 @@ func (h *Handler) kernelControl(w http.ResponseWriter, r *http.Request) {
 		_ = h.syncNodePortMuxIfEnabled(k.NodeID)
 	case "restart":
 		unlock := lockKernelApply(k.ID)
-		_, err := h.sendNodeCommandWithTimeout(k.NodeID, "KernelControl", map[string]interface{}{
+		res, err := h.sendNodeCommandWithTimeout(k.NodeID, "KernelControl", map[string]interface{}{
 			"type": k.KernelType, "action": "restart",
 		}, kernelCommandTimeout, false, false)
-		unlock()
+		// Older agents can acknowledge the command even when the startup
+		// probe failed. A bare acknowledgement has no running field.
+		running, reported := res.Data["running"].(bool)
+		detail, _ := res.Data["error"].(string)
+		failed := (reported && !running) || strings.TrimSpace(detail) != ""
+		if failed && err == nil {
+			err = errors.New(firstNonEmpty(strings.TrimSpace(detail), "内核重启后未运行"))
+		}
 		if err != nil {
 			// [CUSTOM:static-proxy] START
-			response.WriteJSON(w, response.ErrDefault(h.sanitizeStaticProxyKernelMessage(k.ID, err.Error())))
+			msg := h.sanitizeStaticProxyKernelMessage(k.ID, err.Error())
+			if failed {
+				_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
+					"status": kernelStatusError, "last_error": msg, "updated_time": time.Now().UnixMilli(),
+				})
+			}
+			unlock()
+			response.WriteJSON(w, response.ErrDefault(msg))
 			// [CUSTOM:static-proxy] END
 			return
 		}
+		unlock()
 		h.refreshNodeKernelStatus(k.NodeID)
 	case "remove":
 		unlock := lockKernelApply(k.ID)

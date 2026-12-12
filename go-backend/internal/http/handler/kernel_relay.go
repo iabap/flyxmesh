@@ -724,7 +724,15 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 	} else {
 		p := parsePipeline(sub.Options)
 		opts := h.subOptions(p)
+		if p.Rules && format != kernel.FormatPxLocal && kernel.SubscriptionTemplateSlot(format, opts) == "" {
+			opts.Routing, err = h.resolveRouting(p)
+			if err != nil {
+				http.Error(w, "订阅分流方案暂不可用，请联系管理员", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		opts.ProfileName = sub.Name
+		opts.ControllerSecret = routingControllerSecret(sub.Token)
 		opts.SingboxSnell = kernel.SingboxClientHasSnell(r.UserAgent())
 		if p.InfoNodes {
 			opts.Notices = kernel.InfoNotices(sub.ExpireTime, up+down, total)

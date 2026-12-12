@@ -269,6 +269,8 @@ func autoMigrateModels(db *gorm.DB) error {
 		&model.SubscriptionPullLog{},
 		&model.NodeTraffic{},
 		&model.RemoteSource{},
+		&model.RoutingProfile{},
+		&model.RuleLibrary{},
 		&model.SubscriptionTemplate{},
 		&model.NodeGroup{},
 		&model.NodeLatencySample{},

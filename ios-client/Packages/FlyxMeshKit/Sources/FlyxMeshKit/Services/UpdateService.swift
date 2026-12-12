@@ -49,7 +49,7 @@ public struct AppUpdateInfo: Equatable, Sendable {
 public struct UpdateService: Sendable {
     public static let defaultManifestURL = URL(string: "https://github.com/iabap/flyxmesh/releases/download/updates-manifest/updates.json")!
     public static let defaultAltStoreSourceURL = URL(string: "https://github.com/iabap/flyxmesh/releases/download/updates-manifest/altstore-source.json")!
-    public static let defaultReleasesAPIURL = URL(string: "https://api.github.com/repos/iabap/flyxmesh/releases?per_page=30")!
+    public static let defaultReleasesAPIURL = URL(string: "https://api.github.com/repos/iabap/flyxmesh/releases?per_page=100")!
     public static let defaultReleasesPageURL = URL(string: "https://github.com/iabap/flyxmesh/releases")!
 
     public init() {}
@@ -83,8 +83,12 @@ public struct UpdateService: Sendable {
     }
 
     public static func parseIOSManifest(_ data: Data, hasCore: Bool, manifestURL: URL = defaultManifestURL) -> AppUpdateInfo? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let ios = root["ios"] as? [String: Any],
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return parseIOSManifest(root, hasCore: hasCore, manifestURL: manifestURL)
+    }
+
+    private static func parseIOSManifest(_ root: [String: Any], hasCore: Bool, manifestURL: URL) -> AppUpdateInfo? {
+        guard let ios = root["ios"] as? [String: Any],
               let version = ios["version"] as? String, parseSemVer(version) != nil else { return nil }
         let buildNumber = ios["build_number"] as? Int
         let releaseURL = (ios["release_url"] as? String).flatMap(URL.init(string:)) ?? defaultReleasesPageURL
@@ -101,11 +105,13 @@ public struct UpdateService: Sendable {
 
     public static func parseGitHubIOSReleases(_ data: Data, hasCore: Bool) -> AppUpdateInfo? {
         guard let releases = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
+        var best: AppUpdateInfo?
         for rel in releases {
             if rel["draft"] as? Bool == true || rel["prerelease"] as? Bool == true { continue }
             guard let tag = rel["tag_name"] as? String, tag.hasPrefix("ios-v") else { continue }
             let version = String(tag.dropFirst("ios-".count))
-            guard parseSemVer(version) != nil else { continue }
+            guard parseSemVer(version)?.prerelease.isEmpty == true else { continue }
+            if let best, compareVersion(current: best.version, latest: version) >= 0 { continue }
             let releaseURL = (rel["html_url"] as? String).flatMap(URL.init(string:)) ?? defaultReleasesPageURL
             let notes = (rel["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let assets = rel["assets"] as? [[String: Any]] ?? []
@@ -114,10 +120,10 @@ public struct UpdateService: Sendable {
             let ipaURL = (asset?["browser_download_url"] as? String).flatMap(URL.init(string:))
                 .flatMap { isTrustedURL($0) ? $0 : nil }
             let size = (asset?["size"] as? NSNumber)?.int64Value ?? 0
-            return AppUpdateInfo(version: version, buildNumber: nil, releaseURL: releaseURL,
+            best = AppUpdateInfo(version: version, buildNumber: nil, releaseURL: releaseURL,
                                  notes: notes, ipaURL: ipaURL, altStoreSourceURL: defaultAltStoreSourceURL, size: size)
         }
-        return nil
+        return best
     }
 
     public func checkForUpdates(hasCore: Bool, manifestURL: URL = defaultManifestURL) async throws -> AppUpdateInfo? {
@@ -127,12 +133,33 @@ public struct UpdateService: Sendable {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
-        if let data = try? await fetch(session: session, url: manifestURL),
-           let info = Self.parseIOSManifest(data, hasCore: hasCore, manifestURL: manifestURL) {
-            return info
+        let data = try? await fetch(session: session, url: manifestURL)
+        return try await Self.resolveUpdate(data, hasCore: hasCore, manifestURL: manifestURL) {
+            try await fetch(session: session, url: Self.defaultReleasesAPIURL)
         }
-        let releasesData = try await fetch(session: session, url: Self.defaultReleasesAPIURL)
-        return Self.parseGitHubIOSReleases(releasesData, hasCore: hasCore)
+    }
+
+    static func resolveUpdate(_ data: Data?, hasCore: Bool, manifestURL: URL = defaultManifestURL,
+                              now: Date = Date(), fetchReleases: () async throws -> Data) async throws -> AppUpdateInfo? {
+        let root = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let manifest = root.flatMap { parseIOSManifest($0, hasCore: hasCore, manifestURL: manifestURL) }
+        if let manifest, let timestamp = root?["generated_at"] as? String,
+           let generated = ISO8601DateFormatter().date(from: timestamp),
+           (0 ..< 86400).contains(now.timeIntervalSince(generated)) {
+            return manifest
+        }
+        do {
+            let releases = try await fetchReleases()
+            guard let latest = parseGitHubIOSReleases(releases, hasCore: hasCore) else { return manifest }
+            if let manifest, compareVersion(current: manifest.version, latest: latest.version) >= 0 {
+                return manifest
+            }
+            return latest
+        } catch {
+            try Task.checkCancellation()
+            if let manifest { return manifest }
+            throw error
+        }
     }
 
     private func fetch(session: URLSession, url: URL) async throws -> Data {
@@ -157,8 +184,9 @@ public struct UpdateService: Sendable {
         if text.hasPrefix("v") || text.hasPrefix("V") { text.removeFirst() }
         if let plus = text.firstIndex(of: "+") { text = String(text[..<plus]) }
         let parts = text.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
-        let nums = parts[0].split(separator: ".").compactMap { Int($0) }
-        guard nums.count == 3 else { return nil }
+        let components = parts[0].split(separator: ".", omittingEmptySubsequences: false)
+        let nums = components.compactMap { Int($0) }
+        guard components.count == 3, nums.count == 3 else { return nil }
         return SemVer(numbers: nums, prerelease: parts.count > 1 ? String(parts[1]) : "")
     }
 }

@@ -33,12 +33,9 @@ internal object AppUpdater {
     fun checkForUpdates(): AppUpdateInfo? {
         val manifestUrl = BuildConfig.UPDATE_MANIFEST_URL
         val manifestBody = runCatching { fetchText(manifestUrl) }.getOrNull()
-        if (manifestBody != null) {
-            UpdateManifestParser.parseAndroidManifest(manifestBody, BuildConfig.HAS_FLYX_CORE, BuildConfig.FLYX_ABI, manifestUrl)
-                ?.let { return it }
-        }
-        val releasesBody = fetchText(UpdateManifestParser.DEFAULT_RELEASES_API)
-        return UpdateManifestParser.parseGitHubAndroidReleases(releasesBody, BuildConfig.HAS_FLYX_CORE, BuildConfig.FLYX_ABI)
+        return UpdateManifestParser.resolveAndroidUpdate(
+            manifestBody, BuildConfig.HAS_FLYX_CORE, BuildConfig.FLYX_ABI, manifestUrl
+        ) { fetchText(UpdateManifestParser.DEFAULT_RELEASES_API) }
     }
 
     fun isUpdateAvailable(info: AppUpdateInfo): Boolean =

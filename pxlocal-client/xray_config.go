@@ -35,17 +35,74 @@ var (
 	xrayRequiresSecurity = errors.New("当前 Xray 版本要求公网 VLESS 或 Trojan 节点使用 TLS、REALITY 或 VLESS 加密")
 )
 
-func parseXraySubscription(body []byte, feed string) ([]xrayNode, error) {
+func shareLinkText(body []byte) (string, error) {
 	if len(body) > maxYAML {
-		return nil, errors.New("Xray 订阅文件过大")
+		return "", errors.New("Xray 订阅文件过大")
 	}
 	text := strings.TrimSpace(string(stripBOM(body)))
 	if !strings.Contains(text, "://") {
 		decoded, err := decodeShareBase64(text)
 		if err != nil {
-			return nil, noXrayNodes
+			return "", noXrayNodes
 		}
 		text = string(stripBOM(decoded))
+	}
+	return text, nil
+}
+
+// The panel may legitimately return no links, or only links for other
+// engines. Do not confuse an error page or malformed content with that case.
+func validFLYXShareList(body []byte) bool {
+	text, err := shareLinkText(body)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		u, err := url.Parse(line)
+		if err != nil || u.User == nil || u.User.Username() == "" || !validHost(canonicalHost(u.Hostname())) {
+			return false
+		}
+		port, err := strconv.Atoi(u.Port())
+		if err != nil || !validPort(port) {
+			return false
+		}
+		switch u.Scheme {
+		case "hysteria2", "hy2", "anytls":
+		case "tuic", "naive+https":
+			if password, _ := u.User.Password(); password == "" {
+				return false
+			}
+		case "vless", "trojan":
+			if _, err := parseXrayURI(line); err != nil && !errors.Is(err, xrayRequiresSecurity) {
+				return false
+			}
+		case "ss":
+			options := u.Query()
+			if options.Get("plugin") == "" {
+				return false
+			}
+			// Xray cannot use the plugin. Still validate the underlying
+			// Shadowsocks link before allowing it to replace the old cache.
+			options.Del("plugin")
+			u.RawQuery = options.Encode()
+			if _, err := parseXrayURI(u.String()); err != nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func parseXraySubscription(body []byte, feed string) ([]xrayNode, error) {
+	text, err := shareLinkText(body)
+	if err != nil {
+		return nil, err
 	}
 	var nodes []xrayNode
 	var rejectedSecurity bool
@@ -329,12 +386,12 @@ func buildXrayRuntimeJSON(c Config, compiled rules, node xrayNode, metricsAddres
 		ordered = append(ordered, compiled.custom...)
 		ordered = append(ordered, compiled.feed...)
 		ruleRoutes, hasReject := xrayOrderedRules(ordered)
-		if hasReject {
+		if hasReject || compiled.defaultAction == "reject" {
 			outbounds = append(outbounds, map[string]any{"protocol": "blackhole", "tag": "reject"})
 		}
 		routes = append(routes, ruleRoutes...)
-		if compiled.defaultProxy {
-			routes = append(routes, xrayRoute("network", "tcp,udp", "proxy"))
+		if compiled.defaultAction == "proxy" || compiled.defaultAction == "reject" {
+			routes = append(routes, xrayRoute("network", "tcp,udp", compiled.defaultAction))
 		}
 	}
 	config := map[string]any{

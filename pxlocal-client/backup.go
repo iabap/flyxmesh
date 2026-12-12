@@ -51,6 +51,8 @@ type backupFeed struct {
 	AutoSync          bool     `json:"auto_sync"`
 	ExcludeKeywords   []string `json:"exclude_keywords,omitempty"`
 	DisabledFeedRules []string `json:"disabled_feed_rules,omitempty"`
+	// Existing feeds keep desktop DNS until explicitly enabled.
+	UseSubscriptionDNS bool `json:"use_subscription_dns,omitempty"`
 }
 
 type backupRestore struct {
@@ -79,10 +81,10 @@ func (a *app) exportBackup(includeSecrets bool) configBackup {
 		for _, f := range cfg.Feeds {
 			if f.URL != "" {
 				data.Feeds = append(data.Feeds, backupFeed{Name: f.Name, URL: f.URL, Kind: f.Kind, AutoSync: f.AutoSync,
-					ExcludeKeywords: f.ExcludeKeywords, DisabledFeedRules: f.DisabledFeedRules})
-			} else if (len(f.ExcludeKeywords) != 0 || len(f.DisabledFeedRules) != 0) && safeProfileID(f.ID) {
+					ExcludeKeywords: f.ExcludeKeywords, DisabledFeedRules: f.DisabledFeedRules, UseSubscriptionDNS: f.UseSubscriptionDNS})
+			} else if (len(f.ExcludeKeywords) != 0 || len(f.DisabledFeedRules) != 0 || f.UseSubscriptionDNS) && safeProfileID(f.ID) {
 				data.Feeds = append(data.Feeds, backupFeed{ID: f.ID, Name: f.Name, Kind: f.Kind,
-					ExcludeKeywords: f.ExcludeKeywords, DisabledFeedRules: f.DisabledFeedRules})
+					ExcludeKeywords: f.ExcludeKeywords, DisabledFeedRules: f.DisabledFeedRules, UseSubscriptionDNS: f.UseSubscriptionDNS})
 			}
 		}
 	}
@@ -93,7 +95,7 @@ func (a *app) exportBackup(includeSecrets bool) configBackup {
 }
 
 func (f *backupFeed) normalize() error {
-	if f.URL == "" && safeProfileID(f.ID) && (len(f.ExcludeKeywords) != 0 || len(f.DisabledFeedRules) != 0) {
+	if f.URL == "" && safeProfileID(f.ID) && (len(f.ExcludeKeywords) != 0 || len(f.DisabledFeedRules) != 0 || f.UseSubscriptionDNS) {
 		var err error
 		f.ExcludeKeywords, err = normalizeExcludeKeywords(f.ExcludeKeywords)
 		return err
@@ -248,6 +250,7 @@ func (a *app) importBackup(backup configBackup) (backupRestore, error) {
 					if feed.ID == entry.ID && feed.URL == "" {
 						c.Feeds[i].ExcludeKeywords = entry.ExcludeKeywords
 						c.Feeds[i].DisabledFeedRules = entry.DisabledFeedRules
+						c.Feeds[i].UseSubscriptionDNS = entry.UseSubscriptionDNS
 						if !seen[entry.ID] {
 							result.FeedsExisting++
 						}
@@ -262,6 +265,7 @@ func (a *app) importBackup(backup configBackup) (backupRestore, error) {
 				f.Name, f.Kind, f.AutoSync = entry.Name, entry.Kind, entry.AutoSync
 				f.ExcludeKeywords = entry.ExcludeKeywords
 				f.DisabledFeedRules = entry.DisabledFeedRules
+				f.UseSubscriptionDNS = entry.UseSubscriptionDNS
 				if !seen[entry.URL] {
 					result.FeedsExisting++
 				}
@@ -269,7 +273,7 @@ func (a *app) importBackup(backup configBackup) (backupRestore, error) {
 				indices[entry.URL] = len(c.Feeds)
 				c.Feeds = append(c.Feeds, Feed{
 					ID: uniqueID(), Name: entry.Name, URL: entry.URL, Kind: entry.Kind, AutoSync: entry.AutoSync,
-					ExcludeKeywords: entry.ExcludeKeywords, DisabledFeedRules: entry.DisabledFeedRules,
+					ExcludeKeywords: entry.ExcludeKeywords, DisabledFeedRules: entry.DisabledFeedRules, UseSubscriptionDNS: entry.UseSubscriptionDNS,
 				})
 				result.FeedsAdded++
 			}

@@ -3,6 +3,7 @@ import type {
   AxiosResponse,
   InternalAxiosRequestConfig,
 } from "axios";
+import type { SubRouting, SubRuleGroup, SubscriptionItem } from "@/api";
 
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -169,6 +170,114 @@ async function answer(config: InternalAxiosRequestConfig) {
   const write = isWrite(last);
   const delta = Math.max(0, Date.now() - fixtures.recordedAt);
   const role = getDemoRole();
+
+  if (
+    import.meta.env.VITE_DEMO === "true" &&
+    !entries &&
+    bare.startsWith("static-proxy")
+  ) {
+    const { staticProxySamples } = await import("./static-proxy");
+    const data = staticProxySamples()[bare];
+
+    if (data) return { code: 0, msg: "操作成功", data };
+  }
+
+  if (bare === "subscription/routing/list") {
+    const updatedTime = Date.now() - 3600000;
+
+    return {
+      code: 0,
+      msg: "",
+      data: {
+        profiles: [
+          {
+            id: 1,
+            name: t("日常分流"),
+            used: 0,
+            updatedTime,
+            routing: {
+              mode: "smart",
+              ipv6: "compat",
+              resolveCN: true,
+              services: { ai: "proxy", github: "proxy", google: "proxy" },
+            },
+          },
+        ],
+        libraries: [
+          {
+            id: 1,
+            name: "GFWList",
+            host: "raw.githubusercontent.com",
+            format: "clash",
+            intervalHours: 24,
+            count: 4470,
+            updatedTime,
+            lastFetch: updatedTime,
+            lastError: "",
+            used: 0,
+          },
+        ],
+      },
+    };
+  }
+  if (bare === "subscription/routing/check") {
+    return { code: -1, msg: t("演示站不运行内核，请在实际面板校验配置。") };
+  }
+  if (bare === "subscription/routing/preview") {
+    // The static demo has no Go rule engine. Limit it to the three examples
+    // and never show a guessed match for user rules or other destinations.
+    const {
+      routing: draft,
+      destination,
+      profileId,
+    } = JSON.parse(key) as {
+      routing?: SubRouting;
+      profileId?: number;
+      destination: string;
+    };
+    const routing: SubRouting | undefined =
+      profileId === 1 ? { mode: "smart", services: { ai: "proxy" } } : draft;
+    const samples: Record<string, string> = {
+      "img14.360buyimg.com": "360buyimg.com",
+      "v3.douyinvod.com": "douyinvod.com",
+      "chatgpt.com": "chatgpt.com",
+    };
+    const value = samples[destination.toLowerCase()];
+    const ai = value === "chatgpt.com";
+
+    if (
+      routing?.mode !== "smart" ||
+      routing.libraries?.length ||
+      routing.intranetDomains ||
+      routing.direct ||
+      routing.proxy ||
+      routing.reject ||
+      (ai && routing.services?.ai !== "proxy") ||
+      typeof value !== "string"
+    ) {
+      return {
+        code: -1,
+        msg: t("演示站仅提供「国内直连」默认设置下的三个快捷示例。"),
+        ts: Date.now(),
+      };
+    }
+
+    return {
+      code: 0,
+      msg: "",
+      ts: Date.now(),
+      data: {
+        source: ai ? "ai" : "cn",
+        kind: "domain_suffix",
+        value,
+        target: ai ? "AI 服务" : "DIRECT",
+        preferred: ai ? "节点选择" : undefined,
+        dns: ai
+          ? (routing.remoteDns ?? "cloudflare")
+          : (routing.localDns ?? "system"),
+      },
+    };
+  }
 
   if (bare === "node/install") {
     const version = "3.11.1";
@@ -350,6 +459,36 @@ async function answer(config: InternalAxiosRequestConfig) {
   if (entries?.length && !write) {
     const hit = entries.find((e) => e.key === key) ?? entries[0];
     const cloned = structuredClone(hit.res);
+
+    if (bare === "subscription/list") {
+      const data = cloned.data as {
+        items: SubscriptionItem[];
+        ruleGroups: SubRuleGroup[];
+        routingServices?: SubRuleGroup[];
+      };
+
+      data.routingServices = data.ruleGroups.map((group) =>
+        group.key === "ads" ? { ...group, name: "广告服务" } : group,
+      );
+      data.routingServices.splice(2, 0, { key: "github", name: "GitHub" });
+      const example = data.items.find((item) => item.id === 1);
+
+      if (example) {
+        example.options.rules = true;
+        example.options.routing = {
+          mode: "smart",
+          resolveCN: true,
+          services: {
+            ai: "proxy",
+            github: "proxy",
+            google: "proxy",
+            youtube: "proxy",
+            netflix: "proxy",
+            telegram: "proxy",
+          },
+        };
+      }
+    }
 
     // Scope forwards & authorized tunnels when browsing as the demo user (xiaoming, id=2).
     if (role === "user" && Array.isArray(cloned.data)) {

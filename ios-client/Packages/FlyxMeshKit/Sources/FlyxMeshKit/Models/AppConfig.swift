@@ -422,7 +422,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
 
     public mutating func setExcludeKeywords(_ inputs: [String], forFeedID id: String) throws {
         guard let index = feeds.firstIndex(where: { $0.id == id }) else { return }
-        feeds[index].excludeKeywords = try NodeExclusionMatcher.validate(inputs)
+        var feed = feeds[index]
+        feed.excludeKeywords = try NodeExclusionMatcher.validate(inputs)
+        try validateRelayFilters(in: feed)
+        feeds[index] = feed
         if activeFeedID == id { activateFeed(id) }
     }
 
@@ -449,11 +452,18 @@ public struct AppConfig: Codable, Equatable, Sendable {
     }
 
     public func routingGroups(for engine: ProxyEngine, feed: SubscriptionFeed) -> [PolicyGroup] {
-        guard engine == .mihomo || engine == .singbox else { return [] }
-        return groups(for: engine, feed: feed)
+        if engine == .mihomo || engine == .singbox { return groups(for: engine, feed: feed) }
+        // Xray compiles the chosen member into the routing table. Expose the
+        // selector when it determines the default exit, not in global mode.
+        guard engine == .xray, mode == .rule, ruleFallback == .followFeed,
+              feed.defaultAction == .proxy, let target = feed.defaultTarget else { return [] }
+        let groups = groups(for: .xray, feed: feed)
+        return groups.contains(where: { $0.name == target }) ? groups : []
     }
 
     public func primaryPolicyGroup(in groups: [PolicyGroup], feed: SubscriptionFeed?) -> PolicyGroup? {
+        if engine == .xray, let target = feed?.defaultTarget,
+           let group = groups.first(where: { $0.name == target }) { return group }
         let selectors = groups.filter { $0.type == .selector }
         for name in ["代理", "节点选择", "PROXY"] {
             if let group = selectors.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return group }
@@ -469,6 +479,11 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public func selectedMember(in group: PolicyGroup, liveMembers: [String: String] = [:]) -> String? {
         if group.type == .direct { return "DIRECT" }
         if let member = groupSelections[group.name], group.members.contains(member) { return member }
+        if engine == .xray {
+            if let pinned = xrayGroups[group.name], group.members.contains(pinned) { return pinned }
+            if group.name == activeFeed?.defaultTarget, let selected = activeProfile?.name,
+               group.members.contains(selected) { return selected }
+        }
         if let member = liveMembers[group.name], validLiveMember(member, in: group) { return member }
         if let member = group.current, group.members.contains(member) { return member }
         return group.type == .selector ? group.members.first : nil
@@ -484,6 +499,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         guard let group = activePolicyGroups.first(where: { $0.name == groupName }), group.type != .direct,
               member.map(group.members.contains) ?? (group.type != .selector) else { return false }
         groupSelections[groupName] = member
+        if engine == .xray { xrayGroups.removeValue(forKey: groupName) }
         return true
     }
 
@@ -576,6 +592,24 @@ public struct AppConfig: Codable, Equatable, Sendable {
             groups = feed.clashGroups ?? feed.groups
         }
         let excluded = excludedNodeNames(in: feed)
+        if engine == .xray {
+            let names = Set(profiles(for: .xray, overriding: feed).filter { $0.feed == feed.id }.map(\.name))
+                .union(["DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS"])
+            var supported = groups
+            while true {
+                let available = names.union(supported.map(\.name))
+                let next = supported.compactMap { original -> PolicyGroup? in
+                    guard original.type != .direct else { return original }
+                    var group = original
+                    group.members = group.members.filter { available.contains($0) }
+                    // Xray supports a fixed choice here, not live URL tests.
+                    group.type = .selector
+                    return group.members.isEmpty ? nil : group
+                }
+                if next.count == supported.count { return next }
+                supported = next
+            }
+        }
         guard !excluded.isEmpty else { return groups }
         return groups.map { input in
             var group = input

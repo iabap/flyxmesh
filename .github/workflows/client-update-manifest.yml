@@ -1,0 +1,44 @@
+name: Publish FlyxMesh client update manifest
+
+on:
+  workflow_call:
+    inputs:
+      published_tag:
+        required: true
+        type: string
+  # Also cover manually published clients, including the signed Android APKs.
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  manifest:
+    if: >-
+      inputs.published_tag != '' ||
+      (!github.event.release.prerelease && !github.event.release.draft &&
+       (startsWith(github.event.release.tag_name, 'android-v') ||
+        startsWith(github.event.release.tag_name, 'client-v') ||
+        startsWith(github.event.release.tag_name, 'ios-v')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: flyxmesh-client-update-manifest
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
+          persist-credentials: false
+      - name: Test manifest generation
+        run: python3 -B -m unittest discover -s scripts -p 'test_publish_update_manifest.py'
+      - name: Validate client packages and refresh the shared manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_TAG: ${{ inputs.published_tag || github.event.release.tag_name }}
+        run: |
+          if [[ "$PUBLISHED_TAG" =~ ^(client|ios|android)-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            python3 scripts/publish-update-manifest.py --repo "$GITHUB_REPOSITORY" --require-tag "$PUBLISHED_TAG" --publish
+          fi

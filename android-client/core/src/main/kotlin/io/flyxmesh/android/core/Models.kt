@@ -149,6 +149,7 @@ data class SubscriptionFeed(
     @SerialName("default_target") val defaultTarget: String? = null,
     @SerialName("sync_summary") val syncSummary: String? = null,
     @SerialName("sync_node_changes") val syncNodeChanges: SubscriptionNodeChanges? = null,
+    @SerialName("clash_routing") val clashRouting: ClashRouting? = null,
     @SerialName("exclude_keywords") val excludeKeywords: List<String> = emptyList(),
     @SerialName("disabled_feed_rules") val disabledFeedRules: List<String> = emptyList()
 )
@@ -231,7 +232,7 @@ data class AppConfig(
     fun filteredNodeCount(feed: SubscriptionFeed): Int =
         if (feed == activeFeed) activeExcludedNames.size else excludedNodeNames(feed).size
 
-    private fun excludedNodeNames(feed: SubscriptionFeed): Set<String> {
+    internal fun excludedNodeNames(feed: SubscriptionFeed): Set<String> {
         val matchers = feed.excludeKeywords.map(String::trim).filter(String::isNotEmpty)
             .mapNotNull { runCatching { NodeExclusions.matcher(it) }.getOrNull() }
         if (matchers.isEmpty()) return emptySet()
@@ -294,7 +295,7 @@ data class AppConfig(
         val selection = saved[id.orEmpty()] ?: SourceSelection()
         val next = copy(activeFeedID = id, active = selection.nodeID, groupSelections = selection.groupMembers,
             sourceSelections = saved, selectedGroup = null)
-        return next.copy(active = next.activeProfile?.id ?: next.sourceNodes.find { it.id == next.active }?.id.orEmpty())
+        return next.migrated()
     }
 
     fun removeFeed(id: String): AppConfig {
@@ -307,12 +308,18 @@ data class AppConfig(
         val id = (activeFeedID ?: if (version < 2) profiles.find { it.id == active }?.feed else null)
             ?.takeIf { candidate -> feeds.any { it.id == candidate } }
         val next = copy(version = 2, activeFeedID = id, selectedGroup = null)
-        return next.copy(active = next.activeProfile?.id ?: next.sourceNodes.find { it.id == next.active }?.id.orEmpty())
+        val selected = next.activeProfile?.id ?: next.sourceNodes.find { it.id == next.active }?.id.orEmpty()
+        // Desktop backups predate per-source selections. Consume their pins
+        // once when the source has loaded, never on every UI or route lookup.
+        if (xrayGroups.isEmpty() || id == null) return next.copy(active = selected)
+        val groups = next.groupsFor(ProxyEngine.XRAY)
+        if (groups.isEmpty()) return next.copy(active = selected)
+        val imported = xrayGroups.filter { (name, member) -> groups.any { it.name == name && member in it.members } }
+        return next.copy(active = selected, groupSelections = imported + groupSelections, xrayGroups = emptyMap())
     }
 
     fun selectedMember(group: PolicyGroup, live: Map<String, String> = emptyMap()): String? =
-        if (group.type == GroupKind.DIRECT) "DIRECT" else xrayGroups[group.name]?.takeIf { engine == ProxyEngine.XRAY && it in group.members }
-            ?: groupSelections[group.name]?.takeIf { it in group.members }
+        if (group.type == GroupKind.DIRECT) "DIRECT" else groupSelections[group.name]?.takeIf { it in group.members }
             ?: live[group.name]?.takeIf { it in group.members } ?: group.current?.takeIf { it in group.members }
             ?: group.members.firstOrNull().takeIf { group.type == GroupKind.SELECTOR }
 

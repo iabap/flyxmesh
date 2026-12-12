@@ -12,10 +12,11 @@ object BackupService {
 
     @Serializable
     private data class Feed(
-        val name: String = "", val url: String, val kind: String = "",
+        val name: String = "", val url: String? = null, val kind: String = "",
         @SerialName("auto_sync") val autoSync: Boolean = true,
         @SerialName("exclude_keywords") val excludeKeywords: List<String> = emptyList(),
-        @SerialName("disabled_feed_rules") val disabledFeedRules: List<String> = emptyList()
+        @SerialName("disabled_feed_rules") val disabledFeedRules: List<String> = emptyList(),
+        val id: String? = null
     )
 
     @Serializable
@@ -71,7 +72,7 @@ object BackupService {
         return flyxJson.encodeToString(Envelope(FORMAT, 1, Instant.now().toString(), includeSecrets, safeData))
     }
 
-    fun import(document: String, current: AppConfig = AppConfig()): AppConfig {
+    fun import(document: String, current: AppConfig = AppConfig(), onSkippedOffline: (Int) -> Unit = {}): AppConfig {
         require(document.toByteArray().size <= LIMIT) { "备份超过 8 MiB" }
         val root = objectJson(document)
         if ("format" !in root) {
@@ -97,7 +98,16 @@ object BackupService {
             node.id to node.copy(source = "manual")
         }
         val feeds = current.feeds.toMutableList()
+        var skippedOffline = 0
         for (feed in data.feeds.orEmpty()) {
+            if (feed.url == null) {
+                require(feed.id?.matches(Regex("[0-9a-f]{32}")) == true &&
+                    (feed.excludeKeywords.isNotEmpty() || feed.disabledFeedRules.isNotEmpty())) { "无效的离线订阅设置" }
+                val index = feeds.indexOfFirst { it.url == null && it.id == feed.id }
+                if (index == -1) skippedOffline++
+                else feeds[index] = feeds[index].copy(excludeKeywords = feed.excludeKeywords, disabledFeedRules = feed.disabledFeedRules)
+                continue
+            }
             var url = subscriptionURI(feed.url)
             val kind = when (feed.kind.lowercase()) {
                 "", "auto" -> if (isFlyx(url)) "flyx" else "mihomo"
@@ -121,7 +131,7 @@ object BackupService {
             interruptOnSwitch = data.interruptOnSwitch, disabledFeedRules = data.disabledFeedRules,
             settings = ProxySettings(data.httpPort, data.socksPort, data.allowLAN, data.proxyBypass, data.hotkeys.orEmpty()),
             ruleFallback = when (data.ruleFallback) { "direct" -> RuleFallback.DIRECT; "proxy" -> RuleFallback.PROXY; "", "auto" -> RuleFallback.FEED
-                else -> error("无效的默认路由动作") }, xrayGroups = data.xrayGroups.orEmpty()))
+                else -> error("无效的默认路由动作") }, xrayGroups = data.xrayGroups.orEmpty())).also { onSkippedOffline(skippedOffline) }
     }
 
     private fun normalizedRulesField(root: JsonObject, key: String): JsonObject {
@@ -178,6 +188,7 @@ object BackupService {
             feed.url?.let(::subscriptionURI)
             validateGroupGraph(feed.groups)
             feed.clashGroups?.let(::validateGroupGraph)
+            feed.clashRouting?.sanitizedProviders()
             feed.copy(rules = feed.rules.map { it.copy(value = normalizeRule(it.type, it.value)) },
                 excludeKeywords = NodeExclusions.normalize(feed.excludeKeywords))
         }
@@ -201,7 +212,9 @@ object BackupService {
         require(packages.size <= 10000 && packages.all { it.matches(Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*")) }) { "无效的应用包名" }
         return config.copy(feeds = feeds, profiles = nodes, customRules = normalizedRules, perAppPackages = packages,
             delayTestURL = normalizeDelayURL(config.delayTestURL),
-            settings = config.settings.copy(proxyBypass = bypass.joinToString(";"))).migrated()
+            settings = config.settings.copy(proxyBypass = bypass.joinToString(";"))).migrated().also { validated ->
+                validated.feeds.forEach(validated::validateRelayFilters)
+            }
     }
 
     fun normalizeDelayURL(value: String): String {

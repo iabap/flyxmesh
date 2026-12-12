@@ -37,6 +37,7 @@ import { Button } from "@/shadcn-bridge/heroui/button";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 
 type StatusFilter = "all" | "online" | "offline" | "unknown";
+const ROWS_PER_BATCH = 100;
 
 function rowStatusOf(item: StaticProxyItem): RowStatus {
   if (!item.enabled || item.expired) return "off";
@@ -53,6 +54,7 @@ export default function StaticProxyPoolPage() {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [protoFilter, setProtoFilter] = useState("all");
+  const [visibleCount, setVisibleCount] = useState(ROWS_PER_BATCH);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<StaticProxyItem | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -62,7 +64,8 @@ export default function StaticProxyPoolPage() {
   const load = useCallback(
     async (silent = false) => {
       try {
-        const res = await listStaticProxies({ page: 1, pageSize: 500 });
+        // Search, counts and batch probes operate on the entire pool.
+        const res = await listStaticProxies();
 
         if (res.code === 0) {
           setItems(res.data?.items ?? []);
@@ -115,6 +118,10 @@ export default function StaticProxyPoolPage() {
       );
     });
   }, [items, query, statusFilter, protoFilter]);
+
+  useEffect(() => {
+    setVisibleCount(ROWS_PER_BATCH);
+  }, [query, statusFilter, protoFilter]);
 
   const handleProbeOne = async (item: StaticProxyItem) => {
     setProbingId(item.id);
@@ -305,7 +312,7 @@ export default function StaticProxyPoolPage() {
         />
       ) : (
         <div className="rounded-xl border border-divider bg-background">
-          {filtered.map((item) => {
+          {filtered.slice(0, visibleCount).map((item) => {
             const expiryText = item.expiresAt
               ? formatDate(item.expiresAt)
               : t("长期");
@@ -406,6 +413,17 @@ export default function StaticProxyPoolPage() {
               />
             );
           })}
+          {visibleCount < filtered.length && (
+            <div className="flex justify-center p-3">
+              <Button
+                size="sm"
+                variant="flat"
+                onPress={() => setVisibleCount((n) => n + ROWS_PER_BATCH)}
+              >
+                {t("加载更多")} ({visibleCount} / {filtered.length})
+              </Button>
+            </div>
+          )}
         </div>
       )}
 

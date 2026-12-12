@@ -23,11 +23,35 @@ data class SubscriptionImport(
     val bodies: Map<SubscriptionFormat, String> = emptyMap(),
     val formatErrors: Map<SubscriptionFormat, String> = emptyMap()
 ) {
+    private val warning get() = formatErrors.values.joinToString("；").ifEmpty { null }
+
+    // A failed variant is not evidence that its nodes were withdrawn. Keep
+    // the previous snapshot (including pins and group metadata) as a unit.
+    fun refreshFailure(config: AppConfig): String? {
+        if (formatErrors.isEmpty()) return null
+        val existing = config.feeds.find { it.id == feed.id } ?: return null
+        val sources = config.profiles.filter { it.feed == feed.id }.map { it.source }.toSet()
+        val missing = formatErrors.keys.any {
+            when (it) {
+                SubscriptionFormat.BASE64 -> "xray" in sources || "share" in sources
+                SubscriptionFormat.CLASH -> "clash" in sources || existing.clashGroups != null || existing.clashRouting != null
+                SubscriptionFormat.SINGBOX -> "singbox" in sources || existing.groups.isNotEmpty()
+                SubscriptionFormat.PXLOCAL -> true
+            }
+        }
+        return if (missing || profiles.isEmpty() && sources.isNotEmpty()) "$warning，已保留上次成功的订阅" else null
+    }
+
     fun apply(config: AppConfig, activateOnFirstImport: Boolean = true): AppConfig {
         val existing = config.feeds.find { it.id == feed.id }
         val now = swiftDateNow()
+        refreshFailure(config)?.let { message ->
+            return config.copy(feeds = config.feeds.map {
+                if (it.id == feed.id) it.copy(attemptedAt = now, syncError = message) else it
+            })
+        }
         val updatedFeed = feed.copy(autoSync = existing?.autoSync ?: feed.autoSync, syncedAt = now,
-            attemptedAt = now, syncError = null, excludeKeywords = existing?.excludeKeywords ?: feed.excludeKeywords,
+            attemptedAt = now, syncError = warning, excludeKeywords = existing?.excludeKeywords ?: feed.excludeKeywords,
             disabledFeedRules = existing?.disabledFeedRules ?: feed.disabledFeedRules)
         val previous = config.profiles.filter { it.feed == feed.id }
         val previousById = previous.associateBy { it.id }
@@ -47,6 +71,7 @@ data class SubscriptionImport(
             else config.feeds.map { if (it.id == feed.id) updatedFeed else it },
             profiles = config.profiles.filterNot { it.feed == feed.id } + updatedProfiles,
             active = replacements[config.active] ?: config.active, sourceSelections = stored)
+        next.validateRelayFilters(updatedFeed)
         val activated = when {
             next.activeFeedID == null && existing == null && activateOnFirstImport -> next.activateFeed(feed.id)
             next.activeFeedID == feed.id -> next.activateFeed(feed.id)
@@ -73,6 +98,7 @@ data class SubscriptionImport(
 }
 
 class SubscriptionService {
+    private class AccessDenied(status: Int) : IllegalStateException("订阅访问被拒绝（HTTP $status）")
     private data class Download(val body: String, val headers: Map<String, String>)
     private data class Variant(val download: Download, val parsed: ParsedSubscription)
 
@@ -84,7 +110,8 @@ class SubscriptionService {
                 val requests = SubscriptionFormat.entries.associateWith { variant ->
                     pool.submit(Callable {
                         val response = download(flyxURI(source, variant.key), variant, true)
-                        Variant(response, parse(response.body, variant, response.headers))
+                        val parsed = parse(response.body, variant, response.headers, flyx = true)
+                        Variant(response, parsed)
                     })
                 }
                 val primary = try {
@@ -97,7 +124,9 @@ class SubscriptionService {
                 requests.filterKeys { it != SubscriptionFormat.PXLOCAL }.forEach { (variant, task) ->
                     try {
                         variants[variant] = task.get()
-                    } catch (_: java.util.concurrent.ExecutionException) {
+                    } catch (error: java.util.concurrent.ExecutionException) {
+                        val cause = error.cause
+                        if (cause is AccessDenied) throw cause
                         errors[variant] = "无法加载 ${variant.label} 格式"
                     }
                 }
@@ -107,7 +136,7 @@ class SubscriptionService {
                 val original = primary.parsed
                 val routing = listOfNotNull(singbox, clash).firstOrNull { it.defaultAction != null }
                 val merged = original.copy(profiles = original.profiles + clash?.profiles.orEmpty() + singbox?.profiles.orEmpty() +
-                    share?.profiles.orEmpty(), groups = singbox?.groups.orEmpty(),
+                    share?.profiles.orEmpty(), groups = singbox?.groups.orEmpty(), clashRouting = clash?.clashRouting,
                     rules = original.rules.ifEmpty { listOfNotNull(singbox, clash).firstOrNull { it.rules.isNotEmpty() }?.rules.orEmpty() },
                     defaultAction = original.defaultAction ?: routing?.defaultAction,
                     defaultTarget = original.defaultTarget ?: routing?.defaultTarget,
@@ -122,10 +151,14 @@ class SubscriptionService {
         val identifiedFlyx = response.headers["x-flyxmesh-subscription"] == "1"
         val detected = format ?: if (identifiedFlyx) SubscriptionFormat.PXLOCAL else detect(response.body)
         if (detected == SubscriptionFormat.PXLOCAL) {
-            val detectedImport = runCatching { pull(source.toASCIIString(), SubscriptionFormat.PXLOCAL, existing) }.getOrNull()
-            if (detectedImport != null) return detectedImport
-            val parsed = parse(response.body, detected, response.headers)
-            return assemble(parsed, mapOf(detected to response.body), "flyx", source.toASCIIString(), source.host, existing)
+            try {
+                return pull(source.toASCIIString(), SubscriptionFormat.PXLOCAL, existing)
+            } catch (error: Exception) {
+                if (existing != null || error is AccessDenied) throw error
+                val parsed = parse(response.body, detected, response.headers)
+                val errors = SubscriptionFormat.entries.filterNot { it == detected }.associateWith { "无法加载 ${it.label} 格式" }
+                return assemble(parsed, mapOf(detected to response.body), "flyx", source.toASCIIString(), source.host, null, errors)
+            }
         }
         val parsed = parse(response.body, detected, response.headers)
         return assemble(parsed, mapOf(detected to response.body), detected.key, source.toASCIIString(), source.host, existing)
@@ -155,13 +188,13 @@ class SubscriptionService {
         }
     }
 
-    private fun parse(body: String, format: SubscriptionFormat, headers: Map<String, String>): ParsedSubscription {
+    private fun parse(body: String, format: SubscriptionFormat, headers: Map<String, String>, flyx: Boolean = false): ParsedSubscription {
         require(body.toByteArray().size <= format.limit) { "订阅超过大小限制" }
         val parsed = when (format) {
             SubscriptionFormat.PXLOCAL -> parseFlyx(body)
             SubscriptionFormat.CLASH -> ClashYAMLParser.parse(body)
             SubscriptionFormat.SINGBOX -> SingboxJSONParser.parse(body)
-            SubscriptionFormat.BASE64 -> ParsedSubscription(profiles = ShareURIParser.parseList(body).map { it.copy(source = "xray") })
+            SubscriptionFormat.BASE64 -> ParsedSubscription(profiles = ShareURIParser.parseList(body, flyx).map { it.copy(source = "xray") })
         }
         return parsed.copy(name = parsed.name.ifBlank { contentDispositionName(headers["content-disposition"]).orEmpty() },
             meta = withQuota(parsed.meta, headers))
@@ -196,7 +229,7 @@ class SubscriptionService {
         val groups = parsed.groups
         val feed = SubscriptionFeed(id, parsed.name.ifBlank { name }, url, kind, parsed.meta, existing?.autoSync ?: (url != null),
             groups = groups, clashGroups = clashGroups ?: groups.takeIf { kind == "clash" }, rules = parsed.rules,
-            defaultAction = parsed.defaultAction, defaultTarget = parsed.defaultTarget)
+            defaultAction = parsed.defaultAction, defaultTarget = parsed.defaultTarget, clashRouting = parsed.clashRouting)
         return SubscriptionImport(feed, parsed.profiles.map { node ->
             node.copy(feed = id, id = stableID(listOf(id, node.source, node.id).joinToString("\u0000")))
         }.distinctBy { it.id }, bodies, errors)
@@ -221,6 +254,7 @@ class SubscriptionService {
                         (sameAuthority || (!flyx && next.scheme == "https"))) { "订阅重定向不受支持" }
                     url = next
                 } else {
+                    if (status == 401 || status == 403) throw AccessDenied(status)
                     check(status == 200) { "HTTP $status" }
                     require(connection.contentLengthLong <= format.limit) { "订阅超过大小限制" }
                     val headers = connection.headerFields.entries.mapNotNull { (key, values) ->

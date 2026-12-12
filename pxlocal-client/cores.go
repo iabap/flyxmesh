@@ -291,6 +291,22 @@ func awaitCore(ctx context.Context, engine string, process *mihomoProcess, ready
 	}
 }
 
+func (a *app) filteredClashConfig(engine string, feed Feed) (map[string]any, error) {
+	body, err := a.readClashFeed(engine, feed)
+	if err != nil {
+		return nil, err
+	}
+	parse, filter := readMihomoYAML, filterMihomoNodes
+	if engine == "singbox" {
+		parse, filter = readSingboxJSON, filterSingboxNodes
+	}
+	config, err := parse(body)
+	if err == nil {
+		_, err = filter(config, feed.ExcludeKeywords)
+	}
+	return config, err
+}
+
 func (a *app) offlineClashProxies(c Config) (map[string]mihomoProxy, error) {
 	result := make(map[string]mihomoProxy)
 	feed, _ := c.feed(c.sourceID())
@@ -301,26 +317,14 @@ func (a *app) offlineClashProxies(c Config) (map[string]mihomoProxy, error) {
 	if feed.clashVersion(engine) == "" {
 		return result, nil
 	}
-	body, err := a.readClashFeed(engine, feed)
+	config, err := a.filteredClashConfig(engine, feed)
 	if err != nil {
 		return nil, err
 	}
-	var config map[string]any
 	nameKey, memberKey := "name", "proxies"
 	keys := []string{"proxies", "proxy-groups"}
 	if engine == "singbox" {
-		config, err = readSingboxJSON(body)
 		keys, nameKey, memberKey = []string{"outbounds", "endpoints"}, "tag", "outbounds"
-	} else {
-		config, err = readMihomoYAML(body)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if engine == "singbox" {
-		filterSingboxNodes(config, feed.ExcludeKeywords)
-	} else {
-		filterMihomoNodes(config, feed.ExcludeKeywords)
 	}
 	proxies := clashProxies(config)
 	for _, key := range keys {

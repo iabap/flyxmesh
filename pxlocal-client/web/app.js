@@ -4,14 +4,14 @@ import { countryFlag, delayFailureState, flaggedName, unflaggedName } from "./po
 
 const $ = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
-const token = location.hash.slice(1) || sessionStorage.getItem("pxlocal-token");
-if (location.hash) {
-  sessionStorage.setItem("pxlocal-token", token);
-  history.replaceState(null, "", "/");
-}
 const root = document.documentElement;
 const desktop = window.chrome?.webview;
 root.toggleAttribute("data-desktop", Boolean(desktop));
+function revealPage() {
+  root.dataset.themeReady = "1";
+  document.body.classList.remove("is-booting");
+}
+const bootTimeout = setTimeout(revealPage, 800);
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 function setTheme(theme) {
   const color = theme === "dark" || theme === "light" ? theme : (systemTheme.matches ? "dark" : "light");
@@ -21,7 +21,14 @@ function setTheme(theme) {
   $("#theme span").textContent = color === "dark" ? "浅色主题" : "深色主题";
   desktop?.postMessage(color);
 }
+// Apply the system theme now, then reveal the configured theme on the first state response.
 setTheme();
+
+const token = location.hash.slice(1) || sessionStorage.getItem("pxlocal-token");
+if (location.hash) {
+  sessionStorage.setItem("pxlocal-token", token);
+  history.replaceState(null, "", "/");
+}
 $("#theme").onclick = (e) => perform(async () => {
   const theme = root.dataset.theme === "dark" ? "light" : "dark";
   await command("theme", { theme }, "");
@@ -423,6 +430,8 @@ function render() {
   const activeFeed = config.feeds.find((feed) => feed.id === activeNodeFeedId());
   $("#https-protection").hidden = isClash;
   $("#rule-fallback-bar").hidden = isClash;
+  $("#feed-dns-bar").hidden = !isClash || !activeFeed?.[config.engine === "mihomo" ? "yaml" : "singbox"];
+  $("#feed-dns").checked = !!activeFeed?.use_subscription_dns;
   $("#overview-feed").innerHTML = activeFeed
     ? `<div class="feed-heading"><strong>${escape(activeFeed.name)}</strong><div class="label-line">${feedHealth(activeFeed)}</div></div>${feedMetrics(activeFeed)}`
     : config.feeds.length ? '<p class="empty">当前使用手动节点。</p>'
@@ -1461,6 +1470,11 @@ $("#clear-custom-rules").onclick = async (e) => {
   perform(() => saveCustomRules([], "已清空自定义规则"), control);
 };
 
+$("#feed-dns").onchange = (e) => {
+  const enabled = e.target.checked;
+  e.target.checked = !enabled;
+  void perform(() => command("feed-dns", { id: activeNodeFeedId(), enabled }), e.target);
+};
 $("#rule-fallback").onchange = (e) => {
   if (e.target.name !== "rule-fallback") return;
   const fallback = e.target.value;
@@ -1857,7 +1871,9 @@ function renderConnection(selected, node, scope, policy) {
   detail.hidden = !detail.textContent;
   detail.title = detail.textContent;
   $("#core-traffic").hidden = !isClash || !status.running;
-  $("#connection-count").textContent = clashTraffic?.connections ?? "—";
+  const connections = clashTraffic?.connections;
+  $("#connection-count").textContent = Array.isArray(connections) ? connections.length
+    : Number.isFinite(connections) ? connections : "—";
   for (const [id, rate] of [["#speed-up", traffic?.up], ["#speed-down", traffic?.down]]) {
     $(id).textContent = rate == null ? "—" : `${bytes(rate)}/s`;
     $(id).title = rate == null ? "暂无实时速率" : $(id).textContent;
@@ -2311,7 +2327,7 @@ async function pollClash() {
     if (!current()) return;
     clashProxies = Object.assign(Object.create(null), proxies);
     clashProxyRevision = revision;
-    if (overview) {
+    if (overview && (overview.traffic || !Array.isArray(overview.connections))) {
       clashTraffic = overview;
       recordTraffic(overview.traffic);
     }
@@ -2531,7 +2547,7 @@ const siteRouteActions = new Set([
   "subscribe", "sync", "import-flyx", "import-mihomo", "import-singbox", "import-xray", "delete-feed",
   "save-profile", "delete-profile", "rules", "recommend", "import-feed-rules", "quit",
   "custom-rules", "rule-fallback", "custom-rules-import", "allow-lan", "relaunch-admin", "backup-import",
-  "feed-filter", "toggle-feed-rule", "interrupt-on-switch",
+  "feed-filter", "toggle-feed-rule", "interrupt-on-switch", "feed-dns",
 ]);
 const siteResults = new Map();
 let siteScope;
@@ -3087,6 +3103,7 @@ function renderDomainTrace() {
   submit.disabled = !config || isSiteSwitching() || busy;
   submit.textContent = busy ? "诊断中…" : "开始诊断";
   const summary = $("#domain-trace-summary");
+  $("#domain-trace-copy").hidden = busy || !["direct", "reject", "proxy"].includes(result?.rule?.action);
   const failure = traceStages.find(([key]) => key === result?.failed_stage)?.[1];
   summary.textContent = busy ? "正在检查链路…" : result
     ? [result.domain, engines[result.engine], modes[result.mode], `${result.total_ms} ms`, failure && `停在${failure.slice(2)}`].filter(Boolean).join(" · ")
@@ -3147,6 +3164,17 @@ async function traceDomain(target, scroll = false) {
   }
 }
 
+$("#domain-trace-copy").onclick = (event) => {
+  const result = domainTraceResult;
+  if (!result?.rule?.action || domainTraceRequest) return;
+  void perform(async () => {
+    const { domain, engine, mode, rule } = result;
+    await navigator.clipboard.writeText(JSON.stringify({
+      type: "flyx-routing-v1", domain, engine, mode, action: rule.action, estimated: !!rule.estimated,
+    }));
+    notify("已复制分流摘要，可粘贴到面板的分流预演");
+  }, event.currentTarget);
+};
 $("#domain-trace-form").onsubmit = (event) => {
   event.preventDefault();
   void traceDomain($("#domain-trace-target").value.trim());
@@ -3212,7 +3240,7 @@ function renderSiteConnections(force = false) {
     <td>${escape(row.chain?.join(" → ") || "—")}</td>
     <td><div class="live-row-actions">${quickRouteSelect(row.host, row.id, live ? row.process : "")}
       ${live && row.id ? `<button type="button" class="quiet destructive" data-close-connection="${escape(row.id)}">断开</button>` : ""}
-    </div></td>
+    </div><small class="compact-chain">${escape(row.chain?.join(" → ") || "—")}</small></td>
   </tr>`).join("") || `<tr><td colspan="5" class="empty">${query || recent && liveFilter !== "all" ? "暂无匹配的连接。" : liveRequest && !data ? "正在读取连接…" : "暂无连接记录。"}</td></tr>`;
   if (markup !== liveRowsMarkup) {
     liveRowsMarkup = markup;
@@ -3354,6 +3382,9 @@ refresh().then(() => {
 }).catch((err) => {
   $("#fault-box").hidden = false;
   $("#fault").textContent = err.message;
+}).finally(() => {
+  clearTimeout(bootTimeout);
+  revealPage();
 });
 let polling = false;
 const refreshTimer = setInterval(async () => {

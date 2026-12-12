@@ -565,6 +565,9 @@ type InboundsBackup struct {
 	Sources       []RemoteSourceBackup   `json:"sources,omitempty"`
 	Templates     []TemplateBackup       `json:"templates,omitempty"`
 	NodeGroups    []NodeGroupBackup      `json:"nodeGroups,omitempty"`
+	// Subscriptions and profiles refer to these snapshots by ID.
+	RoutingProfiles []RoutingProfile `json:"routingProfiles,omitempty"`
+	RuleLibraries   []RuleLibrary    `json:"ruleLibraries,omitempty"`
 	// Users are shared users from 3.0.10 backups; imported as share
 	// subscriptions.
 	Users []SubUserBackup `json:"users,omitempty"`

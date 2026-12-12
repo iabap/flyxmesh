@@ -15,7 +15,8 @@ func TestPxLocalSubscriptionContract(t *testing.T) {
 	router, r := setupContractRouter(t, secret)
 	admin, _ := auth.GenerateToken(1, "admin_user", 0, secret)
 	node := jsonInt64(seedKernelNode(t, r, "HTTPS forward proxy"))
-	kernelContractPost(t, router, admin, "/api/v1/kernel/install", `{"nodeId":`+node+`,"kernelType":"singbox"}`)
+	// Keep this subscription test independent of GitHub's latest release.
+	kernelContractPost(t, router, admin, "/api/v1/kernel/install", `{"nodeId":`+node+`,"kernelType":"singbox","version":"1.14.3"}`)
 	create := func(body string) int64 {
 		t.Helper()
 		out := kernelContractPost(t, router, admin, "/api/v1/inbound/create", `{"nodeId":`+node+`,"kernelType":"singbox",`+body+`}`)

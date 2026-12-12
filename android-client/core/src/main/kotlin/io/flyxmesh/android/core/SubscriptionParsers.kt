@@ -1,6 +1,7 @@
 package io.flyxmesh.android.core
 
 import kotlinx.serialization.json.*
+import kotlinx.serialization.Serializable
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
@@ -12,8 +13,30 @@ data class ParsedSubscription(
     val groups: List<PolicyGroup> = emptyList(),
     val rules: List<FeedRule> = emptyList(),
     val defaultAction: RuleAction? = null,
-    val defaultTarget: String? = null
+    val defaultTarget: String? = null,
+    val clashRouting: ClashRouting? = null
 )
+
+// Keep the ordered native rules separately from the portable subset used by
+// the local rule engine. Provider paths always belong to this installation.
+@Serializable
+data class ClashRouting(
+    val rules: List<String>,
+    val providers: Map<String, JsonObject> = emptyMap()
+) {
+    fun sanitizedProviders(): Map<String, JsonObject> = providers.mapValues { (name, provider) ->
+        val fields = provider.toMutableMap()
+        when (provider.string("type")) {
+            "http" -> {
+                val url = subscriptionURI(provider.string("url").orEmpty())
+                fields["path"] = JsonPrimitive("rule-providers/" + stableID("$name\u0000$url"))
+            }
+            "inline" -> fields.remove("path")
+            else -> error("Mihomo 订阅不支持本地文件规则集")
+        }
+        JsonObject(fields)
+    }
+}
 
 object ClashYAMLParser {
     fun parse(document: String): ParsedSubscription {
@@ -70,9 +93,13 @@ object ClashYAMLParser {
         require(names.distinct().size == names.size) { "Clash 节点或策略组名称重复" }
         validateGroupGraph(groups)
         val (rules, target) = parseFeedRules(root.array("rules"))
+        val native = ClashRouting(root.words("rules"), root.obj("rule-providers").orEmpty().mapValues { (_, value) ->
+            value as? JsonObject ?: error("无效的 Mihomo 规则集")
+        })
         require(nodes.isNotEmpty() || groups.isNotEmpty()) { "Clash 配置没有支持的节点或策略组" }
         return ParsedSubscription(root.string("name").orEmpty(), nodes, groups = groups, rules = rules,
-            defaultAction = target?.let(RuleAction::target), defaultTarget = target)
+            defaultAction = target?.let(RuleAction::target), defaultTarget = target,
+            clashRouting = native.copy(providers = native.sanitizedProviders()))
     }
 
     private fun String?.filterPatterns(): List<Regex> = orEmpty().split('`').mapNotNull { value ->
@@ -118,6 +145,7 @@ object SingboxJSONParser {
         root.obj("dns")?.let(::validateOutboundReferences)
         root.obj("route")?.let(::validateOutboundReferences)
         (outbounds + endpoints).forEach(::validateOutboundReferences)
+        val byTag = outbounds.associateBy { it.string("tag") }
         val profiles = mutableListOf<ProxyProfile>()
         val groups = mutableListOf<PolicyGroup>()
         for (node in outbounds) {
@@ -138,8 +166,15 @@ object SingboxJSONParser {
                 groups += PolicyGroup(name, kind, node.string("default"), members.distinct(), node.string("url"),
                     durationSeconds(node.string("interval")), node.int("tolerance"))
             } else if (type in protocols) {
-                val host = node.string("server") ?: continue
-                val port = node.int("server_port") ?: continue
+                // A Shadowsocks outbound over ShadowTLS has no socket of its
+                // own. Borrow the address for display only, keeping raw JSON.
+                val endpoint = if (type == "shadowsocks" && "server" !in node && "server_port" !in node) {
+                    val helper = byTag[node.string("detour")]
+                    require(helper?.string("type") == "shadowtls") { "Shadowsocks 出站缺少 ShadowTLS 中转" }
+                    requireNotNull(helper)
+                } else node
+                val host = endpoint.string("server") ?: continue
+                val port = endpoint.int("server_port") ?: continue
                 val tls = node.obj("tls")
                 val protocol = when {
                     type == "http" && tls?.bool("enabled") == true -> "https"

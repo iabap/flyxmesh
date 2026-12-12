@@ -44,6 +44,9 @@ type subPipeline struct {
 	ChainRelay   string   `json:"chainRelay"`
 	Rules        bool     `json:"rules"`
 	RuleGroups   []string `json:"ruleGroups"`
+	// Routing is absent on subscriptions using the classic rule groups.
+	Routing          *kernel.SubscriptionRouting `json:"routing,omitempty"`
+	RoutingProfileID int64                       `json:"routingProfileId,omitempty"`
 	// ChainLandingNames / ChainRelayNames are the nodes picked for the
 	// chain, by their name before the pipeline.
 	ChainLandingNames []string `json:"chainLandingNames"`
@@ -78,7 +81,7 @@ func (p subPipeline) options() kernel.SubOptions {
 	return kernel.SubOptions{
 		NodeOrder:    p.NodeOrder,
 		RegionGroups: p.RegionGroups, ChainLanding: p.ChainLanding, ChainRelay: p.ChainRelay,
-		Rules: p.Rules, RuleGroups: p.RuleGroups,
+		Rules: p.Rules, RuleGroups: p.RuleGroups, Routing: p.Routing,
 		ChainLandingNames: p.ChainLandingNames, ChainRelayNames: p.ChainRelayNames,
 		ChainLandingSources: p.ChainLandingSources, ChainRelaySources: p.ChainRelaySources,
 		ChainLandingOwn: p.ChainLandingOwn, ChainNoneNames: p.ChainNoneNames, ChainHideRelays: p.ChainHideRelays, ChainRelayAuto: p.ChainRelayAuto,
@@ -149,7 +152,15 @@ func (p *subPipeline) normalize() error {
 		}
 	}
 	p.Templates = templates
-	return p.options().Validate()
+	if p.RoutingProfileID < 0 || p.RoutingProfileID > 0 && p.Routing != nil {
+		return errText("共享方案和独立分流不能同时使用")
+	}
+	opts := p.options()
+	// Drafts with referenced rules are checked after loading the snapshots.
+	if p.Routing != nil && len(p.Routing.LibraryIDs()) > 0 {
+		opts.Routing = nil
+	}
+	return opts.Validate()
 }
 
 func parsePipeline(raw string) subPipeline {
@@ -673,9 +684,10 @@ func (h *Handler) subscriptionList(w http.ResponseWriter, r *http.Request) {
 		items = append(items, h.withUserName(h.subscriptionViewWithIPStats(s, c, now, onlineCounts[s.ID], pullCount), names))
 	}
 	response.WriteJSON(w, response.OK(map[string]interface{}{
-		"items":      items,
-		"regions":    append(kernel.RegionNames(), kernel.RegionOther),
-		"ruleGroups": kernel.RuleGroups(),
+		"items":           items,
+		"regions":         append(kernel.RegionNames(), kernel.RegionOther),
+		"ruleGroups":      kernel.RuleGroups(),
+		"routingServices": kernel.RoutingServices(),
 	}))
 }
 
@@ -875,7 +887,7 @@ func (h *Handler) subscriptionSave(w http.ResponseWriter, r *http.Request) {
 	}
 	s.UpdatedTime = now.UnixMilli()
 	s.AppliedActive = boolToInt(isShare(s) && subActive(s, now))
-	if err := h.repo.SaveSubscription(s); err != nil {
+	if err := h.saveSubscriptionRouting(s, req.Options); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
@@ -1041,7 +1053,31 @@ func (h *Handler) subscriptionPreview(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
-	draft := &model.Subscription{GroupIDs: repo.FormatGroupIDs(req.GroupIDs)}
+	// Use the same static binding eligibility as save. A zero ID keeps
+	// endpoint generation in preview mode, with no live credentials.
+	draft := &model.Subscription{
+		Kind: req.Kind, GroupIDs: repo.FormatGroupIDs(req.GroupIDs), Enabled: 1,
+		ExpireTime: req.ExpireTime, TrafficLimit: req.TrafficLimit,
+		UUID: "00000000-0000-4000-8000-000000000000", Password: "preview",
+	}
+	if req.ID > 0 && (req.Enabled == nil || req.MaxOnlineIPs == nil) {
+		existing, err := h.repo.GetSubscription(req.ID)
+		if err != nil || existing == nil {
+			response.WriteJSON(w, response.ErrDefault("订阅不存在"))
+			return
+		}
+		draft.Enabled, draft.MaxOnlineIPs = existing.Enabled, existing.MaxOnlineIPs
+	}
+	if req.Enabled != nil {
+		draft.Enabled = boolToInt(*req.Enabled)
+	}
+	if req.MaxOnlineIPs != nil {
+		draft.MaxOnlineIPs = *req.MaxOnlineIPs
+	}
+	if err := h.validateRouting(req.Options); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	source := h.subNodes(c, draft)
 	result := kernel.ApplySubOptions(source, req.Options.options())
 	items := previewItems(result)

@@ -4,6 +4,8 @@ import type {
   RemoteSourceItem,
   SubPipeline,
   SubPreview,
+  SubRouting,
+  RoutingCatalog,
   SubTemplate,
   SubTemplateSlot,
   SubPreviewItem,
@@ -57,6 +59,7 @@ import {
   orderSubscriptions,
   getRemoteSources,
   getSubscriptions,
+  getRoutingCatalog,
   getSubTemplates,
   previewSubscription,
   resetSubscription,
@@ -112,6 +115,15 @@ import {
   groupDraftFrom,
   groupSourceText,
 } from "@/pages/subscription/node-groups";
+import {
+  defaultRouting,
+  RoutingEditor,
+  RoutingCheck,
+  routingModes,
+} from "@/pages/subscription/routing";
+import { RoutingCenter } from "@/pages/subscription/routing-center";
+import { routingSelectStyle } from "@/pages/subscription/routing-options";
+import { RoutingValidation } from "@/pages/subscription/routing-validation";
 import { SubIPActivity } from "@/pages/subscription/ip-activity";
 import {
   SubBatchBar,
@@ -415,6 +427,10 @@ function Editor({
   groups,
   sources,
   ruleGroups,
+  routingServices,
+  catalog,
+  onReloadRouting,
+  regions,
   templates,
   groupSuggestions,
   tagSuggestions,
@@ -427,6 +443,10 @@ function Editor({
   groups: NodeGroupItem[];
   sources: RemoteSourceItem[];
   ruleGroups: SubRuleGroup[];
+  routingServices: SubRuleGroup[];
+  catalog: RoutingCatalog;
+  onReloadRouting: () => Promise<void>;
+  regions: string[];
   templates: SubTemplate[];
   groupSuggestions: string[];
   tagSuggestions: string[];
@@ -442,6 +462,9 @@ function Editor({
   const [chainNodes, setChainNodes] = useState<SubPreviewItem[] | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [page, setPage] = useState<EditorPage>("basic");
+  // Keep the smart draft while comparing with classic rules in this editor.
+  const [smartDraft, setSmartDraft] = useState<SubRouting>();
+  const [savedProfile, setSavedProfile] = useState<number>();
   const [groupSearch, setGroupSearch] = useState("");
   const previewSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -457,6 +480,9 @@ function Editor({
     new Set(previewRowIds).size === previewRowIds.length &&
     !!preview?.items.every((item) => item.orderKey);
   const o = draft.options;
+  const linkedProfile = catalog.profiles.find(
+    (p) => p.id === o.routingProfileId,
+  );
   const setOpts = (patch: Partial<SubPipeline>) => {
     setDraft({ ...draft, options: { ...o, ...patch } });
     setPreview(null);
@@ -599,6 +625,9 @@ function Editor({
   );
   const picked = o.templates ?? {};
   const templateOn = Object.values(picked).some(Boolean);
+  const templateLabels = TEMPLATE_SLOTS.filter(([key]) => picked[key])
+    .map(([, label]) => label)
+    .join("、");
   const setTemplate = (kind: SubTemplateSlot, id: number) =>
     setOpts({ templates: { ...picked, [kind]: id || undefined } });
   const chainPicked =
@@ -1107,8 +1136,187 @@ function Editor({
         {page === "rules" && (
           <div className="space-y-4">
             <Section
-              hint="用自己的 Mihomo / sing-box / Surge 配置当骨架：规则、策略组、DNS 按模板来，面板只放节点进去；没选模板的客户端用下面的内置规则"
-              title="订阅模板"
+              hint={
+                templateOn
+                  ? t(
+                      "{clients} 已选模板，模板优先。下方预演只检查内置分流。",
+                      { clients: templateLabels },
+                    )
+                  : t(
+                      "智能分流可直接下发常用域名。经典规则保留原有分组和默认出口。",
+                    )
+              }
+              title={t("内置分流")}
+            >
+              <Segmented<"off" | "smart" | "classic">
+                options={[
+                  ["off", t("关闭")],
+                  ...(routingServices.length || o.routing || o.routingProfileId
+                    ? [["smart", t("智能分流")] as ["smart", string]]
+                    : []),
+                  ["classic", t("经典规则")],
+                ]}
+                value={
+                  !o.rules
+                    ? "off"
+                    : o.routing || o.routingProfileId
+                      ? "smart"
+                      : "classic"
+                }
+                onChange={(value) => {
+                  if (value === "off") {
+                    setOpts({ rules: false });
+                  } else if (value === "smart") {
+                    setOpts({
+                      rules: true,
+                      routingProfileId: o.routingProfileId ?? savedProfile,
+                      routing:
+                        (o.routingProfileId ?? savedProfile)
+                          ? undefined
+                          : (o.routing ?? smartDraft ?? defaultRouting()),
+                    });
+                  } else {
+                    if (o.routing) setSmartDraft(o.routing);
+                    setSavedProfile(o.routingProfileId);
+                    setOpts({
+                      rules: true,
+                      routing: undefined,
+                      routingProfileId: undefined,
+                    });
+                  }
+                }}
+              />
+              {!o.rules && (
+                <ToggleRow
+                  hint={t("为 Mihomo、sing-box 和 Surge 按地区生成自动测速组")}
+                  id="sub-groups"
+                  label={t("按地区分组")}
+                  value={o.regionGroups}
+                  onChange={(regionGroups) => setOpts({ regionGroups })}
+                />
+              )}
+              {o.rules && (o.routing || o.routingProfileId) && (
+                <label className="flex items-center justify-between gap-2 text-sm">
+                  {t("分流方案")}
+                  <select
+                    className={routingSelectStyle + " w-1/2 max-w-60"}
+                    value={o.routingProfileId ?? ""}
+                    onChange={(e) => {
+                      const id = Number(e.target.value) || undefined;
+
+                      if (o.routing) setSmartDraft(o.routing);
+                      setSavedProfile(id);
+                      setOpts({
+                        routingProfileId: id,
+                        routing: id
+                          ? undefined
+                          : (smartDraft ?? defaultRouting()),
+                      });
+                    }}
+                  >
+                    <option value="">{t("独立设置")}</option>
+                    {!!o.routingProfileId && !linkedProfile && (
+                      <option value={o.routingProfileId}>
+                        {t("共享方案不可用")}
+                      </option>
+                    )}
+                    {catalog.profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {o.rules && !o.routing && !o.routingProfileId && (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium">分组</p>
+                  <p className="text-xs text-default-500">
+                    {t(
+                      "经典规则依赖远程规则库。AI 优先美国，微软、苹果和游戏默认直连，广告默认拦截。",
+                    )}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {ruleGroups.map((g) => (
+                      <Checkbox
+                        key={g.key}
+                        isSelected={o.ruleGroups.includes(g.key)}
+                        onValueChange={(on) =>
+                          setOpts({
+                            ruleGroups: on
+                              ? [...o.ruleGroups, g.key]
+                              : o.ruleGroups.filter((x) => x !== g.key),
+                          })
+                        }
+                      >
+                        <span className="text-sm">{g.name}</span>
+                      </Checkbox>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </Section>
+            {o.rules &&
+              !!o.routingProfileId &&
+              (linkedProfile ? (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="min-w-40 flex-1 text-xs text-default-500">
+                      {t(routingModes[linkedProfile.routing.mode])} ·{" "}
+                      {t("跟随共享方案更新。在「订阅 → 分流」中编辑。")}
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="flat"
+                      onPress={() => {
+                        setSavedProfile(undefined);
+                        setOpts({
+                          routingProfileId: undefined,
+                          routing: linkedProfile.routing,
+                        });
+                      }}
+                    >
+                      {t("复制为独立设置")}
+                    </Button>
+                  </div>
+                  <RoutingCheck
+                    profileId={linkedProfile.id}
+                    routing={linkedProfile.routing}
+                  />
+                  <RoutingValidation
+                    routing={linkedProfile.routing}
+                    subscription={toPayload(draft)}
+                  />
+                </div>
+              ) : (
+                <p className="text-sm text-danger">{t("共享方案不可用")}</p>
+              ))}
+            {o.rules && o.routing && (
+              <RoutingEditor
+                libraries={catalog.libraries}
+                regions={regions}
+                routing={o.routing}
+                services={routingServices}
+                subscription={toPayload(draft)}
+                onChange={(routing) => setOpts({ routing })}
+                onReload={onReloadRouting}
+              />
+            )}
+            {o.rules && (
+              <p className="text-xs leading-relaxed text-default-500">
+                {t(
+                  "已包含地区分组。Shadowrocket、Loon、Quantumult X 将收到完整配置。通用 Base64 和离线节点文件不含分流。",
+                )}
+              </p>
+            )}
+            <Section
+              collapsible
+              defaultOpen={false}
+              hint={t(
+                "模板提供策略组、规则和 DNS，面板只填入节点。未使用模板的客户端采用内置设置。",
+              )}
+              summary={templateLabels || t("未使用")}
+              title={t("订阅模板")}
             >
               {templates.length === 0 ? (
                 <p className="text-xs text-default-500">
@@ -1151,73 +1359,10 @@ function Editor({
                     );
                   })}
                   <p className="text-xs text-default-500">
-                    Stash、Shadowrocket 用 Mihomo 格式的模板（可以和 Mihomo
-                    共用），面板会把 include-all / filter
-                    展开成节点列表；Loon、Quantumult X
-                    暂不支持模板，照旧用内置规则
+                    {t(
+                      "Stash 未单独选择时会沿用不含 .mrs 的 Mihomo 模板。Shadowrocket 可选 Mihomo 格式的模板。Loon 和 Quantumult X 使用内置设置。",
+                    )}
                   </p>
-                </div>
-              )}
-            </Section>
-            <Section
-              hint={`给 mihomo、sing-box（1.12 及以上）、Surge、Shadowrocket、Loon、Quantumult X 加上分流规则；后三个会改为下发完整配置。Stash 和通用链接只有节点${
-                templateOn
-                  ? `。${TEMPLATE_SLOTS.filter(([k]) => picked[k])
-                      .map(([, l]) => l)
-                      .join("、")} 已用模板，这里的设置对它们不生效`
-                  : ""
-              }`}
-              title={templateOn ? "内置分组与规则" : "分组与规则"}
-            >
-              <ToggleRow
-                hint="国内直连、境外走代理，另加下面勾选的分组"
-                id="sub-rules"
-                label="开启分流规则"
-                value={o.rules}
-                onChange={(rules) =>
-                  setOpts(
-                    rules && !o.rules && o.ruleGroups.length === 0
-                      ? { rules, ruleGroups: ruleGroups.map((g) => g.key) }
-                      : { rules },
-                  )
-                }
-              />
-              <ToggleRow
-                disabled={o.rules}
-                hint={
-                  o.rules
-                    ? "开启分流后已自动包含，无需单独打开"
-                    : "mihomo / sing-box / Surge 里每个地区一个自动测速组"
-                }
-                id="sub-groups"
-                label="按地区分组"
-                value={o.rules || o.regionGroups}
-                onChange={(regionGroups) => setOpts({ regionGroups })}
-              />
-              {o.rules && (
-                <div className="space-y-1.5">
-                  <p className="text-xs font-medium">分组</p>
-                  <p className="text-xs text-default-500">
-                    每组可在客户端里单独选节点：AI
-                    服务默认美国，微软、苹果、游戏默认直连，广告拦截默认拦截
-                  </p>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    {ruleGroups.map((g) => (
-                      <Checkbox
-                        key={g.key}
-                        isSelected={o.ruleGroups.includes(g.key)}
-                        onValueChange={(on) =>
-                          setOpts({
-                            ruleGroups: on
-                              ? [...o.ruleGroups, g.key]
-                              : o.ruleGroups.filter((x) => x !== g.key),
-                          })
-                        }
-                      >
-                        <span className="text-sm">{g.name}</span>
-                      </Checkbox>
-                    ))}
-                  </div>
                 </div>
               )}
             </Section>
@@ -1642,6 +1787,11 @@ export default function SubscriptionPage() {
     "ruleGroups",
     [],
   );
+  const [routingServices, setRoutingServices] = useCachedState<SubRuleGroup[]>(
+    PAGE,
+    "routingServices",
+    [],
+  );
   const [inbounds, setInbounds] = useCachedState<InboundApiItem[]>(
     PAGE,
     "inbounds",
@@ -1658,7 +1808,22 @@ export default function SubscriptionPage() {
     [],
   );
   const [groupDraft, setGroupDraft] = useState<NodeGroupDraft | null>(null);
-  const [tab, setTab] = useState<"subs" | "groups">("subs");
+  const [tab, setTab] = useState<"subs" | "groups" | "routing">("subs");
+  const [catalog, setCatalog] = useState<RoutingCatalog>({
+    profiles: [],
+    libraries: [],
+  });
+  const loadRouting = useCallback(async () => {
+    try {
+      const res = await getRoutingCatalog();
+
+      if (res.code === 0 && res.data?.profiles && res.data?.libraries)
+        setCatalog(res.data);
+      else toast.error(res.msg || "读取分流方案失败");
+    } catch {
+      toast.error("读取分流方案失败");
+    }
+  }, []);
   const [query, setQuery] = useState("");
   const [viewMode, setViewModeState] = useState<SubViewMode>(readViewMode);
   const [collapsed, setCollapsedState] =
@@ -1748,6 +1913,7 @@ export default function SubscriptionPage() {
         setSubs(subRes.data.items ?? []);
         setRegions(subRes.data.regions ?? []);
         setRuleGroups(subRes.data.ruleGroups ?? []);
+        setRoutingServices(subRes.data.routingServices ?? []);
         markPageCached(PAGE);
       } else {
         toast.error(subRes.msg || "加载订阅失败");
@@ -1762,6 +1928,10 @@ export default function SubscriptionPage() {
     load();
     void loadTemplates();
   }, [load, loadTemplates]);
+
+  useEffect(() => {
+    if (tab === "routing" || draft) void loadRouting();
+  }, [tab, !!draft, loadRouting]);
 
   useVisiblePolling(
     async () => {
@@ -2290,13 +2460,17 @@ export default function SubscriptionPage() {
     <AnimatedPage className="px-4 py-6 lg:px-10 lg:py-8">
       <PageHeader
         description={
-          tab === "subs"
+          tab === "routing"
             ? tr(
-                "每个订阅一个链接：选节点组、分流和链式代理，客户端自动识别格式",
+                "集中管理共享分流方案和规则库，订阅可以独立设置或引用同一方案。",
               )
-            : tr(
-                "节点组：从自建、导入的节点和订阅源里挑选，筛选、改名后给订阅用，多个订阅可以共用",
-              )
+            : tab === "subs"
+              ? tr(
+                  "每个订阅一个链接：选节点组、分流和链式代理，客户端自动识别格式",
+                )
+              : tr(
+                  "节点组：从自建、导入的节点和订阅源里挑选，筛选、改名后给订阅用，多个订阅可以共用",
+                )
         }
         title={tr("订阅")}
       />
@@ -2313,11 +2487,12 @@ export default function SubscriptionPage() {
         tabs={[
           { key: "subs", label: tr("订阅"), badge: subs.length },
           { key: "groups", label: tr("节点组"), badge: groups.length },
+          { key: "routing", label: tr("分流") },
         ]}
         value={tab}
         onChange={(next) => {
           setTab(next);
-          if (next === "groups") {
+          if (next !== "subs") {
             setBatchMode(false);
             setSelectedIds(new Set());
           }
@@ -2334,45 +2509,54 @@ export default function SubscriptionPage() {
         />
       )}
 
-      <PageToolbar
-        placeholder={
-          tab === "subs"
-            ? tr("搜索订阅名、分组、节点组、标签或备注")
-            : tr("搜索节点组或关联订阅")
-        }
-        primary={
-          tab === "subs"
-            ? {
-                key: "create",
-                label: tr("新建订阅"),
-                onPress: () =>
-                  setDraft(
-                    groupFilter > 0
-                      ? draftForGroup(groupFilter, sources)
-                      : draftFrom(undefined, sources),
-                  ),
-              }
-            : {
-                key: "create-group",
-                label: tr("新建节点组"),
-                onPress: () => setGroupDraft(groupDraftFrom()),
-              }
-        }
-        search={query}
-        onSearch={setQuery}
-      >
-        <ToolbarButton onPress={() => setTemplatesOpen(true)}>
-          <LayoutTemplate className="h-3.5 w-3.5" />
-          {tr("模板")}
-          {templates.length > 0 && (
-            <span className="tabular-nums text-default-400">
-              {templates.length}
-            </span>
-          )}
-        </ToolbarButton>
-      </PageToolbar>
+      {tab !== "routing" && (
+        <PageToolbar
+          placeholder={
+            tab === "subs"
+              ? tr("搜索订阅名、分组、节点组、标签或备注")
+              : tr("搜索节点组或关联订阅")
+          }
+          primary={
+            tab === "subs"
+              ? {
+                  key: "create",
+                  label: tr("新建订阅"),
+                  onPress: () =>
+                    setDraft(
+                      groupFilter > 0
+                        ? draftForGroup(groupFilter, sources)
+                        : draftFrom(undefined, sources),
+                    ),
+                }
+              : {
+                  key: "create-group",
+                  label: tr("新建节点组"),
+                  onPress: () => setGroupDraft(groupDraftFrom()),
+                }
+          }
+          search={query}
+          onSearch={setQuery}
+        >
+          <ToolbarButton onPress={() => setTemplatesOpen(true)}>
+            <LayoutTemplate className="h-3.5 w-3.5" />
+            {tr("模板")}
+            {templates.length > 0 && (
+              <span className="tabular-nums text-default-400">
+                {templates.length}
+              </span>
+            )}
+          </ToolbarButton>
+        </PageToolbar>
+      )}
 
-      {tab === "groups" ? (
+      {tab === "routing" ? (
+        <RoutingCenter
+          catalog={catalog}
+          regions={regions}
+          services={routingServices}
+          onReload={loadRouting}
+        />
+      ) : tab === "groups" ? (
         <NodeGroupList
           groups={shownGroups}
           sortable={!q}
@@ -2739,9 +2923,12 @@ export default function SubscriptionPage() {
           {(onClose) =>
             draft && (
               <Editor
+                catalog={catalog}
                 draft={draft}
                 groupSuggestions={subGroupSuggestions}
                 groups={groups}
+                regions={regions}
+                routingServices={routingServices}
                 ruleGroups={ruleGroups}
                 saving={saving}
                 setDraft={setDraft}
@@ -2749,6 +2936,7 @@ export default function SubscriptionPage() {
                 tagSuggestions={tagSuggestions}
                 templates={templates}
                 onClose={onClose}
+                onReloadRouting={loadRouting}
                 onSave={save}
               />
             )

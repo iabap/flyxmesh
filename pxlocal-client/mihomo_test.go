@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -129,6 +130,47 @@ func TestDualSubscriptionAndPersistentDenial(t *testing.T) {
 	}
 	if _, err := os.Stat(a.profilePath(third)); !os.IsNotExist(err) {
 		t.Fatalf("deleted profile cache is still present: %v", err)
+	}
+}
+
+func TestFLYXRejectsInvalidXrayRefresh(t *testing.T) {
+	var links atomic.Value
+	links.Store(testXrayLink)
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("format") {
+		case "pxlocal":
+			fmt.Fprint(w, `{"version":1,"name":"Synthetic feed","nodes":[]}`)
+		case "clash":
+			fmt.Fprint(w, testMihomoProfile)
+		case "singbox":
+			fmt.Fprint(w, testSingboxProfile)
+		case "base64":
+			fmt.Fprint(w, links.Load())
+		}
+	}))
+	defer panel.Close()
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
+	if err := a.importFeed(t.Context(), "subscribe", actionInput{Kind: "flyx", Link: panel.URL}); err != nil {
+		t.Fatal(err)
+	}
+	before := a.cfg.Feeds[0]
+	for _, invalid := range []string{"<html>temporary outage</html>", "not base64", base64.StdEncoding.EncodeToString([]byte("invalid")),
+		"vless://@192.0.2.1:443", "trojan://user@192.0.2.2:443?type=broken",
+		"ss://user@192.0.2.1:443?plugin=shadow-tls", "naive+https://user@192.0.2.1:443", "tuic://user@192.0.2.1:443"} {
+		links.Store(invalid)
+		err := a.importFeed(t.Context(), "sync", actionInput{ID: before.ID})
+		current := a.cfg.Feeds[0]
+		if err == nil || !strings.Contains(current.SyncError, "Xray") || current.Base64 != before.Base64 || len(a.xrayNodes(a.cfg)) != 1 {
+			t.Fatalf("invalid response replaced valid cache: %v %+v", err, current)
+		}
+	}
+	for _, valid := range []string{"hysteria2://pass@192.0.2.1:443",
+		"naive+https://user:pass@edge.example:443", "tuic://00000000-0000-4000-8000-000000000001:pass@edge.example:443",
+		"ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:pass")) + "@192.0.2.1:443?plugin=shadow-tls", ""} {
+		links.Store(base64.StdEncoding.EncodeToString([]byte(valid)))
+		if err := a.importFeed(t.Context(), "sync", actionInput{ID: before.ID}); err != nil || len(a.xrayNodes(a.cfg)) != 0 || a.cfg.Feeds[0].SyncError != "" {
+			t.Fatalf("failed to accept valid feed without Xray nodes: %v", err)
+		}
 	}
 }
 

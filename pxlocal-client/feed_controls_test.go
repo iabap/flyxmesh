@@ -160,26 +160,130 @@ func TestDesktopFilteredEngineConfigs(t *testing.T) {
 		t.Fatalf("filtered sing-box outbounds: %s", generated)
 	}
 	rules := singbox["route"].(map[string]any)["rules"].([]any)
-	if len(rules) != 11 || rules[5].(map[string]any)["outbound"] != "Real exit" || rules[6].(map[string]any)["outbound"] != "Proxy" {
+	if len(rules) != 9 || rules[5].(map[string]any)["outbound"] != "Real exit" || rules[6].(map[string]any)["outbound"] != "Proxy" {
 		t.Fatalf("sing-box custom targets and rule count: %s", generated)
 	}
 	if first := rules[7].(map[string]any); first["outbound"] != "Proxy" ||
 		!slices.Equal(singboxStringList(first["domain_suffix"]), []string{"other.example.com"}) {
 		t.Fatalf("partially disabled rule: %#v", first)
 	}
-	if retained := rules[8].(map[string]any); retained["domain"] != nil || retained["port"] == nil {
-		t.Fatalf("rule lost its other condition: %#v", retained)
-	}
-	if ip := rules[9].(map[string]any); !slices.Equal(singboxStringList(ip["ip_cidr"]), []string{"203.0.113.0/24"}) {
+	// Neither the domain+port row nor the logical AND may match on the
+	// remaining condition alone after its domain was disabled.
+	if ip := rules[8].(map[string]any); !slices.Equal(singboxStringList(ip["ip_cidr"]), []string{"203.0.113.0/24"}) {
 		t.Fatalf("CIDR filter: %#v", ip)
-	}
-	if logical := rules[10].(map[string]any); len(logical["rules"].([]any)) != 1 {
-		t.Fatalf("nested rule filter: %#v", logical)
 	}
 	cfg.InterruptOnSwitch = false
 	generated, err = singboxRuntimeJSON([]byte(filterSingboxFixture), cfg, "", "")
 	if err != nil || strings.Contains(string(generated), "interrupt_exist_connections") {
 		t.Fatalf("disabled switch leaked imported setting: %v %s", err, generated)
+	}
+}
+
+func TestSingboxConditionOverrides(t *testing.T) {
+	input := []byte(`{"outbounds":[{"type":"direct","tag":"dst"}],"route":{"rules":[
+		{"domain":["sample.example"],"port":[443],"action":"reject"},
+		{"port":[80],"action":"reject"},
+		{"type":"logical","mode":"or","rules":[{"domain":"sample.example"},{"network":"tcp"}],"action":"reject"},
+		{"port":[80],"action":"reject"},
+		{"domain":["sample.example","other.example"],"invert":true,"action":"reject"},
+		{"type":"logical","mode":"or","invert":true,"rules":[{"domain":"sample.example"},{"network":"udp"}],"action":"reject"}
+	],"final":"dst"}}`)
+	views := parseSingboxFeedRules(input)
+	if len(views) != 8 || views[1].Key == "" || views[1].Key == views[2].Key || views[1].Key == views[3].Key {
+		t.Fatalf("unexpected compound keys: %+v", views)
+	}
+	cfg := defaults()
+	cfg.Engine, cfg.DisabledFeedRules = "singbox", []string{views[0].Key, views[1].Key}
+	body, err := singboxRuntimeJSON(input, cfg, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := readSingboxJSON(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := config["route"].(map[string]any)["rules"].([]any)[5:]
+	if len(rows) != 2 || rows[1].(map[string]any)["port"] == nil {
+		t.Fatalf("unexpected conditions: %s", body)
+	}
+	if children := rows[0].(map[string]any)["rules"].([]any); len(children) != 1 || children[0].(map[string]any)["network"] != "tcp" {
+		t.Fatalf("unexpected OR branches: %v", children)
+	}
+	if bin := os.Getenv("SINGBOX_TEST_BIN"); bin != "" {
+		checkCoreConfig(t, bin, body, "check", "-c")
+	}
+}
+
+func TestMigrateLegacySingboxRuleKey(t *testing.T) {
+	body := []byte(`{"outbounds":[{"type":"direct","tag":"dst"}],"route":{"rules":[
+		{"port":[80],"action":"reject"},
+		{"type":"logical","mode":"or","rules":[{"network":"tcp"}],"action":"reject"},
+		{"type":"logical","mode":"or","rules":[{"network":"udp"}],"action":"reject"}
+	]}}`)
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "px.json")}
+	feed := Feed{ID: uniqueID(), Name: "Test", Kind: "singbox", DisabledFeedRules: []string{"RULE,复合条件"}}
+	if err := a.saveFeed(feed, feedBodies{singbox: body}, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	rows := parseSingboxFeedRules(body)
+	check := func(want []bool) {
+		t.Helper()
+		views := setFeedRuleFlags(rows, a.cfg, a.cfg.Feeds[0])
+		for i, disabled := range want {
+			if views[i].Disabled != disabled {
+				t.Fatalf("row %d: %+v, want disabled=%v", i, views[i], disabled)
+			}
+		}
+	}
+	check([]bool{false, true, true})
+	if err := a.action("toggle-feed-rule", actionInput{ID: rows[1].Key, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	check([]bool{false, false, true})
+}
+
+func TestRejectFilteredRelayBeforeSaving(t *testing.T) {
+	for _, engine := range []string{"mihomo", "singbox"} {
+		t.Run(engine, func(t *testing.T) {
+			a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
+			feed := Feed{ID: uniqueID(), Name: "Chain", Kind: engine}
+			var bodies feedBodies
+			if engine == "mihomo" {
+				bodies.yaml = []byte(`proxies:
+  - {name: Exit, type: socks5, server: 192.0.2.1, port: 1080, dialer-proxy: Relay}
+  - {name: Relay, type: socks5, server: 192.0.2.2, port: 1080}
+  - {name: Other, type: socks5, server: 192.0.2.3, port: 1080}
+`)
+			} else {
+				bodies.singbox = []byte(`{"outbounds":[{"type":"socks","tag":"Exit","server":"192.0.2.1","server_port":1080,"detour":"Relay"},{"type":"socks","tag":"Relay","server":"192.0.2.2","server_port":1080},{"type":"socks","tag":"Other","server":"192.0.2.3","server_port":1080}]}`)
+			}
+			if err := a.saveFeed(feed, bodies, nil, false, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.action("feed-filter", actionInput{ID: feed.ID, Text: "Relay"}); err == nil || !strings.Contains(err.Error(), "Relay") {
+				t.Fatalf("unsafe filter accepted: %v", err)
+			}
+			if len(a.cfg.Feeds[0].ExcludeKeywords) != 0 {
+				t.Fatal("rejected filter persisted")
+			}
+			if err := a.action("feed-filter", actionInput{ID: feed.ID, Text: "Relay,Exit"}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, engine := range []string{"mihomo", "singbox"} {
+		cfg := defaults()
+		cfg.Engine, cfg.ActiveFeedID = engine, "feed"
+		cfg.Feeds = []Feed{{ID: "feed", YAML: "x", Singbox: "y", ExcludeKeywords: []string{"quota"}}}
+		var err error
+		if engine == "mihomo" {
+			_, err = mihomoRuntimeYAML([]byte(strings.Replace(filterMihomoFixture, "name: Real exit,", "name: Real exit, dialer-proxy: Traffic fallback,", 1)), cfg, "", "")
+		} else {
+			_, err = singboxRuntimeJSON([]byte(strings.Replace(filterSingboxFixture, `"tag":"Real exit"`, `"tag":"Real exit","detour":"Traffic fallback"`, 1)), cfg, "", "")
+		}
+		if err == nil || !strings.Contains(err.Error(), "Traffic fallback") {
+			t.Fatalf("%s accepted an emptied relay group: %v", engine, err)
+		}
 	}
 }
 
@@ -279,6 +383,21 @@ func TestXrayCustomRuleRoutesToNamedNode(t *testing.T) {
 	}
 	if _, err := buildXrayRuntimeJSON(cfg, compiled, node, "", routing); err != nil {
 		t.Fatal(err)
+	}
+	cfg.Mode, cfg.XrayActive = "rule", node.ID
+	next := cfg
+	next.Feeds = slices.Clone(cfg.Feeds)
+	changed := strings.Replace(string(links), "192.0.2.12", "192.0.2.42", 1)
+	next.Feeds[0].Base64 = feedID("profile:", changed)
+	if err := os.WriteFile(a.cachePath(feed.ID, next.Feeds[0].Base64, ".txt"), []byte(changed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !a.engineNeedsRestart(cfg, next) {
+		t.Fatal("a referenced alternate changed without reloading Xray")
+	}
+	cfg.CustomRules, next.CustomRules = nil, nil
+	if a.engineNeedsRestart(cfg, next) {
+		t.Fatal("unreferenced alternate should not force a reload")
 	}
 }
 

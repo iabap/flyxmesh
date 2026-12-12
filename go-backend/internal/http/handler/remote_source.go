@@ -283,6 +283,7 @@ func (h *Handler) runRemoteSourceLoop(ctx context.Context) {
 		}
 		h.refreshDueRemoteSources(ctx, time.Now())
 		h.refreshDueTemplates(ctx, time.Now())
+		h.refreshDueRuleLibraries(ctx, time.Now())
 	}
 }
 

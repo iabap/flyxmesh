@@ -119,12 +119,19 @@ class FlyxVpnService : VpnService() {
 
     private fun replaceRuntime(ticket: Long, config: AppConfig) {
         if (!current(ticket)) return
+        try {
+            config.validateRuntime()
+        } catch (error: Exception) {
+            val message = redactError(error.localizedMessage ?: "无法加载新配置")
+            FlyxState.log("warn", "保留上次连接 · $message")
+            publishIfCurrent(ticket, FlyxState.status.value.copy(lastError = message))
+            return
+        }
         val next = synchronized(transition) {
             if (!current(ticket)) return
             ++generation
         }
         publishIfCurrent(next, snapshot(config, TunnelState.STARTING))
-        closeRuntime()
         startRuntime(next, config)
     }
 
@@ -414,7 +421,8 @@ class FlyxVpnService : VpnService() {
 
         private fun runtimeKey(config: AppConfig?): List<Any?>? = config?.let {
             val feed = it.activeFeed?.let { value -> listOf(value.id, value.kind, value.rules, value.groups, value.clashGroups,
-                value.defaultAction, value.defaultTarget, value.syncedAt.takeIf { _ -> it.engine == ProxyEngine.SINGBOX }) }
+                value.defaultAction, value.defaultTarget, value.syncedAt.takeIf { _ -> it.engine == ProxyEngine.SINGBOX },
+                value.clashRouting.takeIf { _ -> it.engine == ProxyEngine.MIHOMO }) }
             listOf(it.engine, it.mode, it.activeProfile, it.activeProfiles, feed, it.groupSelections, it.xrayGroups,
                 it.settings.httpPort, it.settings.socksPort, it.settings.proxyBypass, it.customRules,
                 it.activeGroups, it.disabledFeedRuleSignatures, it.ruleFallback, it.perAppMode, it.perAppPackages, it.delayTestURL)

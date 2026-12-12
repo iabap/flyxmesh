@@ -101,7 +101,16 @@ object FlyxState {
 
     @Synchronized
     fun apply(imported: SubscriptionImport): AppConfig {
-        val next = update { imported.apply(it) }
+        val previous = mutableConfig.value
+        val failure = imported.refreshFailure(previous)
+        val next = update {
+            val candidate = imported.apply(it)
+            if (failure == null && candidate.activeFeedID == imported.feed.id && candidate.activeProfiles.isNotEmpty()) {
+                candidate.validateRuntime(imported.bodies[SubscriptionFormat.SINGBOX])
+            }
+            candidate
+        }
+        if (failure != null) error(failure)
         val feedDir = File(context.filesDir, "subscriptions/${imported.feed.id}")
         if (imported.feed.id.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && (feedDir.isDirectory || feedDir.mkdirs())) {
             for ((format, body) in imported.bodies) {
@@ -112,9 +121,9 @@ object FlyxState {
         return next
     }
 
-    fun singboxBody(id: String?): String? {
+    fun subscriptionBody(id: String?, format: SubscriptionFormat): String? {
         if (id == null || !id.matches(Regex("[a-zA-Z0-9_-]{1,128}"))) return null
-        return runCatching { AtomicFile(File(context.filesDir, "subscriptions/$id/singbox")).readFully().decodeToString() }.getOrNull()
+        return runCatching { AtomicFile(File(context.filesDir, "subscriptions/$id/${format.key}")).readFully().decodeToString() }.getOrNull()
     }
 
     @Synchronized
@@ -177,6 +186,32 @@ object FlyxState {
             failWrite(stream)
             throw error
         }
+    }
+}
+
+fun AppConfig.withCachedClashRouting(): AppConfig {
+    val feed = activeFeed ?: return this
+    if (feed.clashRouting != null || sourceNodes.none { it.source == "clash" }) return this
+    val body = FlyxState.subscriptionBody(feed.id, SubscriptionFormat.CLASH) ?: return this
+    val routing = ClashYAMLParser.parse(body).clashRouting
+    return copy(feeds = feeds.map { if (it.id == feed.id) it.copy(clashRouting = routing) else it })
+}
+
+// Compile before replacing a running session. This does not bind ports or
+// start a core, so invalid subscriptions cannot stop a working VPN.
+fun AppConfig.validateRuntime(singboxBody: String? = null) {
+    require(mode == RoutingMode.DIRECT || activeProfiles.isNotEmpty() ||
+        activeGroups.any { it.type == GroupKind.DIRECT || "DIRECT" in it.members }) { "请先添加此内核支持的节点" }
+    when (engine) {
+        ProxyEngine.HTTPS -> RuleEngine(this)
+        ProxyEngine.MIHOMO -> MihomoConfigCompiler.compile(withCachedClashRouting(), controllerPort = 9090, secret = "check")
+        ProxyEngine.SINGBOX -> {
+            val original = if (activeProfiles.any { it.source == "singbox" }) {
+                singboxBody ?: FlyxState.subscriptionBody(activeFeedID, SubscriptionFormat.SINGBOX)
+            } else null
+            SingboxConfigCompiler.compile(this, 9090, "check", subscriptionJson = original)
+        }
+        ProxyEngine.XRAY -> XrayConfigCompiler.compile(this)
     }
 }
 
