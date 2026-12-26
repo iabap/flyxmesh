@@ -191,7 +191,19 @@ final class LoopbackTests: XCTestCase {
         XCTAssertEqual(reject.host, "203.0.113.1")
         XCTAssertEqual(reject.decision.layer, .custom)
         XCTAssertTrue(reject.decision.matchedRuleDescription.contains("203.0.113.0/24"))
-        XCTAssertThrowsError(try TestSocket(port: port))
+        // NWListener.cancel() returns before the kernel necessarily releases the port.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while true {
+            do {
+                try TestSocket(port: port).close()
+            } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ECONNREFUSED) {
+                break
+            }
+            guard ContinuousClock.now < deadline else {
+                return XCTFail("Stopped proxy still accepts connections on port \(port) after 2 seconds")
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
     }
 
     func testRealUpstreamCONNECTUsesIPPinAndReplacesAuthorization() async throws {
