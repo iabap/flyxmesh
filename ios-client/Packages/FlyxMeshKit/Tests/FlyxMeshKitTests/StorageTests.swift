@@ -3,6 +3,28 @@ import XCTest
 @testable import FlyxMeshKit
 
 final class StorageTests: XCTestCase {
+    @MainActor func testDiagnosticsWaitForSelectionsQueuedDuringReload() async {
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (resume, release) = AsyncStream<Void>.makeStream()
+        var applied: [String] = []
+        let updates = TunnelIPC.ConfigUpdates { request in
+            if request.nodeID == "first" {
+                signal.yield()
+                for await _ in resume { break }
+            }
+            applied.append(request.nodeID ?? "reload")
+        }
+        updates.enqueue(.init(command: .switchNode, nodeID: "first"))
+        for await _ in started { break }
+        updates.enqueue(.init(command: .switchNode, nodeID: "second"))
+        updates.enqueue(.init(command: .switchNode, nodeID: "last"))
+        updates.enqueue(.init(command: .reloadConfig))
+        release.yield()
+        await updates.waitUntilIdle()
+        XCTAssertEqual(applied, ["first", "last"])
+        XCTAssertFalse(updates.hasPending)
+    }
+
     func testConnectionStatusIgnoresTrafficButTracksRoutingChanges() {
         var snapshot = TunnelSnapshot(state: .running)
         let original = snapshot.connectionStatus

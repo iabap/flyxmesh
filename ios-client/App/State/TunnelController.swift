@@ -9,10 +9,24 @@ import NetworkExtension
 @MainActor @Observable
 final class TunnelController {
     private(set) var connectionStatus = TunnelSnapshot().connectionStatus
+    @ObservationIgnored var onRouteChange: (() -> Void)?
+    private(set) var updateError: String?
     @ObservationIgnored private(set) var snapshot = TunnelSnapshot() {
         didSet {
             let next = snapshot.connectionStatus
-            if next != connectionStatus { connectionStatus = next }
+            let old = connectionStatus
+            if next != old {
+                connectionStatus = next
+                if next.state == .stopped || next.state == .failed || next.startedAt != old.startedAt {
+                    updateError = nil
+                }
+                // Invalidate old probes before a caller awaiting updateConfig can start a new one.
+                if next.state != old.state || next.engine != old.engine || next.mode != old.mode ||
+                    next.activeFeedID != old.activeFeedID || next.activeNodeID != old.activeNodeID ||
+                    next.activeNodeName != old.activeNodeName || next.localProxyPort != old.localProxyPort {
+                    onRouteChange?()
+                }
+            }
             if snapshot.samples != oldValue.samples { samples = snapshot.samples }
         }
     }
@@ -150,7 +164,20 @@ final class TunnelController {
     }
 
     func updateConfig(_ config: AppConfig, request: TunnelIPC.Request = .init(command: .reloadConfig)) async {
+        #if !targetEnvironment(simulator)
+        if !operationInProgress {
+            if manager == nil { await restoreManager() }
+            if let status = manager?.connection.status, !isRunning || status != .connected {
+                updateStatus(status)
+            }
+        }
+        #endif
         guard isRunning else {
+            #if !targetEnvironment(simulator)
+            // The provider observes changes before loading its initial config. A change
+            // during startup will be applied on its queue once activation finishes.
+            if snapshot.state == .starting { TunnelIPC.notifyConfigChanged() }
+            #endif
             if !isBusy {
                 snapshot.engine = config.engine
                 snapshot.mode = config.mode
@@ -177,9 +204,19 @@ final class TunnelController {
             updateSimulatorSnapshot()
             #else
             let result = try await send(request)
-            if let current = result.snapshot, isRunning { snapshot = current }
+            guard isRunning else { return }
+            guard let current = result.snapshot, current.state == .running else {
+                throw FlyxMeshError.unavailable("未收到隧道配置更新确认。")
+            }
+            if current.updatedAt >= snapshot.updatedAt || snapshot.startedAt == nil { snapshot = current }
+            if request.command == .switchNode, request.nodeID == config.active, current.activeNodeID != request.nodeID {
+                throw FlyxMeshError.unavailable("隧道仍在使用其他节点。")
+            }
             #endif
+            updateError = nil
         } catch {
+            guard isRunning else { return }
+            updateError = LogStore.redact(error.localizedDescription)
             logs.log(.warning, "更新隧道配置失败 · \(error.localizedDescription)")
             snapshot.lastError = LogStore.redact(error.localizedDescription)
         }

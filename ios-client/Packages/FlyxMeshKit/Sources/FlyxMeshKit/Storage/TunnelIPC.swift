@@ -62,6 +62,11 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
 public enum TunnelIPC {
     public static let configChangedNotification = "io.flyxmesh.ios.configChanged"
 
+    public static func notifyConfigChanged() {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(configChangedNotification as CFString), nil, nil, true)
+    }
+
     public final class ConfigObserver: @unchecked Sendable {
         private let onChange: @Sendable () -> Void
 
@@ -78,6 +83,38 @@ public enum TunnelIPC {
             CFNotificationCenterRemoveObserver(CFNotificationCenterGetDarwinNotifyCenter(),
                 Unmanaged.passUnretained(self).toOpaque(),
                 CFNotificationName(configChangedNotification as CFString), nil)
+        }
+    }
+
+    /// The provider loads the whole saved config on every update. Keep the latest
+    /// request while one is in flight, including an explicit node selection after failover.
+    @MainActor public final class ConfigUpdates {
+        private var worker: Task<Void, Never>?
+        private var pending: Request?
+        private let apply: @MainActor (Request) async -> Void
+
+        public init(apply: @escaping @MainActor (Request) async -> Void) {
+            self.apply = apply
+        }
+
+        public var hasPending: Bool { pending != nil }
+
+        public func enqueue(_ request: Request) {
+            if request.command != .reloadConfig || pending?.command != .switchNode {
+                pending = request
+            }
+            guard worker == nil else { return }
+            worker = Task {
+                defer { worker = nil }
+                while let request = pending {
+                    pending = nil
+                    await apply(request)
+                }
+            }
+        }
+
+        public func waitUntilIdle() async {
+            while let worker { await worker.value }
         }
     }
 

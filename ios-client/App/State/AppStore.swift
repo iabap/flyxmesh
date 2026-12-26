@@ -85,8 +85,13 @@ final class AppStore {
     @ObservationIgnored private let subscriptions = SubscriptionService()
     @ObservationIgnored private let diagnostics = DiagnosticsService()
     @ObservationIgnored private let nodeDiagnostics: NodeDiagnosticCore
-    @ObservationIgnored private var reloadTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingReload: TunnelIPC.Request?
+    @ObservationIgnored private lazy var configUpdates: TunnelIPC.ConfigUpdates = .init { [weak self] request in
+        guard let self else { return }
+        await tunnel.updateConfig(config, request: request)
+        if !configUpdates.hasPending, let error = tunnel.updateError {
+            notice = AppNotice(title: "隧道配置更新失败", message: error)
+        }
+    }
     @ObservationIgnored private var batchTask: Task<Void, Never>?
     @ObservationIgnored private var bandwidthTask: Task<Void, Never>?
     @ObservationIgnored private var matrixTask: Task<Void, Never>?
@@ -155,6 +160,7 @@ final class AppStore {
         tunnel = TunnelController(shared: shared, logs: logStore)
         nodeDiagnostics = NodeDiagnosticCore(shared: shared)
         localLogs = logStore.entries
+        tunnel.onRouteChange = { [weak self] in self?.invalidateExitDiagnostics() }
         configObserver = TunnelIPC.ConfigObserver { [weak self] in
             Task { @MainActor [weak self] in self?.refreshSharedConfig() }
         }
@@ -344,7 +350,7 @@ final class AppStore {
         FlyxFeedback.tap()
         var next = config
         next.active = node.id
-        guard next != config || activeProfile?.id != node.id else { return }
+        guard next != config || activeProfile?.id != node.id || tunnel.updateError != nil else { return }
         do { try commit(next, request: .init(command: .switchNode, nodeID: node.id)) }
         catch { report(error, title: "保存配置失败") }
     }
@@ -365,7 +371,7 @@ final class AppStore {
     func selectGroupMember(_ group: PolicyGroup, member: String?) {
         var next = config
         guard config.activePolicyGroups.contains(group),
-              next.selectGroupMember(member, in: group.name), next != config else { return }
+              next.selectGroupMember(member, in: group.name), next != config || tunnel.updateError != nil else { return }
         FlyxFeedback.tap()
         do { try commit(next) }
         catch { report(error, title: "保存配置失败") }
@@ -744,12 +750,28 @@ final class AppStore {
         return rules.count
     }
 
+    private func prepareDiagnostics() async throws {
+        await configUpdates.waitUntilIdle()
+        if let error = tunnel.updateError {
+            throw FlyxMeshError.unavailable("隧道配置未生效，请重新选择节点。\(error)")
+        }
+        if tunnel.isBusy || (tunnel.isRunning && tunnel.snapshot.localProxyPort == nil) {
+            throw FlyxMeshError.unavailable("隧道正在切换，请稍后重试。")
+        }
+    }
+
     func checkExit() async {
         guard !checkingExit else { return }
         checkingExit = true
         exitError = nil
-        let revision = diagnosticRevision
         defer { checkingExit = false }
+        do { try await prepareDiagnostics() }
+        catch {
+            exitInfo = nil
+            exitError = LogStore.redact(error.localizedDescription)
+            return
+        }
+        let revision = diagnosticRevision
         do {
             let info = try await diagnostics.checkExitInfo(viaLocalProxyPort: tunnel.isRunning ? tunnel.snapshot.localProxyPort : nil)
             guard revision == diagnosticRevision else { return }
@@ -763,7 +785,7 @@ final class AppStore {
         }
     }
 
-    func invalidateExitDiagnostics() {
+    private func invalidateExitDiagnostics() {
         diagnosticRevision = UUID()
         exitInfo = nil
         exitError = nil
@@ -786,6 +808,12 @@ final class AppStore {
         let targets = targets.filter { !checkingSites.contains($0.id) }
         guard !targets.isEmpty else { return }
         checkingSites.formUnion(targets.map(\.id))
+        do { try await prepareDiagnostics() }
+        catch {
+            checkingSites.subtract(targets.map(\.id))
+            report(error, title: "无法检测")
+            return
+        }
         let service = diagnostics
         let port = tunnel.isRunning ? tunnel.snapshot.localProxyPort : nil
         let engine = RuleEngine(config: config)
@@ -808,6 +836,8 @@ final class AppStore {
         tracingDomain = true
         domainTrace = nil
         defer { tracingDomain = false }
+        do { try await prepareDiagnostics() }
+        catch { report(error, title: "无法追踪域名"); return }
         let revision = diagnosticRevision
         let port = tunnel.isRunning ? tunnel.snapshot.localProxyPort : nil
         var runningConfig = config
@@ -936,16 +966,7 @@ final class AppStore {
         let saved = try shared.saveConfig(next, preservingMode: next.mode == config.mode)
         adoptConfig(saved)
         reloadProxyWidgets()
-        guard reload else { return }
-        pendingReload = pendingReload == nil ? request : .init(command: .reloadConfig)
-        guard reloadTask == nil else { return }
-        reloadTask = Task {
-            defer { reloadTask = nil }
-            while let request = pendingReload {
-                pendingReload = nil
-                await tunnel.updateConfig(config, request: request)
-            }
-        }
+        if reload { configUpdates.enqueue(request) }
     }
 
     private func adoptConfig(_ next: AppConfig) {

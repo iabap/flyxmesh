@@ -280,6 +280,9 @@ private actor PacketTunnelRuntime {
         guard next != previous else { return }
         if await applyLiveGroupSelection(next, previous: previous, session: session) {
             config = next
+            snapshot.lastError = nil
+            snapshot.policyMembers = snapshot.policyMembers?.filter { previous.groupSelections[$0.key] == next.groupSelections[$0.key] }
+            lastPolicyRefresh = nil
             describe(next)
             persist()
             return
@@ -949,7 +952,17 @@ private final class ClashTelemetry: @unchecked Sendable {
             request.httpBody = try JSONEncoder().encode(["name": member])
         }
         let (_, response) = try await session.data(for: request)
-        return (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return false }
+        // An automatic group can accept a pin but still use another healthy member.
+        // Fall back to recompiling the selection if the running core disagrees.
+        guard let member else { return true }
+        var check = makeRequest(endpoint)
+        check.timeoutInterval = 1
+        check.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, reply) = try await session.data(for: check)
+        guard (reply as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        struct Selection: Decodable { let now: String }
+        return try JSONDecoder().decode(Selection.self, from: data).now == member
     }
 
     func delay(outbound: String, url: URL, timeoutMS: Int) async throws -> Int? {

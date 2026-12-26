@@ -6,6 +6,45 @@ import XCTest
 @testable import FlyxMeshKit
 
 final class LoopbackTests: XCTestCase {
+    @MainActor func testExitRefreshFollowsNodeSwitchOnSameProxyPort() async throws {
+        func upstream(ip: String) throws -> LoopbackFixture {
+            try LoopbackFixture(exchange: { request, client in
+                XCTAssertTrue(request.hasPrefix("CONNECT 203.0.113.8:80 "))
+                try client.send("HTTP/1.1 200 Connection Established\r\n\r\n")
+                _ = try client.readHeader()
+                try client.send(httpResponse(200, body: "{\"ip\":\"\(ip)\"}"))
+            })
+        }
+        let first = try upstream(ip: "192.0.2.1")
+        let second = try upstream(ip: "192.0.2.2")
+        defer { withExtendedLifetime((first, second)) {} }
+        let nodes = [first, second].enumerated().map { index, server in
+            ProxyProfile(name: "Node \(index)", host: "proxy.test", port: Int(server.port),
+                         upstreamIP: "127.0.0.1", protocolName: "http")
+        }
+        let config = AppConfig(engine: .mihomo, mode: .global, active: nodes[0].id, profiles: nodes)
+        let proxy = LocalHTTPSProxyServer(config: config)
+        let port = try await proxy.start()
+        defer { proxy.stop() }
+        let url = try XCTUnwrap(URL(string: "http://203.0.113.8/exit"))
+        let service = DiagnosticsService(ipInfoURL: url, traceURL: url)
+        let before = try await service.checkExitInfo(viaLocalProxyPort: port)
+        XCTAssertEqual(before.ip, "192.0.2.1")
+        let updates = TunnelIPC.ConfigUpdates { request in
+            await Task.yield()
+            var next = config
+            next.active = request.nodeID ?? ""
+            proxy.reload(config: next, closeConnections: next.interruptOnSwitch)
+        }
+        updates.enqueue(.init(command: .switchNode, nodeID: nodes[0].id))
+        updates.enqueue(.init(command: .switchNode, nodeID: nodes[1].id))
+        updates.enqueue(.init(command: .reloadConfig))
+        await updates.waitUntilIdle()
+        let after = try await service.checkExitInfo(viaLocalProxyPort: port)
+        XCTAssertEqual(after.ip, "192.0.2.2")
+        XCTAssertEqual(proxy.boundPort, port)
+    }
+
     func testReloadCanCloseExistingSessionsWithoutDroppingListener() async throws {
         let target = try LoopbackFixture { _ in httpResponse(200, body: "still open") }
         let proxy = LocalHTTPSProxyServer(ruleEngine: RuleEngine(mode: .direct))
