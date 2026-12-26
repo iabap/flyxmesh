@@ -57,12 +57,12 @@ Multi-entry tunnels now support optional Cloudflare DNS failover. Automatic inbo
 | Platform | Stable release | Package |
 | --- | --- | --- |
 | Windows and macOS | [v1.3.9](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.9) | Choose `windows-amd64` for Windows, `darwin-arm64` for Apple silicon or `darwin-amd64` for Intel Macs. |
-| Android | [v1.0.9](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.9) | Choose `arm64` for ARM64 phones or `universal` for x86_64 support. |
-| iOS | [v1.3.8](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.8) | Requires iOS 17 or later. [Sign the IPA and its extensions](ios-client/README.md#打包-ipa-与全能签安装) before installation. |
+| Android | [v1.0.10](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.10) | Choose `arm64` for ARM64 phones or `universal` for x86_64 support. |
+| iOS | [v1.3.9](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.9) | Requires iOS 17 or later. [Sign the IPA and its extensions](ios-client/README.md#打包-ipa-与全能签安装) before installation. |
 
 Choose the full package for Mihomo, sing-box or Xray, or `https-only` for the built-in HTTPS engine. Each release includes `SHA256SUMS.txt`.
 
-iOS v1.3.8 shows direct and proxied destinations in Diagnostics → Recent Connections, makes the subscription list more compact, and fixes missing Taiwan icons. See the [changelog](doc/changelog.md).
+Android v1.0.10 adds Recent Connections and preserves subscription DNS settings in Mihomo. iOS v1.3.9 clears stale diagnostics when switching nodes. See the [changelog](doc/changelog.md).
 
 ## ✨ Key Features
 

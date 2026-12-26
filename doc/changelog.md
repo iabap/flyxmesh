@@ -4,6 +4,14 @@
 
 面板、节点和客户端均在 [FlyxMesh 发布页](https://github.com/iabap/flyxmesh/releases)下载。3.11.1 及更早的面板版本可查阅 [FLYX 历史发布](https://github.com/kure29/flyx/releases)。
 
+## FlyxMesh Android v1.0.10、iOS v1.3.9
+
+2026-12-26
+
+- [Android v1.0.10](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.10) 在检测页新增最近连接，可按目标和出口筛选。Mihomo 保留订阅中的 DNS 与嗅探设置，sing-box 修复了规则集下载和 DNS 查询对出口的引用。
+- [iOS v1.3.9](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.9) 切换节点或策略组后清除旧出口的检测结果，等待隧道应用新配置后再检测。更新失败时会提示重新选择节点。
+- **升级** 无需更新面板或节点。iOS 安装前仍需重新签名。
+
 ## FlyxMesh iOS v1.3.8
 
 2026-12-13
