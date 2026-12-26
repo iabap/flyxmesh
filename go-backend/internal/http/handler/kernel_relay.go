@@ -670,6 +670,13 @@ func (h *Handler) inboundShare(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, response.OK(out))
 }
 
+func (h *Handler) githubProxyURL() string {
+	if enabled, proxy := h.getGithubProxyConfig(); enabled {
+		return proxy
+	}
+	return ""
+}
+
 // openSubscription serves GET /api/v1/open_api/sub/{token}. It is outside
 // JWT auth; the 128-bit token is the credential and is compared in constant
 // time.
@@ -761,6 +768,9 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 	} else {
 		p := parsePipeline(sub.Options)
 		opts := h.subOptions(p)
+		if opts.Rules {
+			opts.RuleSetMirror = h.githubProxyURL()
+		}
 		if p.Rules && format != kernel.FormatPxLocal && kernel.SubscriptionTemplateSlot(format, opts) == "" {
 			opts.Routing, err = h.resolveRouting(p)
 			if err != nil {

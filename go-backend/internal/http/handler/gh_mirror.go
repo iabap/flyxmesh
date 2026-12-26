@@ -65,6 +65,7 @@ func ghMirrorRepos() map[string]bool {
 // legacyGithubRepos are other names this project's repository has had.
 var legacyGithubRepos = []string{"seren233/flyx"}
 
+var ghMirrorRuleFile = regexp.MustCompile(`^[A-Za-z0-9._!@-]+\.(mrs|srs|yaml)$`)
 var ghMirrorSegment = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // ghMirrorUpstream names the GitHub resource a request asks for.
@@ -126,7 +127,11 @@ func parseGHMirrorPath(rest, rawQuery string) (*ghMirrorUpstream, error) {
 	}
 	host, path, _ := strings.Cut(rest, "/")
 	parts := strings.Split(path, "/")
-	for _, p := range parts {
+	for i, p := range parts {
+		// MetaCubeX geosite names include geolocation-!cn and steam@cn.
+		if i == len(parts)-1 && strings.EqualFold(host, "raw.githubusercontent.com") && ghMirrorRuleFile.MatchString(p) {
+			continue
+		}
 		if !ghMirrorSegment.MatchString(p) || p == "." || p == ".." {
 			return nil, fmt.Errorf("不支持的地址")
 		}

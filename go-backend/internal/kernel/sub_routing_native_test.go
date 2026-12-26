@@ -47,7 +47,7 @@ func TestRoutingNativeSettings(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(mh), &parsed); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"udp://192.168.1.1:53", "tls://dot.pub:853", "tls://one.one.one.one:853#节点选择", "127.0.0.1:9090", "fallback-filter", "fallback-lazy-query: false", "disable-ipv6=true", "mtu: 1400", "RULE-SET,ip-cn,DIRECT"} {
+	for _, s := range []string{"udp://192.168.1.1:53", "tls://dot.pub:853", "tls://one.one.one.one:853#节点选择", "127.0.0.1:9090", "fallback-filter", "+.office.test", "disable-ipv6=true", "mtu: 1400", "RULE-SET,ip-cn,DIRECT"} {
 		if !strings.Contains(mh, s) {
 			t.Errorf("missing %s in Mihomo profile", s)
 		}
@@ -98,5 +98,97 @@ func TestRoutingRejectsBadNativeOptions(t *testing.T) {
 		if _, err := p.compile(); err == nil {
 			t.Errorf("accepted %+v", p)
 		}
+	}
+}
+
+func TestSingboxRuleDNS(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		routing  *SubscriptionRouting
+		evaluate bool
+	}{
+		{"classic", nil, false},
+		{"resolve", &SubscriptionRouting{Mode: "smart", ResolveCN: true, SingboxVersion: "1.14"}, true},
+		{"parallel", &SubscriptionRouting{Mode: "smart", ParallelDNS: true, LocalDNS: "ali", SingboxVersion: "1.14"}, true},
+		{"ipv4", &SubscriptionRouting{Mode: "smart", ResolveCN: true, IPv6: "ipv4", SingboxVersion: "1.12"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.routing != nil {
+				tc.routing.Services = map[string]string{"youtube": "proxy"}
+			}
+			body := renderRouting(t, FormatSingbox, SubOptions{Rules: true, RuleGroups: []string{"youtube"}, Routing: tc.routing})
+			var cfg struct {
+				DNS struct {
+					Independent    bool `json:"independent_cache"`
+					Reverse        bool `json:"reverse_mapping"`
+					Servers, Rules []obj
+				}
+				Experimental struct {
+					Cache struct{ Enabled bool } `json:"cache_file"`
+				}
+				Route struct{ Rules []obj }
+			}
+			if err := json.Unmarshal([]byte(body), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			if !cfg.Experimental.Cache.Enabled || !cfg.DNS.Independent || !cfg.DNS.Reverse {
+				t.Fatal("missing DNS or persistent cache settings")
+			}
+			ipv4 := tc.routing != nil && tc.routing.IPv6 == "ipv4"
+			var fake obj
+			for _, server := range cfg.DNS.Servers {
+				if server["tag"] == "dns-fakeip" {
+					fake = server
+				}
+			}
+			if fake["type"] != "fakeip" || fake["inet4_range"] != "198.18.0.0/15" || (ipv4 && fake["inet6_range"] != nil) || (!ipv4 && fake["inet6_range"] != "fc00::/18") {
+				t.Fatalf("fakeip server %v", fake)
+			}
+			var evaluated bool
+			servers := map[string][]string{}
+			for i, r := range cfg.DNS.Rules {
+				if r["action"] == "evaluate" {
+					evaluated = true
+					local := "dns-local"
+					if tc.routing != nil && tc.routing.LocalDNS == "ali" {
+						local = "dns-direct"
+					}
+					if r["server"] != local || r["timeout"] != "500ms" || len(cfg.DNS.Rules) < i+3 {
+						t.Fatalf("evaluate %v", r)
+					}
+					response, fallback := cfg.DNS.Rules[i+1], cfg.DNS.Rules[i+2]
+					if response["rule_set"] != "ip-cn" || response["match_response"] != true || response["race"] != true || response["action"] != "respond" || fallback["server"] != "dns-remote" || fallback["speculative"] != true {
+						t.Fatalf("race %v %v", response, fallback)
+					}
+				}
+				if r["server"] == "dns-fakeip" {
+					types, _ := r["query_type"].([]any)
+					if r["rewrite_ttl"] != float64(1) || len(types) == 0 || types[0] != "A" || (ipv4 && len(types) != 1) || (!ipv4 && (len(types) != 2 || types[1] != "AAAA")) {
+						t.Fatalf("fakeip rule %v", r)
+					}
+				}
+				sets, _ := r["rule_set"].([]any)
+				for _, site := range sets {
+					key := site.(string)
+					servers[key] = append(servers[key], r["server"].(string))
+				}
+			}
+			if evaluated != tc.evaluate {
+				t.Errorf("evaluate=%t", evaluated)
+			}
+			for _, site := range []string{"site-youtube", "site-geolocation-not-cn"} {
+				if strings.Join(servers[site], ",") != "dns-fakeip,dns-remote" {
+					t.Errorf("%s DNS %v", site, servers[site])
+				}
+			}
+			if tc.routing == nil && (strings.Join(servers["site-private"], ",") != "dns-local" || strings.Join(servers["site-cn"], ",") != "dns-local") {
+				t.Error("missing domestic DNS routing")
+			}
+			rules := cfg.Route.Rules
+			n := len(rules)
+			if n < 2 || rules[n-2]["action"] != "resolve" || rules[n-1]["rule_set"].([]any)[0] != "ip-cn" {
+				t.Fatal("missing resolve immediately before ip-cn")
+			}
+		})
 	}
 }

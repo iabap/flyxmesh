@@ -544,7 +544,10 @@ export const EN_DICT: Record<string, string> = {
   "命中 GFW 名单的域名走代理，未命中时直连。所选服务策略优先。":
     "Proxy GFWList matches and connect directly otherwise. Selected service policies take priority.",
   "国内 IP": "China IPs",
-  国内域名: "China domains",
+  "Apple 国内": "Apple China",
+  非中国域名: "Non-China domains",
+  "国内直连模式在支持的客户端上使用 FakeIP。国内域名由直连 DNS 解析，境外域名由代理 DNS 解析。":
+    "China direct mode uses FakeIP on supported clients. Direct DNS resolves Chinese domains and proxy DNS resolves other domains.",
   "在「订阅 → 分流 → 规则库」添加域名或网段名单后即可引用。":
     "Add domains or IP ranges under Subscriptions → Routing → Rule lists.",
   "在订阅的「规则」中引用。修改后，下次刷新订阅时生效。":
@@ -574,8 +577,8 @@ export const EN_DICT: Record<string, string> = {
   新建方案: "New profile",
   "智能兼容 · 直连双栈，代理 IPv4": "Auto · dual stack direct, IPv4 proxy",
   "更新间隔（小时）": "Update interval (hours)",
-  "未知域名会同时发送给两边的 DNS。sing-box 1.14+ 最多等 500 毫秒优先采用国内结果，Mihomo 使用本机 GeoIP 筛选。旧版 sing-box 沿用单路解析。":
-    "Both resolvers see unknown domains. sing-box 1.14+ waits up to 500 ms for a Chinese IP. Mihomo uses local GeoIP. Older sing-box versions use one resolver.",
+  "未知域名会同时发送给直连和代理 DNS。sing-box 1.14+ 最多等 500 毫秒，未获得国内 IP 时改用代理 DNS 的结果。Mihomo 用本机 GeoIP 筛选，旧版 sing-box 沿用单路解析。":
+    "Both resolvers receive unknown domains at the same time. sing-box 1.14+ waits up to 500 ms for a Chinese IP, then falls back to the proxy DNS result. Mihomo uses local GeoIP. Older sing-box versions use one resolver.",
   本地控制端口: "Local controller port",
   "来源为 MetaCubeX，面板每天刷新。也可选择自己的代理名单。":
     "Updated daily from MetaCubeX. You can also choose a custom proxy list.",

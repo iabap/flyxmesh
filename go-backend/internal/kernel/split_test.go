@@ -39,6 +39,9 @@ func ruleTargets(rules []interface{}, key string) []string {
 
 func TestSplitXray(t *testing.T) {
 	cfg := renderJSON(t, TypeXray, []Inbound{splitInbound()})
+	if cfg["routing"].(obj)["domainStrategy"] != "IPIfNonMatch" {
+		t.Fatal("Xray must retry unmatched domains against IP rules")
+	}
 	rules := cfg["routing"].(map[string]interface{})["rules"].([]interface{})
 	got := strings.Join(ruleTargets(rules, "outboundTag"), ",")
 	want := strings.Join([]string{
@@ -87,7 +90,9 @@ func TestSplitSingboxWithChain(t *testing.T) {
 	got := strings.Join(ruleTargets(rules, "outbound"), ",")
 	want := strings.Join([]string{
 		"sniff",
-		"via-1-s1-u7(u)", "via-1-s1", // rule sets (netflix + cn)
+		"via-1-s1-u7(u)", "via-1-s1", // geosite rule sets (netflix + cn)
+		"resolve",
+		"via-1-s1-u7(u)", "via-1-s1", // geoip rule set (cn)
 		"reject(u)", "reject", // ads rule set
 		"reject(u)", "reject", // bt
 		"flyx-u7(u)", "direct", "flyx-u7(u)", "direct", // custom domain, IP
@@ -98,15 +103,18 @@ func TestSplitSingboxWithChain(t *testing.T) {
 	if got != want {
 		t.Fatalf("rules:\n got %s\nwant %s", got, want)
 	}
+	if cfg["dns"] == nil || route["default_domain_resolver"] != "flyx-local-resolver" {
+		t.Fatalf("resolve requires a DNS server and default_domain_resolver: dns=%v route=%v", cfg["dns"], route["default_domain_resolver"])
+	}
 	sets := route["rule_set"].([]interface{})
 	if len(sets) != 5 { // netflix, cn (geosite + geoip), ads, openai
 		t.Fatalf("rule sets defined once each: %v", sets)
 	}
 	first := sets[0].(map[string]interface{})
-	if first["tag"] != "geosite-netflix" || first["url"] != "https://gh.example.com/https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-netflix.srs" {
+	if first["tag"] != "geosite-netflix" || first["url"] != "https://gh.example.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/netflix.srs" {
 		t.Fatalf("rule set: %v", first)
 	}
-	if u := sets[2].(map[string]interface{})["url"].(string); !strings.Contains(u, "sing-geoip/rule-set/geoip-cn.srs") {
+	if u := sets[2].(map[string]interface{})["url"].(string); !strings.Contains(u, "MetaCubeX/meta-rules-dat/sing/geo/geoip/cn.srs") {
 		t.Fatalf("geoip rule set: %s", u)
 	}
 	if cfg["experimental"] == nil || first["http_client"] != "rule-set" || cfg["http_clients"] == nil {
@@ -143,5 +151,29 @@ func TestXrayGeoData(t *testing.T) {
 		files[0].URL != "https://gh.example.com/https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat" ||
 		files[1].ChecksumURL != "https://gh.example.com/https://github.com/v2fly/geoip/releases/latest/download/geoip.dat.sha256sum" {
 		t.Fatalf("geo data: %+v", files)
+	}
+}
+
+func TestSingboxSplitResolvesOncePerInbound(t *testing.T) {
+	a := splitInbound()
+	a.Users = nil
+	a.Split = []SplitRule{
+		{Domains: []string{"local.test"}, Action: SplitDirect},
+		{IPs: []string{"192.0.2.0/24"}, Action: SplitBlock},
+		{Categories: []string{"cn"}, Action: SplitDirect},
+	}
+	b := a
+	b.ID = 2
+	_, rules, _, err := singboxChainRoutes([]Inbound{a, b}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(ruleTargets(rules, "outbound"), ","); got != "sniff,direct,resolve,reject,direct,direct,sniff,direct,resolve,reject,direct,direct" {
+		t.Fatal(got)
+	}
+	for i, in := range []Inbound{a, b} {
+		if tags := rules[i*6+2].(obj)["inbound"].([]string); len(tags) != 1 || tags[0] != in.Tag() {
+			t.Fatalf("resolve tags %v", tags)
+		}
 	}
 }

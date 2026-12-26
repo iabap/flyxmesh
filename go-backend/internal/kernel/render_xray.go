@@ -47,7 +47,7 @@ func renderXrayWith(inbounds []Inbound, opts RenderOptions) (string, error) {
 	}
 	cfg["outbounds"] = outbounds
 	if len(rules) > 0 {
-		cfg["routing"] = obj{"rules": rules}
+		cfg["routing"] = obj{"domainStrategy": "IPIfNonMatch", "rules": rules}
 	}
 	// [CUSTOM:static-proxy] START
 	if err := injectXrayStaticProxies(cfg, inbounds, opts.StaticProxyBindings); err != nil {

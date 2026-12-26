@@ -878,6 +878,9 @@ func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string,
 		return body, "application/json; charset=utf-8", err
 	case FormatSurge:
 		lines := []string{"[Proxy]"}
+		if opts.Rules {
+			lines = []string{surgeGeneral, "", "[Proxy]"}
+		}
 		names := []string{}
 		var rendered []Endpoint
 		var proxyLines []string
@@ -906,7 +909,7 @@ func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string,
 			for _, g := range regionGroups(names) {
 				regionNames = append(regionNames, g.name)
 				regionLines = append(regionLines, g.name+" = url-test, "+strings.Join(g.members, ", ")+
-					", url=http://www.gstatic.com/generate_204, interval=300")
+					", url=http://www.gstatic.com/generate_204, interval=300, tolerance=50")
 			}
 			choices = append(regionNames, names...)
 		}
@@ -927,7 +930,7 @@ func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string,
 			// Service selectors reference this group even without region matches.
 			auto := "自动选择 = select, DIRECT"
 			if len(names) > 0 {
-				auto = "自动选择 = url-test, " + strings.Join(names, ", ") + ", url=https://www.gstatic.com/generate_204, interval=300"
+				auto = "自动选择 = url-test, " + strings.Join(names, ", ") + ", url=https://www.gstatic.com/generate_204, interval=300, tolerance=50"
 			}
 			lines = append(lines, auto)
 			for _, g := range rulePolicyGroups(opts, regionNames, names) {
@@ -997,7 +1000,7 @@ func clashProfile(endpoints []Endpoint, withRegions bool, opts SubOptions, stash
 				members[i] = m
 			}
 			regionNodes = append(regionNodes, yamlNode{{"name", g.name}, {"type", "url-test"},
-				{"url", "https://www.gstatic.com/generate_204"}, {"interval", 300}, {"proxies", members}})
+				{"url", "https://www.gstatic.com/generate_204"}, {"interval", 300}, {"tolerance", 50}, {"proxies", members}})
 		}
 		selectList = append(append([]interface{}{"自动选择"}, regionNames...), names...)
 	}
@@ -1011,7 +1014,7 @@ func clashProfile(endpoints []Endpoint, withRegions bool, opts SubOptions, stash
 	groups := []interface{}{
 		yamlNode{{"name", "节点选择"}, {"type", "select"}, {"proxies", selectList}},
 		yamlNode{{"name", "自动选择"}, {"type", "url-test"}, {"url", "https://www.gstatic.com/generate_204"},
-			{"interval", 300}, {"proxies", autoList}},
+			{"interval", 300}, {"tolerance", 50}, {"proxies", autoList}},
 	}
 	rules := []interface{}{"GEOIP,LAN,DIRECT,no-resolve", "MATCH,节点选择"}
 	var providers yamlNode
@@ -1032,7 +1035,7 @@ func clashProfile(endpoints []Endpoint, withRegions bool, opts SubOptions, stash
 			profile = append(profile, smartClashSettings(opts)...)
 			profile = append(profile, opts.nativeClashSettings()...)
 		} else {
-			profile = append(profile, clashRuleSettings()...)
+			profile = append(profile, clashRuleSettings(providers)...)
 		}
 	}
 	profile = append(profile,
@@ -1043,6 +1046,14 @@ func clashProfile(endpoints []Endpoint, withRegions bool, opts SubOptions, stash
 	}
 	profile = append(profile, yamlField{"rules", rules})
 	return marshalYAML(profile)
+}
+
+func singboxClientInbounds() []interface{} {
+	return []interface{}{
+		map[string]interface{}{"type": "tun", "tag": "tun-in", "address": []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
+			"auto_route": true, "strict_route": true},
+		map[string]interface{}{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080},
+	}
 }
 
 func singboxProfile(endpoints []Endpoint, withRegions bool, opts SubOptions) (string, error) {
@@ -1096,7 +1107,7 @@ func singboxProfile(endpoints []Endpoint, withRegions bool, opts SubOptions) (st
 			regionNames = append(regionNames, g.name)
 			regionList = append(regionList, g.name)
 			regionOutbounds = append(regionOutbounds, map[string]interface{}{"type": "urltest", "tag": g.name,
-				"outbounds": g.members, "url": "https://www.gstatic.com/generate_204", "interval": "5m"})
+				"outbounds": g.members, "url": "https://www.gstatic.com/generate_204", "interval": "5m", "tolerance": 50})
 		}
 		selectList = append(append([]interface{}{"自动选择"}, regionNames...), names...)
 	}
@@ -1110,7 +1121,7 @@ func singboxProfile(endpoints []Endpoint, withRegions bool, opts SubOptions) (st
 	groups := []interface{}{
 		map[string]interface{}{"type": "selector", "tag": "节点选择", "outbounds": selectList},
 		map[string]interface{}{"type": "urltest", "tag": "自动选择", "outbounds": autoList,
-			"url": "https://www.gstatic.com/generate_204", "interval": "5m"},
+			"url": "https://www.gstatic.com/generate_204", "interval": "5m", "tolerance": 50},
 	}
 	if opts.Rules {
 		for _, g := range rulePolicyGroups(opts, regionList, plain) {
@@ -1126,12 +1137,8 @@ func singboxProfile(endpoints []Endpoint, withRegions bool, opts SubOptions) (st
 	}
 	groups = append(groups, append(chainOutbounds, regionOutbounds...)...)
 	cfg := map[string]interface{}{
-		"log": map[string]interface{}{"level": "warn"},
-		"inbounds": []interface{}{
-			map[string]interface{}{"type": "tun", "tag": "tun-in", "address": []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
-				"auto_route": true, "strict_route": true},
-			map[string]interface{}{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080},
-		},
+		"log":       map[string]interface{}{"level": "warn"},
+		"inbounds":  singboxClientInbounds(),
 		"outbounds": append(append(groups, outbounds...), map[string]interface{}{"type": "direct", "tag": "direct"}),
 		"route": map[string]interface{}{
 			"auto_detect_interface": true,
@@ -1153,8 +1160,8 @@ func singboxProfile(endpoints []Endpoint, withRegions bool, opts SubOptions) (st
 		route["final"] = ruleTarget(opts.finalTarget(), "direct")
 		route["default_domain_resolver"] = "dns-local"
 		cfg["dns"] = dns
+		cfg["experimental"] = obj{"cache_file": obj{"enabled": true}}
 		if opts.plan != nil {
-			cfg["experimental"] = obj{"cache_file": obj{"enabled": true}}
 			opts.applySingboxSettings(cfg, &wgEndpoints)
 		}
 	}

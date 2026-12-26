@@ -13,6 +13,17 @@ import "strings"
 
 const testURL = "http://www.gstatic.com/generate_204"
 
+const surgeGeneral = `[General]
+loglevel = notify
+ipv6 = true
+dns-server = 223.5.5.5, 119.29.29.29, system
+doh-server = https://dns.alidns.com/dns-query, https://doh.pub/dns-query
+skip-proxy = 127.0.0.1, 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, localhost, *.local
+tun-excluded-routes = 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255/32
+internet-test-url = http://www.gstatic.com/generate_204
+proxy-test-url = http://www.gstatic.com/generate_204
+test-timeout = 3`
+
 // clientGroup is a policy group in client-neutral form: auto groups test
 // latency, the others are picked by hand. "DIRECT" / "REJECT" are the
 // client's built-in policies.
@@ -72,7 +83,7 @@ func loonConfig(endpoints []Endpoint, opts SubOptions) string {
 	lines = append(lines, "", "[Proxy Group]")
 	for _, g := range clientGroups(names, opts) {
 		if g.auto {
-			lines = append(lines, g.name+" = url-test,"+strings.Join(g.members, ",")+",url = "+testURL+",interval = 600")
+			lines = append(lines, g.name+" = url-test,"+strings.Join(g.members, ",")+",url = "+testURL+",interval = 600,tolerance=50")
 		} else {
 			lines = append(lines, g.name+" = select,"+strings.Join(g.members, ","))
 		}
@@ -87,7 +98,7 @@ func loonConfig(endpoints []Endpoint, opts SubOptions) string {
 	lines = append(lines, "FINAL,"+opts.finalTarget(), "", "[Remote Rule]")
 	for _, s := range ruleSteps(opts) {
 		for _, n := range append(append([]string{}, s.set.lists...), s.set.ipLists...) {
-			lines = append(lines, listRuleURL("Loon", n, ".list")+",policy="+s.target+",tag="+n+",enabled=true")
+			lines = append(lines, applyRuleMirror(listRuleURL("Loon", n, ".list"), opts.RuleSetMirror)+",policy="+s.target+",tag="+n+",enabled=true")
 		}
 	}
 	return strings.Join(lines, "\n") + "\n"
@@ -133,7 +144,7 @@ func qxConfig(endpoints []Endpoint, opts SubOptions) string {
 		}
 		if g.auto {
 			lines = append(lines, "url-latency-benchmark = "+g.name+", "+strings.Join(members, ", ")+
-				", check-interval=600, alive-checking=false, tolerance=0")
+				", check-interval=600, alive-checking=false, tolerance=50")
 		} else {
 			lines = append(lines, "static = "+g.name+", "+strings.Join(members, ", "))
 		}
@@ -141,7 +152,7 @@ func qxConfig(endpoints []Endpoint, opts SubOptions) string {
 	lines = append(lines, "", "[server_remote]", "", "[filter_remote]")
 	for _, s := range ruleSteps(opts) {
 		for _, n := range append(append([]string{}, s.set.lists...), s.set.ipLists...) {
-			lines = append(lines, listRuleURL("QuantumultX", n, ".list")+", tag="+n+", force-policy="+qxPolicy(s.target)+
+			lines = append(lines, applyRuleMirror(listRuleURL("QuantumultX", n, ".list"), opts.RuleSetMirror)+", tag="+n+", force-policy="+qxPolicy(s.target)+
 				", update-interval=86400, opt-parser=false, enabled=true")
 		}
 	}
@@ -177,11 +188,12 @@ func shadowrocketConfig(endpoints []Endpoint, opts SubOptions) string {
 	for _, g := range clientGroups(names, opts) {
 		node := yamlNode{{"name", g.name}, {"type", "select"}}
 		if g.auto {
-			node = yamlNode{{"name", g.name}, {"type", "url-test"}, {"url", testURL}, {"interval", 600}}
+			node = yamlNode{{"name", g.name}, {"type", "url-test"}, {"url", testURL}, {"interval", 600}, {"tolerance", 50}}
 		}
 		groups = append(groups, append(node, yamlField{"proxies", g.members}))
 	}
 	providers := yamlNode{}
+	seen := map[string]bool{}
 	var rules []interface{}
 	for _, s := range ruleSteps(opts) {
 		for _, m := range s.matches {
@@ -189,23 +201,29 @@ func shadowrocketConfig(endpoints []Endpoint, opts SubOptions) string {
 		}
 		for _, n := range s.set.lists {
 			tag := "list-" + strings.ToLower(n)
-			providers = append(providers, yamlField{tag, yamlNode{
-				{"type", "http"}, {"behavior", "classical"},
-				{"url", listRuleURL("Clash", n, ".yaml")},
-				{"path", "./ruleset/" + tag + ".yaml"}, {"interval", 86400},
-			}})
+			if !seen[tag] {
+				seen[tag] = true
+				providers = append(providers, yamlField{tag, yamlNode{
+					{"type", "http"}, {"behavior", "classical"},
+					{"url", applyRuleMirror(listRuleURL("Clash", n, ".yaml"), opts.RuleSetMirror)},
+					{"path", "./ruleset/" + tag + ".yaml"}, {"interval", 86400},
+				}})
+			}
 			rules = append(rules, "RULE-SET,"+tag+","+s.target)
 		}
 		if s.source == "cn" && len(s.set.ips) > 0 {
-			rules = append(rules, "GEOIP,CN,DIRECT")
+			rules = append(rules, "GEOIP,CN,"+s.target)
 		}
-	}
-	if opts.plan == nil {
-		rules = append(rules, "GEOIP,CN,"+ruleDirectGroup)
 	}
 	rules = append(rules, "MATCH,"+opts.finalTarget())
 	return marshalYAML(yamlNode{
-		{"mode", "rule"},
+		{"mode", "rule"}, {"unified-delay", true},
+		{"dns", yamlNode{
+			{"enable", true}, {"ipv6", true}, {"enhanced-mode", "fake-ip"}, {"fake-ip-range", "198.18.0.1/16"},
+			{"default-nameserver", []string{"223.5.5.5", "119.29.29.29"}},
+			{"nameserver", domesticDoH}, {"fallback", foreignDoH},
+			{"fallback-filter", yamlNode{{"geoip", true}, {"geoip-code", "CN"}}},
+		}},
 		{"proxies", proxies},
 		{"proxy-groups", groups},
 		{"rule-providers", providers},

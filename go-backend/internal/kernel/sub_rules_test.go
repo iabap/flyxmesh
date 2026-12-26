@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -427,5 +428,153 @@ func TestSubscriptionRulesShadowrocket(t *testing.T) {
 	}
 	if !dialed {
 		t.Fatalf("chained landing copies missing:\n%s", body)
+	}
+}
+
+func TestRoutingServiceAndCountryOrder(t *testing.T) {
+	p := &SubscriptionRouting{Mode: "smart", ResolveCN: true, Services: map[string]string{"ads": "reject", "games": "proxy", "microsoft": "direct", "ai": "proxy"}}
+	o := SubOptions{Rules: true, Routing: p}
+	body := renderRouting(t, FormatClash, o)
+	assertRuleOrder(t, body, "IP-CIDR6,ff00::/8,DIRECT,no-resolve", "RULE-SET,site-private,DIRECT",
+		"RULE-SET,ip-private,DIRECT,no-resolve", "DOMAIN-SUFFIX,doubleclick.net,REJECT", "RULE-SET,site-category-ads-all,REJECT",
+		"DOMAIN-SUFFIX,copilot.microsoft.com,AI 服务", "RULE-SET,site-openai,AI 服务",
+		"RULE-SET,site-github,节点选择", "DOMAIN-SUFFIX,microsoft.com,DIRECT", "RULE-SET,site-microsoft,DIRECT",
+		"RULE-SET,site-steam-cn,DIRECT", "RULE-SET,site-category-games-cn,DIRECT", "DOMAIN-SUFFIX,steampowered.com,游戏平台",
+		"RULE-SET,site-steam,游戏平台", "DOMAIN-SUFFIX,qq.com,DIRECT", "RULE-SET,site-cn,DIRECT",
+		"RULE-SET,site-geolocation-not-cn,节点选择", "RULE-SET,ip-cn,DIRECT", "MATCH,节点选择")
+	p.Services["github"] = "direct"
+	if body = renderRouting(t, FormatClash, o); strings.Count(body, "RULE-SET,site-github,") != 1 || !strings.Contains(body, "RULE-SET,site-github,DIRECT") {
+		t.Error("Microsoft overrode the explicit GitHub selection")
+	}
+	for _, host := range strings.Fields("1.0.0.127.in-addr.arpa msftconnecttest.com dns.msftncsi.com captive.apple.com connectivitycheck.gstatic.com 198.19.1.1 224.0.0.1 255.255.255.255 ff02::1") {
+		if got, err := p.Preview(host); err != nil || got.Source != "lan" || got.Target != "DIRECT" {
+			t.Errorf("LAN %s: %+v %v", host, got, err)
+		}
+	}
+	for _, host := range strings.Fields("x.ai grok.com perplexity.ai cursor.sh cursor.com poe.com copilot.microsoft.com notebooklm.google.com labs.google mistral.ai groq.com huggingface.co") {
+		if got, err := p.Preview(host); err != nil || got.Source != "ai" {
+			t.Errorf("AI %s: %+v %v", host, got, err)
+		}
+	}
+}
+
+func TestSubscriptionRuleSetMirrorAndTolerance(t *testing.T) {
+	const mirror = "https://mirror.example/"
+	for _, format := range []string{FormatClash, FormatStash, FormatSingbox, FormatSurge, FormatLoon, FormatQX, FormatShadowrocket} {
+		t.Run(format, func(t *testing.T) {
+			o := SubOptions{Rules: true, RuleGroups: allRuleGroupKeys(), RuleSetMirror: mirror}
+			body := renderRouting(t, format, o)
+			const raw = "https://raw.githubusercontent.com/"
+			if strings.Count(body, raw) == 0 || strings.Count(body, raw) != strings.Count(body, mirror+raw) || strings.Contains(body, "download_detour") || strings.Contains(body, `proxy: "节点选择"`) {
+				t.Fatal("rule sets must use the mirror without a download detour")
+			}
+			if format == FormatSurge || format == FormatShadowrocket {
+				if strings.Count(body, "GEOIP,CN,") != 1 || !strings.Contains(body, "GEOIP,CN,"+ruleDirectGroup) {
+					t.Fatal("expected exactly one classic CN IP fallback")
+				}
+			}
+			group, tolerance := "url-test,", "tolerance=50"
+			switch format {
+			case FormatClash, FormatStash, FormatShadowrocket:
+				group, tolerance = `type: "url-test"`, "tolerance: 50"
+			case FormatSingbox:
+				group, tolerance = `"type": "urltest"`, `"tolerance": 50`
+			case FormatQX:
+				group = "url-latency-benchmark ="
+			case FormatSurge:
+				if !strings.HasPrefix(body, surgeGeneral+"\n\n[Proxy]") {
+					t.Error("missing General section")
+				}
+			}
+			if count := strings.Count(body, group); count < 3 || strings.Count(body, tolerance) != count {
+				t.Errorf("%d auto groups with %d tolerance settings", count, strings.Count(body, tolerance))
+			}
+		})
+	}
+}
+
+func TestMihomoRuleDNS(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		p              *SubscriptionRouting
+		primary, proxy []string
+	}{
+		{"classic", nil, domesticDoH, domesticDoH},
+		{"smart", &SubscriptionRouting{Mode: "smart", ResolveCN: true}, domesticDoH, domesticDoH},
+		{"system", &SubscriptionRouting{Mode: "smart", ParallelDNS: true, LocalDNS: "system"}, []string{"system"}, domesticDoH},
+		{"tencent", &SubscriptionRouting{Mode: "smart", ResolveCN: true, LocalDNS: "tencent"}, domesticDoH[1:], []string{domesticDoH[1], domesticDoH[0]}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := renderRouting(t, FormatClash, SubOptions{Rules: true, Routing: tc.p})
+			var cfg struct {
+				Rules []string
+				DNS   struct {
+					Mode                 string   `yaml:"enhanced-mode"`
+					Range                string   `yaml:"fake-ip-range"`
+					Filter               []string `yaml:"fake-ip-filter"`
+					Respect              bool     `yaml:"respect-rules"`
+					Follow               bool     `yaml:"direct-nameserver-follow-policy"`
+					Bootstrap            []string `yaml:"default-nameserver"`
+					Proxy                []string `yaml:"proxy-server-nameserver"`
+					Nameserver, Fallback []string
+					Geo                  struct {
+						GeoIP  bool
+						Code   string `yaml:"geoip-code"`
+						IPCIDR []string
+					} `yaml:"fallback-filter"`
+				}
+			}
+			if err := yaml.Unmarshal([]byte(body), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			d := cfg.DNS
+			if d.Mode != "fake-ip" || d.Range != "198.18.0.1/16" || !d.Respect || !d.Follow || !slices.Equal(d.Bootstrap, []string{"223.5.5.5", "119.29.29.29"}) ||
+				!slices.Equal(d.Proxy, tc.proxy) || !slices.Equal(d.Nameserver, tc.primary) || len(d.Fallback) == 0 || !d.Geo.GeoIP || d.Geo.Code != "CN" ||
+				!slices.Equal(d.Geo.IPCIDR, []string{"240.0.0.0/4", "0.0.0.0/32", "127.0.0.1/8"}) || strings.Contains(body, "fallback-lazy-query") {
+				t.Fatalf("unexpected DNS: %+v", d)
+			}
+			for _, name := range strings.Fields("rule-set:site-private,site-cn +.arpa +.pool.ntp.org +.stun.*.*.*.* time.*.gov +.xboxlive.com proxy.golang.org lens.l.google.com") {
+				if !slices.Contains(d.Filter, name) {
+					t.Errorf("missing fake IP exception %s", name)
+				}
+			}
+			assertRuleOrder(t, strings.Join(cfg.Rules, "\n"), "RULE-SET,site-cn,", "RULE-SET,site-geolocation-not-cn,", "RULE-SET,ip-cn,")
+			if strings.HasSuffix(cfg.Rules[len(cfg.Rules)-2], ",no-resolve") {
+				t.Fatal("CN IP fallback cannot resolve")
+			}
+			if tc.p == nil && (!slices.Equal(d.Fallback, clashForeignDoH) || !strings.Contains(body, "rule-set:site-geolocation-not-cn")) {
+				t.Error("missing classic split DNS")
+			}
+		})
+	}
+}
+
+func TestShadowrocketDNSAndProviderReuse(t *testing.T) {
+	step := ruleStep{set: privateRules, target: "DIRECT"}
+	body := shadowrocketConfig(nil, SubOptions{Rules: true, plan: &routingPlan{steps: []ruleStep{step, step}, final: builderMain}})
+	var cfg struct {
+		Unified bool `yaml:"unified-delay"`
+		DNS     struct {
+			Enable, IPv6         bool
+			Mode                 string `yaml:"enhanced-mode"`
+			Range                string `yaml:"fake-ip-range"`
+			Nameserver, Fallback []string
+			Geo                  struct {
+				GeoIP bool
+				Code  string `yaml:"geoip-code"`
+			} `yaml:"fallback-filter"`
+		}
+		Providers map[string]any `yaml:"rule-providers"`
+	}
+	if err := yaml.Unmarshal([]byte(body), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	d := cfg.DNS
+	if !cfg.Unified || !d.Enable || !d.IPv6 || d.Mode != "fake-ip" || d.Range != "198.18.0.1/16" ||
+		!slices.Equal(d.Nameserver, domesticDoH) || !slices.Equal(d.Fallback, foreignDoH) || !d.Geo.GeoIP || d.Geo.Code != "CN" {
+		t.Fatalf("Shadowrocket DNS: %+v", d)
+	}
+	if len(cfg.Providers) != 1 || cfg.Providers["list-lan"] == nil || strings.Count(body, "RULE-SET,list-lan,DIRECT") != 2 {
+		t.Fatal("expected both rules to reuse the same provider")
 	}
 }

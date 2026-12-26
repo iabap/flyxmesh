@@ -73,6 +73,16 @@ func renderSingbox(inbounds []Inbound, opts RenderOptions) (string, error) {
 			route = obj{}
 		}
 		route["rules"], route["final"] = rules, "direct"
+		if cfg["dns"] == nil {
+			for _, value := range rules {
+				if rule, ok := value.(obj); ok && rule["action"] == "resolve" {
+					const tag = "flyx-local-resolver"
+					cfg["dns"] = obj{"servers": []interface{}{obj{"type": "local", "tag": tag}}}
+					route["default_domain_resolver"] = tag
+					break
+				}
+			}
+		}
 		if defs := singboxRuleSets(sets, opts); len(defs) > 0 {
 			// sing-box downloads the 分流 rule sets itself and keeps them in
 			// the cache file across restarts.

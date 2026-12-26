@@ -231,3 +231,12 @@ func TestGithubMirrorFollowsMovedRepository(t *testing.T) {
 		t.Fatalf("redirect off GitHub followed: %q", got)
 	}
 }
+
+func TestGitHubMirrorRuleFilenames(t *testing.T) {
+	for _, file := range []string{"meta/geo/geosite/geolocation-!cn.mrs", "meta/geo/geosite/steam@cn.yaml", "sing/geo/geosite/category-ai-!cn.srs"} {
+		raw := "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/" + file
+		if up, err := parseGHMirrorPath(raw, ""); err != nil || up.url != raw {
+			t.Errorf("mirror %s: %v %v", raw, up, err)
+		}
+	}
+}

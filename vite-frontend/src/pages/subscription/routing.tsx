@@ -35,14 +35,20 @@ export function defaultRouting(): SubRouting {
   return {
     mode: "smart",
     services: {
-      ai: "proxy",
+      ads: "reject",
+      ai: "🇺🇸 美国",
       github: "proxy",
       youtube: "proxy",
       google: "proxy",
       telegram: "proxy",
       netflix: "proxy",
+      apple: "direct",
+      microsoft: "direct",
+      games: "direct",
     },
+    localDns: "ali",
     resolveCN: true,
+    parallelDns: true,
     ipv6: "compat",
   };
 }
@@ -143,6 +149,7 @@ export function RoutingCheck({
     gfw: "GFWList",
     intranet: "内网域名",
     cn: "国内常用域名",
+    noncn: "非中国域名",
     final: "兜底规则",
   };
   const target = result?.target;

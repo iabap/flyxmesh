@@ -254,15 +254,8 @@ func xraySplitRoutes(in Inbound) ([]interface{}, []interface{}, error) {
 // RuleSetURL is where sing-box downloads a rule set; mirror (the panel's
 // GitHub proxy, "" for none) is prefixed like kernel downloads.
 func RuleSetURL(tag, mirror string) string {
-	repo := "sing-geosite"
-	if strings.HasPrefix(tag, "geoip-") {
-		repo = "sing-geoip"
-	}
-	u := "https://raw.githubusercontent.com/SagerNet/" + repo + "/rule-set/" + tag + ".srs"
-	if mirror != "" {
-		return strings.TrimSuffix(mirror, "/") + "/" + u
-	}
-	return u
+	dir, name, _ := strings.Cut(tag, "-")
+	return applyRuleMirror(metaRuleURL("sing", dir, name, ".srs"), mirror)
 }
 
 // singbox splits a rule into sing-box rule fragments. sing-box ORs the
@@ -270,18 +263,21 @@ func RuleSetURL(tag, mirror string) string {
 // clear of how they merge with inline fields.
 func (m splitMatch) singbox() []obj {
 	var out []obj
-	var sets []string
+	var siteSets, ipSets []string
 	for _, g := range m.geosite {
-		sets = append(sets, "geosite-"+g)
+		siteSets = append(siteSets, "geosite-"+g)
 	}
 	for _, g := range m.geoip {
-		sets = append(sets, "geoip-"+g)
+		ipSets = append(ipSets, "geoip-"+g)
 	}
-	if len(sets) > 0 {
-		out = append(out, obj{"rule_set": sets})
+	if len(siteSets) > 0 {
+		out = append(out, obj{"rule_set": siteSets})
 	}
 	if len(m.domains) > 0 {
 		out = append(out, obj{"domain_suffix": m.domains})
+	}
+	if len(ipSets) > 0 {
+		out = append(out, obj{"rule_set": ipSets})
 	}
 	if len(m.ips) > 0 {
 		out = append(out, obj{"ip_cidr": m.ips})
@@ -298,6 +294,7 @@ func singboxSplitRoutes(in Inbound, snell bool) ([]interface{}, []interface{}, [
 	var outbounds, rules []interface{}
 	var sets []string
 	tags := singboxInboundTags(in)
+	resolved := false
 	users := in.countedUsers()
 	for i, r := range in.Split {
 		route := func(tag string) obj { return obj{"outbound": tag} }
@@ -322,8 +319,17 @@ func singboxSplitRoutes(in Inbound, snell bool) ([]interface{}, []interface{}, [
 			userRoute = func(id int64) obj { return route(splitUserTag(in, i, id)) }
 		}
 		for _, m := range r.match().singbox() {
-			if s, ok := m["rule_set"].([]string); ok {
-				sets = append(sets, s...)
+			names, _ := m["rule_set"].([]string)
+			sets = append(sets, names...)
+			if !resolved {
+				needsIP := m["ip_cidr"] != nil
+				for _, name := range names {
+					needsIP = needsIP || strings.HasPrefix(name, "geoip-")
+				}
+				if needsIP {
+					rules = append(rules, obj{"inbound": tags, "action": "resolve"})
+					resolved = true
+				}
 			}
 			for _, id := range users {
 				rule := obj{"inbound": tags, "auth_user": []string{User{ID: id}.Name()}}

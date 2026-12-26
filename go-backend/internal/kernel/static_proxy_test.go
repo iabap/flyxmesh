@@ -125,8 +125,8 @@ func TestXrayStaticProxyInjectionDedupUDPAndPriority(t *testing.T) {
 	}
 
 	routing := cfg["routing"].(map[string]interface{})
-	if routing["domainStrategy"] != "AsIs" {
-		t.Fatalf("expected routing.domainStrategy=AsIs, got %v", routing["domainStrategy"])
+	if routing["domainStrategy"] != "IPIfNonMatch" {
+		t.Fatalf("expected routing.domainStrategy=IPIfNonMatch, got %v", routing["domainStrategy"])
 	}
 	rules := routing["rules"].([]interface{})
 	firstRule := rules[0].(map[string]interface{})

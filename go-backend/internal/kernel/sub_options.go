@@ -73,8 +73,9 @@ type SubOptions struct {
 	// Rules adds routing rules, DNS and the service groups in RuleGroups
 	// (see sub_rules.go) to Mihomo, sing-box and Surge profiles; it implies
 	// RegionGroups there.
-	Rules      bool
-	RuleGroups []string
+	Rules         bool
+	RuleGroups    []string
+	RuleSetMirror string // optional GitHub proxy for downloaded rule sets
 	// Routing is opt-in. Without it, keep the original rules and groups.
 	Routing *SubscriptionRouting
 	plan    *routingPlan
@@ -410,19 +411,20 @@ type region struct {
 // regions are matched in order; keywords are matched case-insensitively,
 // short ASCII codes only as whole words.
 var regions = []region{
-	{"🇭🇰 香港", []string{"🇭🇰", "香港", "港", "hong kong", "hongkong", "hk"}},
-	{"🇹🇼 台湾", []string{"🇹🇼", "台湾", "台灣", "臺灣", "台北", "臺北", "高雄", "新北市", "taiwan", "taipei", "kaohsiung", "tw"}},
-	{"🇯🇵 日本", []string{"🇯🇵", "日本", "东京", "大阪", "japan", "tokyo", "osaka", "jp"}},
-	{"🇸🇬 新加坡", []string{"🇸🇬", "新加坡", "狮城", "singapore", "sg"}},
-	{"🇰🇷 韩国", []string{"🇰🇷", "韩国", "韓國", "首尔", "korea", "seoul", "kr"}},
-	{"🇺🇸 美国", []string{"🇺🇸", "美国", "美國", "洛杉矶", "圣何塞", "united states", "los angeles", "us", "usa"}},
-	{"🇬🇧 英国", []string{"🇬🇧", "英国", "伦敦", "united kingdom", "london", "uk", "gb"}},
-	{"🇩🇪 德国", []string{"🇩🇪", "德国", "法兰克福", "germany", "frankfurt", "de"}},
-	{"🇫🇷 法国", []string{"🇫🇷", "法国", "巴黎", "france", "paris", "fr"}},
-	{"🇳🇱 荷兰", []string{"🇳🇱", "荷兰", "阿姆斯特丹", "netherlands", "amsterdam", "nl"}},
+	{"🇭🇰 香港", []string{"🇭🇰", "香港", "港", "hong kong", "hongkong", "hk", "hkg"}},
+	{"🇹🇼 台湾", []string{"🇹🇼", "台湾", "台灣", "臺灣", "台北", "臺北", "高雄", "新北市", "taiwan", "taipei", "kaohsiung", "tw", "hinet", "台中", "彰化", "新竹"}},
+	{"🇯🇵 日本", []string{"🇯🇵", "日本", "东京", "大阪", "japan", "tokyo", "osaka", "jp", "nrt", "kix", "hnd"}},
+	{"🇸🇬 新加坡", []string{"🇸🇬", "新加坡", "狮城", "singapore", "sg", "sin", "坡"}},
+	{"🇰🇷 韩国", []string{"🇰🇷", "韩国", "韓國", "首尔", "korea", "seoul", "kr", "icn", "春川", "釜山"}},
+	{"🇺🇸 美国", []string{"🇺🇸", "美国", "美國", "洛杉矶", "圣何塞", "united states", "los angeles", "new york", "chicago", "seattle", "dallas", "miami", "phoenix", "us", "usa", "lax", "sjc", "nyc", "sea", "ord", "dfw", "纽约", "西雅图", "硅谷", "达拉斯", "芝加哥", "凤凰城", "迈阿密", "美西", "美东"}},
+	{"🇬🇧 英国", []string{"🇬🇧", "英国", "伦敦", "united kingdom", "london", "uk", "gb", "lhr", "曼彻斯特"}},
+	{"🇩🇪 德国", []string{"🇩🇪", "德国", "法兰克福", "germany", "frankfurt", "de", "fra", "柏林", "慕尼黑"}},
+	{"🇫🇷 法国", []string{"🇫🇷", "法国", "巴黎", "france", "paris", "fr", "cdg"}},
+	{"🇳🇱 荷兰", []string{"🇳🇱", "荷兰", "阿姆斯特丹", "netherlands", "amsterdam", "nl", "ams"}},
 	{"🇨🇦 加拿大", []string{"🇨🇦", "加拿大", "canada", "ca"}},
-	{"🇦🇺 澳大利亚", []string{"🇦🇺", "澳大利亚", "澳洲", "悉尼", "australia", "sydney", "au"}},
+	{"🇦🇺 澳大利亚", []string{"🇦🇺", "澳大利亚", "澳洲", "悉尼", "australia", "sydney", "au", "syd"}},
 	{"🇷🇺 俄罗斯", []string{"🇷🇺", "俄罗斯", "莫斯科", "russia", "moscow", "ru"}},
+	{"🇮🇩 印尼", []string{"🇮🇩", "印尼", "印度尼西亚", "雅加达", "indonesia", "jakarta", "id"}},
 	{"🇮🇳 印度", []string{"🇮🇳", "印度", "india", "in"}},
 	{"🇹🇷 土耳其", []string{"🇹🇷", "土耳其", "turkey", "tr"}},
 	{"🇻🇳 越南", []string{"🇻🇳", "越南", "vietnam", "vn"}},
@@ -431,13 +433,62 @@ var regions = []region{
 	{"🇲🇾 马来西亚", []string{"🇲🇾", "马来西亚", "malaysia", "my"}},
 	{"🇦🇷 阿根廷", []string{"🇦🇷", "阿根廷", "argentina", "ar"}},
 	{"🇧🇷 巴西", []string{"🇧🇷", "巴西", "brazil", "br"}},
+	{"🇨🇭 瑞士", []string{"🇨🇭", "瑞士", "苏黎世", "switzerland", "zurich", "ch"}},
+	{"🇮🇹 意大利", []string{"🇮🇹", "意大利", "米兰", "罗马", "italy", "milan", "rome", "it"}},
+	{"🇪🇸 西班牙", []string{"🇪🇸", "西班牙", "马德里", "巴塞罗那", "spain", "madrid", "barcelona", "es"}},
+	{"🇵🇱 波兰", []string{"🇵🇱", "波兰", "华沙", "poland", "warsaw", "pl"}},
+	{"🇮🇪 爱尔兰", []string{"🇮🇪", "爱尔兰", "都柏林", "ireland", "dublin", "ie"}},
+	{"🇳🇿 新西兰", []string{"🇳🇿", "新西兰", "奥克兰", "new zealand", "auckland", "nz"}},
+	{"🇲🇴 澳门", []string{"🇲🇴", "澳门", "澳門", "macau", "macao", "mo"}},
+	{"🇸🇪 瑞典", []string{"🇸🇪", "瑞典", "斯德哥尔摩", "sweden", "stockholm", "se"}},
+	{"🇫🇮 芬兰", []string{"🇫🇮", "芬兰", "赫尔辛基", "finland", "helsinki", "fi"}},
 	{"🇦🇪 阿联酋", []string{"🇦🇪", "阿联酋", "迪拜", "dubai", "uae"}},
 }
 
 var wordSplit = regexp.MustCompile(`[^a-z0-9]+`)
 
+var transitPrefix = regexp.MustCompile(`^(?:[🇦-🇿]{2}\s*)?(广港|深港|沪港|莞港|京港|沪日|苏日|深新|沪新|沪美|京德)`)
+
 // RegionOf returns the region group name for an endpoint name, or "".
 func RegionOf(name string) string {
+	// Prefer the landing end of a multi-hop route, including mixed arrows.
+	dest := name
+	for _, sep := range []string{"→", "->", "=>"} {
+		if i := strings.LastIndex(dest, sep); i >= 0 {
+			dest = dest[i+len(sep):]
+		}
+	}
+	if dest != name {
+		if r := landingRegion(dest); r != "" {
+			return r
+		}
+	}
+	return landingRegion(name)
+}
+
+func landingRegion(name string) string {
+	name = strings.TrimSpace(name)
+	if prefix := transitPrefix.FindStringSubmatch(name); prefix != nil {
+		if r := matchRegion(name[len(prefix[0]):]); r != "" {
+			return r
+		}
+		switch []rune(prefix[1])[1] {
+		case '港':
+			return "🇭🇰 香港"
+		case '日':
+			return "🇯🇵 日本"
+		case '新':
+			return "🇸🇬 新加坡"
+		case '美':
+			return usGroup
+		case '德':
+			return "🇩🇪 德国"
+		}
+	}
+	return matchRegion(name)
+}
+
+func matchRegion(name string) string {
 	lower := strings.ToLower(name)
 	words := map[string]bool{}
 	for _, w := range wordSplit.Split(lower, -1) {

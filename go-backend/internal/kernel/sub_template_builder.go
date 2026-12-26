@@ -41,12 +41,14 @@ type TemplateBuilderRule struct {
 }
 
 type TemplateRuleCategory struct {
-	Key     string   `json:"key"`
-	Name    string   `json:"name"`
-	Icon    string   `json:"icon"` // image URL
-	Target  string   `json:"target"`
-	Presets []string `json:"presets"`
-	set     ruleSet
+	Key          string   `json:"key"`
+	Name         string   `json:"name"`
+	Icon         string   `json:"icon"` // image URL
+	Target       string   `json:"target"`
+	Presets      []string `json:"presets"`
+	set          ruleSet
+	before       ruleSet
+	beforeTarget string
 }
 
 // Group icons are Koolson/Qure PNGs (the set Surge and Quantumult X users
@@ -87,7 +89,7 @@ var builderGroupIcons = map[string]string{
 // smaller categories for users who want to choose services individually.
 func TemplateRuleCategories() []TemplateRuleCategory {
 	all := []TemplateRuleCategory{{Key: "private", Name: "私有网络", Target: "DIRECT",
-		set: ruleSet{sites: []string{"private"}, ips: []string{"private"}, lists: []string{"Lan"}}}}
+		set: privateRules}}
 	for _, d := range ruleGroupDefs {
 		target := builderMain
 		if d.pick == pickDirect {
@@ -95,27 +97,27 @@ func TemplateRuleCategories() []TemplateRuleCategory {
 		} else if d.pick == pickReject {
 			target = "REJECT"
 		}
-		all = append(all, TemplateRuleCategory{Key: d.key, Name: d.name, Target: target, set: d.set})
+		all = append(all, TemplateRuleCategory{Key: d.key, Name: d.name, Target: target, set: d.set, before: d.before, beforeTarget: d.beforeTarget})
 	}
 	for _, d := range []struct{ key, name, site, list, target string }{
 		{"github", "GitHub", "github", "GitHub", builderMain},
 		{"bilibili", "哔哩哔哩", "bilibili", "BiliBili", "DIRECT"},
 		{"spotify", "Spotify", "spotify", "Spotify", builderMain},
 		{"pixiv", "Pixiv", "pixiv", "Pixiv", builderMain},
-		{"abema", "Abema", "abema", "Abema", builderMain},
+		{"abema", "Abema", "abema", "AbemaTV", builderMain},
 		{"scholar", "教育资源", "category-scholar-!cn", "Scholar", builderMain},
 	} {
 		all = append(all, TemplateRuleCategory{Key: d.key, Name: d.name, Target: d.target,
 			set: ruleSet{sites: []string{d.site}, lists: []string{d.list}}})
 	}
 	all = append(all,
-		TemplateRuleCategory{Key: "cn", Name: "国内服务", Target: "DIRECT", set: ruleSet{sites: []string{"cn"}, ips: []string{"cn"}, lists: []string{"China", "ChinaIPs"}}},
-		TemplateRuleCategory{Key: "noncn", Name: "非中国", Target: builderMain, set: ruleSet{sites: []string{"geolocation-!cn"}, lists: []string{"Global"}}},
+		TemplateRuleCategory{Key: "cn", Name: "国内服务", Target: "DIRECT", set: cnSites},
+		TemplateRuleCategory{Key: "noncn", Name: "非中国", Target: builderMain, set: nonCNSites},
 	)
 	for i := range all {
 		all[i].Icon = builderGroupIcons[all[i].Key]
 	}
-	order := strings.Fields("private ads ai github youtube netflix spotify abema media telegram google microsoft apple bilibili games pixiv scholar cn noncn")
+	order := strings.Fields("private ads ai github youtube netflix spotify abema media telegram google microsoft apple bilibili games pixiv scholar noncn cn")
 	rank := map[string]int{}
 	for i, key := range order {
 		rank[key] = i
@@ -281,6 +283,43 @@ func BuildSubscriptionTemplate(kind string, b TemplateBuilder) (string, error) {
 	return text, nil
 }
 
+// Expand categories once for every format. Keep the user's rule order, but
+// defer the CN IP lookup behind Global even for older CN-first recipes.
+func builderRuleSteps(b TemplateBuilder, targets map[string]string) []ruleStep {
+	categories := builderCategories()
+	var steps []ruleStep
+	var pendingIP *ruleStep
+	seen := map[string]bool{}
+	hasGlobal := false
+	for _, r := range b.Rules {
+		if r.Type == "category" && r.Value == "noncn" {
+			hasGlobal = true
+			break
+		}
+	}
+	for _, r := range b.Rules {
+		if r.Type != "category" {
+			steps = append(steps, ruleStep{target: r.Target, matches: []routingMatch{{r.Type, r.Value}}})
+			continue
+		}
+		c := categories[r.Value]
+		if c.beforeTarget != "" && !(c.Key == "microsoft" && seen["github"]) {
+			steps = append(steps, ruleStep{target: c.beforeTarget, set: c.before})
+		}
+		target := builderRoutedRule(r, targets).Target
+		steps = append(steps, ruleStep{source: c.Key, target: target, set: c.set, directDNS: r.Target == "DIRECT"})
+		seen[c.Key] = true
+		if c.Key == "cn" {
+			pendingIP = &ruleStep{source: "cn", target: target, set: cnIPs, resolve: true}
+		}
+		if pendingIP != nil && (!hasGlobal || seen["noncn"]) {
+			steps = append(steps, *pendingIP)
+			pendingIP = nil
+		}
+	}
+	return steps
+}
+
 func buildClashTemplate(b TemplateBuilder) string {
 	services := TemplateBuilderServiceGroups(TemplateClash, b)
 	targets := builderServiceTargets(services)
@@ -296,7 +335,7 @@ func buildClashTemplate(b TemplateBuilder) string {
 			v = append(v, yamlField{"filter", g.Filter})
 		}
 		if g.Type == "url-test" {
-			v = append(v, yamlField{"url", "https://www.gstatic.com/generate_204"}, yamlField{"interval", 300})
+			v = append(v, yamlField{"url", "https://www.gstatic.com/generate_204"}, yamlField{"interval", 300}, yamlField{"tolerance", 50})
 		}
 		if icon := userGroupIcon(g); icon != "" {
 			v = append(v, yamlField{"icon", icon})
@@ -310,42 +349,12 @@ func buildClashTemplate(b TemplateBuilder) string {
 		}
 		groups = append(groups, v)
 	}
-	providers, rules := yamlNode{}, []string{}
-	seen, categories := map[string]bool{}, builderCategories()
-	provider := func(kind, name string) string {
-		tag := ruleSetTag(kind, name)
-		if !seen[tag] {
-			seen[tag] = true
-			behavior, dir := "domain", "geosite"
-			if kind == "ip" {
-				behavior, dir = "ipcidr", "geoip"
-			}
-			// YAML, not .mrs: Stash and Shadowrocket take Mihomo templates
-			// too and only Mihomo reads .mrs.
-			providers = append(providers, yamlField{tag, yamlNode{{"type", "http"}, {"behavior", behavior}, {"format", "yaml"},
-				{"url", metaRuleURL("meta", dir, name, ".yaml")}, {"path", "./ruleset/" + tag + ".yaml"}, {"interval", 86400}, {"proxy", builderMain}}})
-		}
-		return tag
-	}
-	for _, r := range b.Rules {
-		r = builderRoutedRule(r, targets)
-		if r.Type == "category" {
-			s := categories[r.Value].set
-			for _, n := range s.sites {
-				rules = append(rules, "RULE-SET,"+provider("site", n)+","+r.Target)
-			}
-			for _, n := range s.ips {
-				rules = append(rules, "RULE-SET,"+provider("ip", n)+","+r.Target+",no-resolve")
-			}
-		} else {
-			rules = append(rules, builderNativeRule(r))
-		}
-	}
-	rules = append(rules, "MATCH,"+builderFinal(b, targets))
-	return marshalYAML(yamlNode{{"mixed-port", 7890}, {"mode", "rule"}, {"ipv6", true},
-		{"dns", yamlNode{{"enable", true}, {"ipv6", true}, {"enhanced-mode", "fake-ip"}, {"fake-ip-range", "198.18.0.1/16"},
-			{"default-nameserver", []string{"223.5.5.5", "119.29.29.29"}}, {"proxy-server-nameserver", domesticDoH}, {"nameserver", domesticDoH}}},
-		{"proxies", []interface{}{}}, {"proxy-groups", groups}, {"rule-providers", providers}, {"rules", rules}})
+	// YAML providers also work in Stash and Shadowrocket.
+	providers, rules := clashRuleSteps(builderRuleSteps(b, targets), builderFinal(b, targets), "", true)
+	profile := yamlNode{{"mixed-port", 7890}, {"mode", "rule"}, {"ipv6", true}}
+	profile = append(profile, clashRuleSettings(providers)...)
+	return marshalYAML(append(profile, yamlField{"proxies", []interface{}{}}, yamlField{"proxy-groups", groups},
+		yamlField{"rule-providers", providers}, yamlField{"rules", rules}))
 }
 
 func buildSingboxTemplate(b TemplateBuilder) string {
@@ -367,7 +376,7 @@ func buildSingboxTemplate(b TemplateBuilder) string {
 			v["filter"] = []interface{}{map[string]interface{}{"action": "include", "keywords": []string{g.Filter}}}
 		}
 		if typ == "urltest" {
-			v["url"], v["interval"] = "https://www.gstatic.com/generate_204", "5m"
+			v["url"], v["interval"], v["tolerance"] = "https://www.gstatic.com/generate_204", "5m", 50
 		}
 		outbounds = append(outbounds, v)
 	}
@@ -380,44 +389,17 @@ func buildSingboxTemplate(b TemplateBuilder) string {
 		outbounds = append(outbounds, map[string]interface{}{"type": "selector", "tag": g.Name, "outbounds": members})
 	}
 	outbounds = append(outbounds, map[string]interface{}{"type": "direct", "tag": "direct"})
-	sets, rules := []interface{}{}, []interface{}{map[string]interface{}{"action": "sniff"}}
-	seen, categories := map[string]bool{}, builderCategories()
-	addSet := func(kind, dir, name string) string {
-		tag := ruleSetTag(kind, name)
-		if !seen[tag] {
-			seen[tag] = true
-			sets = append(sets, map[string]interface{}{"type": "remote", "tag": tag, "format": "binary",
-				"url": metaRuleURL("sing", dir, name, ".srs"), "download_detour": builderMain, "update_interval": "1d"})
-		}
-		return tag
-	}
-	for _, r := range b.Rules {
-		r = builderRoutedRule(r, targets)
-		v := map[string]interface{}{}
-		if r.Type == "category" {
-			tags := []string{}
-			s := categories[r.Value].set
-			for _, n := range s.sites {
-				tags = append(tags, addSet("site", "geosite", n))
-			}
-			for _, n := range s.ips {
-				tags = append(tags, addSet("ip", "geoip", n))
-			}
-			v["rule_set"] = tags
-		} else {
-			v[r.Type] = []string{r.Value}
-		}
-		if r.Target == "REJECT" {
-			v["action"] = "reject"
-		} else {
-			v["outbound"] = ruleTarget(r.Target, "direct")
-		}
-		rules = append(rules, v)
+	steps := builderRuleSteps(b, targets)
+	rules, sets := singboxRuleSteps(steps, "direct", "")
+	rules = append([]interface{}{obj{"action": "sniff"}, obj{"protocol": "dns", "action": "hijack-dns"}}, rules...)
+	dns := singboxRuleDNS(steps)
+	if b.Final == "DIRECT" {
+		dns["final"] = "dns-local"
 	}
 	profile := map[string]interface{}{
 		"log":          map[string]interface{}{"level": "warn"},
-		"dns":          map[string]interface{}{"servers": []interface{}{map[string]interface{}{"type": "local", "tag": "dns-local"}}, "final": "dns-local"},
-		"inbounds":     []interface{}{map[string]interface{}{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080}},
+		"dns":          dns,
+		"inbounds":     singboxClientInbounds(),
 		"outbounds":    outbounds,
 		"route":        map[string]interface{}{"rules": rules, "rule_set": sets, "final": ruleTarget(builderFinal(b, targets), "direct"), "auto_detect_interface": true, "default_domain_resolver": "dns-local"},
 		"experimental": map[string]interface{}{"cache_file": map[string]interface{}{"enabled": true}},
@@ -442,7 +424,7 @@ func buildSurgeTemplate(b TemplateBuilder) string {
 	services := TemplateBuilderServiceGroups(TemplateSurge, b)
 	targets := builderServiceTargets(services)
 	var out strings.Builder
-	out.WriteString("[General]\nloglevel = notify\n\n[Proxy]\n\n[Proxy Group]\n")
+	out.WriteString(surgeGeneral + "\n\n[Proxy]\n\n[Proxy Group]\n")
 	members := []string{}
 	for _, g := range b.Groups {
 		members = append(members, g.Name)
@@ -455,7 +437,7 @@ func buildSurgeTemplate(b TemplateBuilder) string {
 			line += ", policy-regex-filter=" + g.Filter
 		}
 		if g.Type == "url-test" {
-			line += ", url=https://www.gstatic.com/generate_204, interval=300"
+			line += ", url=https://www.gstatic.com/generate_204, interval=300, tolerance=50"
 		}
 		if icon := userGroupIcon(g); icon != "" {
 			line += ", icon-url=" + icon
@@ -470,15 +452,12 @@ func buildSurgeTemplate(b TemplateBuilder) string {
 		out.WriteString(line + "\n")
 	}
 	out.WriteString("\n[Rule]\n")
-	categories := builderCategories()
-	for _, r := range b.Rules {
-		r = builderRoutedRule(r, targets)
-		if r.Type == "category" {
-			for _, n := range categories[r.Value].set.lists {
-				out.WriteString("RULE-SET," + listRuleURL("Surge", n, ".list") + "," + r.Target + "\n")
-			}
-		} else {
-			out.WriteString(builderNativeRule(r) + "\n")
+	for _, s := range builderRuleSteps(b, targets) {
+		for _, m := range s.matches {
+			out.WriteString(m.native(s.target) + "\n")
+		}
+		for _, n := range append(append([]string{}, s.set.lists...), s.set.ipLists...) {
+			out.WriteString("RULE-SET," + listRuleURL("Surge", n, ".list") + "," + s.target + "\n")
 		}
 	}
 	out.WriteString("FINAL," + builderFinal(b, targets) + ",dns-failed\n")

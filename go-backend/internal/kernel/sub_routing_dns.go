@@ -152,24 +152,69 @@ func smartClashSettings(o SubOptions) yamlNode {
 		}
 	}
 	local := nameserver(p.dnsFor("", "DIRECT"))
-	primary := nameserver(p.dnsFor("", o.plan.final))
-	if p.parallelEnabled() {
-		primary = local
+	primary := []string{nameserver(p.dnsFor("", o.plan.final))}
+	proxyDNS := domesticDoH
+	if local != "system" {
+		proxyDNS = []string{local}
+		for _, fallback := range domesticDoH {
+			if fallback != local {
+				proxyDNS = append(proxyDNS, fallback)
+			}
+		}
+	}
+	var extra []string
+	if p.Mode == "smart" && !p.InlineOnly {
+		extra = append(extra, "rule-set:site-private,site-cn")
+	}
+	for _, step := range o.plan.steps {
+		if step.source == "intranet" {
+			for _, m := range step.matches {
+				extra = append(extra, "+."+m.value)
+			}
+		}
+	}
+	if p.resolveUnknown() {
+		primary = domesticDoH
+		if p.LocalDNS != "" {
+			primary = []string{local}
+		}
 	}
 	dns := yamlNode{
-		{"enable", true}, {"ipv6", p.IPv6 != "ipv4"}, {"enhanced-mode", "redir-host"},
-		{"default-nameserver", []string{"system"}},
-		{"proxy-server-nameserver", []string{"system"}},
+		{"enable", true}, {"ipv6", p.IPv6 != "ipv4"}, {"enhanced-mode", "fake-ip"},
+		{"fake-ip-range", "198.18.0.1/16"}, {"fake-ip-filter", clashFakeIPFilter(extra...)},
+		{"respect-rules", true},
+		{"default-nameserver", []string{"223.5.5.5", "119.29.29.29"}},
+		{"proxy-server-nameserver", proxyDNS},
 		{"direct-nameserver", []string{local}}, {"direct-nameserver-follow-policy", true},
-		{"nameserver", []string{primary}},
-		{"nameserver-policy", policy},
+		{"nameserver", primary}, {"nameserver-policy", policy},
 	}
-	if p.parallelEnabled() {
+	if p.resolveUnknown() {
 		dns = append(dns, yamlField{"fallback", []string{nameserver(p.dnsFor("", builderMain))}},
-			yamlField{"fallback-lazy-query", false},
-			yamlField{"fallback-filter", yamlNode{{"geoip", true}, {"geoip-code", "CN"}}})
+			yamlField{"fallback-filter", clashFallbackFilter()})
 	}
 	return clashDNSSettings(dns)
+}
+
+func (p *SubscriptionRouting) resolveUnknown() bool {
+	return p.Mode == "smart" && !p.InlineOnly && (p.ResolveCN || p.ParallelDNS)
+}
+
+func singboxFakeIP(ipv4Only bool) obj {
+	server := obj{"type": "fakeip", "tag": "dns-fakeip", "inet4_range": "198.18.0.0/15"}
+	if !ipv4Only {
+		server["inet6_range"] = "fc00::/18"
+	}
+	return server
+}
+
+func fakeIPRule(match obj, ipv4Only bool) obj {
+	types := []string{"A"}
+	if !ipv4Only {
+		types = append(types, "AAAA")
+	}
+	match["action"], match["server"] = "route", "dns-fakeip"
+	match["query_type"], match["rewrite_ttl"] = types, 1
+	return match
 }
 
 func smartSingboxDNS(o SubOptions) obj {
@@ -200,6 +245,7 @@ func smartSingboxDNS(o SubOptions) obj {
 		servers = append(servers, server)
 	}
 
+	servers = append(servers, singboxFakeIP(p.IPv6 == "ipv4"))
 	var rules []obj
 	if p.IPv6 == "ipv4" {
 		rules = append(rules, obj{"query_type": []string{"AAAA", "HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"})
@@ -228,6 +274,11 @@ func smartSingboxDNS(o SubOptions) obj {
 			rule["action"], rule["rcode"] = "predefined", "NOERROR"
 			rules = append(rules, rule)
 		}
+		// On older clients the unresolved fallback must still return real
+		// addresses for the route's subsequent CN IP check.
+		if s.resolver == remote && (!final || !p.resolveUnknown()) {
+			rules = append(rules, fakeIPRule(match(), p.proxyIPv4() || p.IPv6 == "ipv4"))
+		}
 		if final {
 			return
 		}
@@ -243,7 +294,7 @@ func smartSingboxDNS(o SubOptions) obj {
 		add(s, false)
 	}
 	final := p.dnsFor("", o.plan.final)
-	if p.parallelEnabled() && o.SingboxSnell {
+	if p.resolveUnknown() && o.SingboxSnell {
 		// Only unknown A/AAAA queries leave both resolver paths. The
 		// speculative remote answer is held for up to 500 ms while a
 		// local CN response still has a chance to win.
@@ -262,7 +313,7 @@ func smartSingboxDNS(o SubOptions) obj {
 	} else {
 		add(dnsStep{resolver: final}, true)
 	}
-	dns := obj{"servers": servers, "rules": rules, "final": tags[final], "reverse_mapping": true}
+	dns := obj{"servers": servers, "rules": rules, "final": tags[final], "reverse_mapping": true, "independent_cache": true}
 	if p.IPv6 == "ipv4" {
 		dns["strategy"] = "ipv4_only"
 	}

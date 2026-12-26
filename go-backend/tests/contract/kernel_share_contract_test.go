@@ -633,3 +633,33 @@ func TestMieruInboundAndSubscriptionContract(t *testing.T) {
 		}
 	}
 }
+
+func TestSubscriptionRuleMirrorContract(t *testing.T) {
+	const secret = "contract-jwt-secret"
+	router, repository := setupContractRouter(t, secret)
+	admin, _ := auth.GenerateToken(1, "admin_user", 0, secret)
+	group := saveNodeGroup(t, router, admin, `{"name":"all","sourceAll":true}`)
+	out := kernelContractPost(t, router, admin, "/api/v1/subscription/save", `{"name":"mirror","groupIds":[`+jsonInt64(group)+`],"options":{"rules":true,"routing":{"mode":"smart","resolveCN":true}}}`)
+	if out.Code != 0 {
+		t.Fatal(out.Msg)
+	}
+	path := out.Data.(map[string]any)["path"].(string)
+	set := func(name, value string) {
+		t.Helper()
+		if err := repository.UpsertConfig(name, value, time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("github_proxy_url", "mirror.example/gh/")
+	for _, enabled := range []string{"true", "false"} {
+		set("github_proxy_enabled", enabled)
+		for format, detour := range map[string]string{"clash": `proxy: "节点选择"`, "singbox": `"download_detour": "节点选择"`} {
+			res := getSub(t, router, path+"?format="+format, "")
+			body := res.Body.String()
+			const raw = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/"
+			if res.Code != http.StatusOK || !strings.Contains(body, raw) || strings.Contains(body, "https://mirror.example/gh/"+raw) != (enabled == "true") || strings.Contains(body, detour) != (enabled == "false") {
+				t.Fatalf("unexpected %s profile with github_proxy_enabled=%s, status %d", format, enabled, res.Code)
+			}
+		}
+	}
+}

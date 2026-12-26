@@ -20,7 +20,7 @@ func TestSubscriptionRoutingPreview(t *testing.T) {
 		Proxy:    "domain:example.com\n*.dev.example.com\n203.0.113.0/25\n2001:db8:1234::/48\nprinter.lan\n10.0.0.1",
 		Reject:   "domain:ads.dev.example.com\n203.0.113.99\n2001:db8:1234::1",
 	}
-	for _, host := range strings.Fields("www.jd.com api.m.jd.com img14.360buyimg.com s.jdcdn.com pay.jdpay.com www.douyin.com aweme.snssdk.com v3.douyinvod.com v26.douyincdn.com p3.douyinpic.com v9.idouyinvod.com p1.byteimg.com sf3-cdn-tos.douyinstatic.com www.12306.cn") {
+	for _, host := range strings.Fields("www.jd.com api.m.jd.com img14.360buyimg.com s.jdcdn.com pay.jdpay.com www.douyin.com aweme.snssdk.com v3.douyinvod.com v26.douyincdn.com p3.douyinpic.com v9.idouyinvod.com p1.byteimg.com sf3-cdn-tos.douyinstatic.com www.12306.cn h5.m.taobao.com gw.alicdn.com img.taobaocdn.com cdn.tbcache.com m.taobao.net api.ele.me fuss10.elemecdn.com h5.elenet.me api.eleme.io app.fengniaojipei.net") {
 		got, err := p.Preview(host)
 		if err != nil || got.Source != "cn" || got.Target != "DIRECT" || got.DNS != "ali" || got.Conditional {
 			t.Errorf("domestic host %s: %+v (%v)", host, got, err)
@@ -51,7 +51,7 @@ func TestSubscriptionRoutingPreview(t *testing.T) {
 			t.Errorf("preview %s: %+v (%v)", tc.host, got, err)
 		}
 	}
-	for _, host := range []string{"notjd.com", "jd.com.test", "douyinvod.com.invalid", "a-notexample.com", "198.51.100.1"} {
+	for _, host := range []string{"notele.me", "taobao.com.fake", "img.elemecdn.com.fake", "notjd.com", "jd.com.test", "douyinvod.com.invalid", "a-notexample.com", "198.51.100.1"} {
 		if got, err := p.Preview(host); err != nil || got.Source != "final" || got.Target != builderMain || !got.Conditional {
 			t.Errorf("bad fallback for %s: %+v (%v)", host, got, err)
 		}
@@ -121,7 +121,7 @@ func TestSubscriptionRoutingFormats(t *testing.T) {
 				if err := yaml.Unmarshal([]byte(body), &cfg); err != nil {
 					t.Fatal(err)
 				}
-				if (cfg.DNS != nil) != (format == FormatClash) {
+				if (cfg.DNS != nil) != (format == FormatClash || format == FormatShadowrocket) {
 					t.Error("unexpected DNS settings")
 				}
 				rules = cfg.Rules
@@ -150,8 +150,9 @@ func TestSubscriptionRoutingFormats(t *testing.T) {
 			if strings.Contains(body, "YouTube") || strings.Contains(body, ruleFinalGroup) {
 				t.Error("classic rules leaked into profile")
 			}
-			if remote := strings.Index(body, "RULE-SET,"); remote >= 0 && remote < strings.Index(body, want[len(want)-1]) {
-				t.Error("provider before literal rules")
+			if format != FormatLoon && format != FormatQX {
+				ads := map[string]string{FormatClash: "site-category-ads-all", FormatStash: "site-category-ads-all", FormatSurge: "/AdvertisingLite/", FormatShadowrocket: "list-advertisinglite"}[format]
+				assertRuleOrder(t, strings.Join(rules, "\n"), "DOMAIN-SUFFIX,doubleclick.net,REJECT", ads, "DOMAIN-SUFFIX,github.com,GitHub", "DOMAIN-SUFFIX,qq.com,DIRECT")
 			}
 		})
 	}
@@ -248,7 +249,7 @@ func TestSubscriptionRoutingSingbox(t *testing.T) {
 	}
 	rules := cfg.Route.Rules
 	n := len(rules)
-	if n < 5 || rules[0].Action != "sniff" || rules[1].Action != "hijack-dns" || cfg.Route.Final != builderMain || !slices.Contains(rules[n-3].Sets, "site-cn") || rules[n-2].Action != "resolve" || !slices.Contains(rules[n-1].Sets, "ip-cn") {
+	if n < 5 || rules[0].Action != "sniff" || rules[1].Action != "hijack-dns" || cfg.Route.Final != builderMain || !slices.Contains(rules[n-4].Sets, "site-cn") || !slices.Contains(rules[n-3].Sets, "site-geolocation-not-cn") || rules[n-2].Action != "resolve" || !slices.Contains(rules[n-1].Sets, "ip-cn") {
 		t.Fatal("wrong order of sniffing, domain, resolution, or IP checks")
 	}
 	for match, want := range map[string]string{"360buyimg.com": "direct", "douyinvod.com": "direct", "gemini.google.com": "AI 服务", "google.com": "direct", "doubleclick.net": "reject", "203.0.113.1/32": "reject", "jd.com": builderMain} {
@@ -263,11 +264,17 @@ func TestSubscriptionRoutingSingbox(t *testing.T) {
 			t.Errorf("%s: got %q want %q", match, got, want)
 		}
 	}
-	if len(cfg.DNS.Servers) != 3 || cfg.DNS.Servers[1].Server != "223.5.5.5" || cfg.DNS.Servers[1].Detour != "" || cfg.DNS.Servers[2].Server != "8.8.8.8" || cfg.DNS.Servers[2].Detour != builderMain || cfg.DNS.Final != "dns-remote" {
+	if len(cfg.DNS.Servers) != 4 || cfg.DNS.Servers[3].Tag != "dns-fakeip" || cfg.DNS.Servers[1].Server != "223.5.5.5" || cfg.DNS.Servers[1].Detour != "" || cfg.DNS.Servers[2].Server != "8.8.8.8" || cfg.DNS.Servers[2].Detour != builderMain || cfg.DNS.Final != "dns-remote" {
 		t.Errorf("DNS servers: %+v", cfg.DNS.Servers)
 	}
 	seen := map[string]string{}
 	for _, r := range cfg.DNS.Rules {
+		if r.Server == "dns-fakeip" {
+			if !slices.Equal(r.Types, []string{"A"}) {
+				t.Errorf("proxy IPv4 filter: %+v", r)
+			}
+			continue
+		}
 		if len(r.Types) > 0 {
 			if !slices.Equal(r.Types, []string{"AAAA", "HTTPS", "SVCB"}) || r.Action != "predefined" || r.RCode != "NOERROR" || slices.Contains(r.Suffix, "douyin.com") || slices.Contains(r.Sets, "site-cn") {
 				t.Errorf("unexpected filter: %+v", r)
@@ -312,7 +319,7 @@ func TestSubscriptionRoutingMihomoDNSAndGroups(t *testing.T) {
 			t.Errorf("DNS %s=%q want %q", name, policies[name], want)
 		}
 	}
-	if !slices.Equal(cfg.DNS.Nameserver, []string{remote}) || !slices.Contains(cfg.Rules, "RULE-SET,ip-cn,DIRECT") {
+	if !slices.Equal(cfg.DNS.Nameserver, []string{local}) || !slices.Contains(cfg.Rules, "RULE-SET,ip-cn,DIRECT") {
 		t.Error("wrong default DNS or IP lookup settings")
 	}
 	groups := map[string][]string{}
@@ -494,5 +501,16 @@ func TestSubscriptionRoutingInlineOnly(t *testing.T) {
 	}
 	if got, err := p.Preview("unknown.example"); err != nil || got.Conditional || got.Target != builderMain {
 		t.Errorf("unexpected preview: %+v (%v)", got, err)
+	}
+}
+
+func assertRuleOrder(t *testing.T, body string, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		_, tail, ok := strings.Cut(body, part)
+		if !ok {
+			t.Fatalf("missing or misplaced %q in sequence %v", part, parts)
+		}
+		body = tail
 	}
 }

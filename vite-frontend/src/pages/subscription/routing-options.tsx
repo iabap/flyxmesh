@@ -23,14 +23,20 @@ export const publicRulePresets: RuleLibraryDraft[] = [
     intervalHours: 24,
   },
   {
-    name: "国内域名",
-    url: metaBase + "geosite/geolocation-cn.yaml",
+    name: "国内 IP",
+    url: metaBase + "geoip/cn.yaml",
     format: "clash",
     intervalHours: 24,
   },
   {
-    name: "国内 IP",
-    url: metaBase + "geoip/cn.yaml",
+    name: "Apple 国内",
+    url: metaBase + "geosite/apple-cn.yaml",
+    format: "clash",
+    intervalHours: 24,
+  },
+  {
+    name: "AI 服务",
+    url: metaBase + "geosite/category-ai-!cn.yaml",
     format: "clash",
     intervalHours: 24,
   },
@@ -312,6 +318,11 @@ export function DNSOptions({ routing, patch }: OptionsProps) {
       </p>
       {routing.mode === "smart" && !routing.inlineOnly && (
         <>
+          <p className="text-xs text-default-500">
+            {t(
+              "国内直连模式在支持的客户端上使用 FakeIP。国内域名由直连 DNS 解析，境外域名由代理 DNS 解析。",
+            )}
+          </p>
           <ToggleRow
             disabled={!!routing.parallelDns}
             hint={t(
@@ -324,7 +335,7 @@ export function DNSOptions({ routing, patch }: OptionsProps) {
           />
           <ToggleRow
             hint={t(
-              "未知域名会同时发送给两边的 DNS。sing-box 1.14+ 最多等 500 毫秒优先采用国内结果，Mihomo 使用本机 GeoIP 筛选。旧版 sing-box 沿用单路解析。",
+              "未知域名会同时发送给直连和代理 DNS。sing-box 1.14+ 最多等 500 毫秒，未获得国内 IP 时改用代理 DNS 的结果。Mihomo 用本机 GeoIP 筛选，旧版 sing-box 沿用单路解析。",
             )}
             id="sub-routing-parallel"
             label={t("并行解析未知域名")}

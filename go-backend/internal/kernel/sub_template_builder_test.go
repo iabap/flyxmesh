@@ -70,7 +70,7 @@ func TestTemplateBuilderAllFormats(t *testing.T) {
 				if strings.Contains(content, "http_client") || !strings.Contains(content, `"download_detour"`) {
 					t.Fatalf("rule sets must download on 1.12+: %s", content)
 				}
-				if cfg.Route.Rules[1]["outbound"] != "direct" || cfg.Route.Rules[2]["action"] != "reject" || cfg.Route.Final != builderMain || strings.Contains(string(body), "{all}") || strings.Contains(string(body), `"filter"`) {
+				if cfg.Route.Rules[1]["action"] != "hijack-dns" || cfg.Route.Rules[2]["ip_is_private"] != true || cfg.Route.Rules[3]["outbound"] != "direct" || cfg.Route.Rules[4]["action"] != "reject" || cfg.Route.Final != builderMain || strings.Contains(string(body), "{all}") || strings.Contains(string(body), `"filter"`) {
 					t.Fatalf("routing: %s", body)
 				}
 			case TemplateSurge:
@@ -163,7 +163,7 @@ func TestServiceSelectorsDefaultAndRouting(t *testing.T) {
 			if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Route.Rules[1]["outbound"] == builderMain || cfg.Route.Rules[2]["outbound"] == "direct" || cfg.Route.Rules[3]["action"] != "reject" || cfg.Route.Final != "漏网之鱼" {
+			if cfg.Route.Rules[3]["outbound"] != "AI 服务 · 分流 1" || cfg.Route.Rules[4]["outbound"] != "国内服务" || cfg.Route.Rules[5]["action"] != "resolve" || cfg.Route.Rules[6]["outbound"] != "国内服务" || cfg.Route.Rules[7]["action"] != "reject" || cfg.Route.Final != "漏网之鱼" {
 				t.Fatalf("routing: %s", body)
 			}
 		} else if kind == TemplateClash {
@@ -244,6 +244,46 @@ func TestParseIconLibrary(t *testing.T) {
 	for _, body := range []string{"not json", `{"name":"x","icons":[]}`, `{"icons":[{"url":"ftp://x"}]}`} {
 		if _, err := ParseIconLibrary(body); err == nil {
 			t.Fatalf("accepted %s", body)
+		}
+	}
+}
+
+func TestTemplateBuilderRoutingSettings(t *testing.T) {
+	b := builderFixture()
+	categories := builderCategories()
+	for _, key := range []string{"private", "ads", "abema", "microsoft", "games", "cn", "noncn"} {
+		b.Rules = append(b.Rules, TemplateBuilderRule{Type: "category", Value: key, Target: categories[key].Target})
+	}
+	for _, kind := range TemplateFormats {
+		content, err := BuildSubscriptionTemplate(kind, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch kind {
+		case TemplateClash:
+			assertRuleOrder(t, content, "enhanced-mode: \"fake-ip\"", "rule-set:site-private,site-cn",
+				"respect-rules: true", "proxy-server-nameserver:", "direct-nameserver:", "fallback-filter:",
+				"rule-set:site-geolocation-not-cn", "sniffer:", "tolerance: 50",
+				"RULE-SET,site-github,节点选择", "RULE-SET,site-microsoft,", "RULE-SET,site-steam-cn,DIRECT",
+				"RULE-SET,site-category-games-cn,DIRECT", "RULE-SET,site-steam,",
+				"RULE-SET,site-geolocation-not-cn,", "RULE-SET,ip-cn,国内服务\"")
+		case TemplateSingbox:
+			assertRuleOrder(t, content, `"dns-fakeip"`, `"type": "tun"`, `"type": "mixed"`, `"tolerance": 50`,
+				`"action": "sniff"`, `"action": "hijack-dns"`, `"ip_is_private": true`,
+				`"site-github"`, `"site-microsoft"`, `"site-steam-cn"`, `"site-steam"`,
+				`"site-geolocation-not-cn"`, `"action": "resolve"`, `"ip-cn"`)
+		case TemplateSurge:
+			assertRuleOrder(t, content, surgeGeneral, "tolerance=50", "/AdvertisingLite/AdvertisingLite.list", "/AbemaTV/AbemaTV.list",
+				"/GitHub/GitHub.list,节点选择", "/Microsoft/Microsoft.list",
+				"/SteamCN/SteamCN.list,DIRECT", "/Steam/Steam.list",
+				"/ChinaMaxNoIP/ChinaMaxNoIP.list", "/Global/Global.list", "/ChinaIPs/ChinaIPs.list")
+		}
+	}
+	b.Rules = []TemplateBuilderRule{{Type: "category", Value: "github", Target: "DIRECT"}, {Type: "category", Value: "microsoft", Target: "DIRECT"}}
+	for _, kind := range TemplateFormats {
+		content, err := BuildSubscriptionTemplate(kind, b)
+		if err != nil || strings.Contains(content, "site-private") || strings.Contains(content, "site-geolocation-not-cn") || strings.Contains(content, "site-cn") || strings.Count(content, "RULE-SET,site-github,") > 1 || strings.Count(content, "/GitHub/GitHub.list") > 1 {
+			t.Fatalf("%s: duplicate GitHub or dangling DNS references: %v", kind, err)
 		}
 	}
 }

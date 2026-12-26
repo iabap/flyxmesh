@@ -1,12 +1,15 @@
 package kernel
 
-import "strings"
+import (
+	"maps"
+	"strings"
+)
 
 // Routing rules in subscriptions (SubOptions.Rules): the profile gets
 // policy groups per service, remote rule sets and, for Mihomo and sing-box,
 // a DNS setup that keeps Chinese domains on domestic resolvers. Mihomo and
-// sing-box fetch rule sets through the node selection group, so a client in
-// China can still download them. Mihomo reads MetaCubeX .mrs files and
+// sing-box download through the node selection group unless a GitHub mirror
+// is configured. Mihomo reads MetaCubeX .mrs files and
 // sing-box (1.12+) .srs files; Surge, Loon, Quantumult X and Shadowrocket
 // read blackmatrix7 lists. With rules, Loon / QX / Shadowrocket get a full
 // configuration instead of a node list (see share_clients.go).
@@ -52,7 +55,7 @@ type ruleGroupDef struct {
 // specific set comes before one that contains it: YouTube before Google).
 var ruleGroupDefs = []ruleGroupDef{
 	{key: "ads", name: "广告拦截", pick: pickReject,
-		set: ruleSet{sites: []string{"category-ads-all"}, lists: []string{"Advertising"}}},
+		set: ruleSet{sites: []string{"category-ads-all"}, lists: []string{"AdvertisingLite"}}},
 	{key: "ai", name: "AI 服务", pick: pickUS,
 		set: ruleSet{sites: []string{"openai", "anthropic", "google-gemini", "category-ai-!cn"}, lists: []string{"OpenAI", "Claude", "Gemini"}}},
 	{key: "youtube", name: "YouTube", pick: pickProxy,
@@ -68,7 +71,7 @@ var ruleGroupDefs = []ruleGroupDef{
 	// GitHub belongs to Microsoft but is slow or blocked when direct.
 	{key: "microsoft", name: "微软服务", pick: pickDirect,
 		set:    ruleSet{sites: []string{"onedrive", "microsoft"}, lists: []string{"OneDrive", "Microsoft"}},
-		before: ruleSet{sites: []string{"github"}, lists: []string{"GitHub"}}, beforeTarget: "节点选择"},
+		before: ruleSet{sites: []string{"github"}, lists: []string{"GitHub"}}, beforeTarget: builderMain},
 	{key: "apple", name: "苹果服务", pick: pickDirect,
 		set: ruleSet{sites: []string{"apple"}, lists: []string{"Apple"}}},
 	{key: "games", name: "游戏平台", pick: pickDirect,
@@ -119,15 +122,15 @@ func enabledRuleGroups(opts SubOptions) []ruleGroupDef {
 type ruleStep struct {
 	set    ruleSet
 	target string
-	// Inline matches precede remote lists, even for clients that can only
-	// load local rules before all downloaded rules.
+	// Loon and Quantumult X load local matches separately from remote lists.
 	matches []routingMatch
 	source  string
 	library string
 	resolve bool // resolve a still-unmatched domain before testing this IP set
 	// reject marks the ad step, which sing-box rejects outright: it has no
 	// reject outbound to put in a group.
-	reject bool
+	reject    bool
+	directDNS bool // selector defaults to direct
 }
 
 // ruleSteps lists the rules in order; the final rule (ruleFinalGroup) is
@@ -136,16 +139,30 @@ func ruleSteps(opts SubOptions) []ruleStep {
 	if opts.plan != nil {
 		return opts.plan.steps
 	}
-	steps := []ruleStep{{set: ruleSet{sites: []string{"private"}, ips: []string{"private"}, lists: []string{"Lan"}}, target: ruleDirectGroup}}
+	steps := []ruleStep{{set: privateRules, target: ruleDirectGroup}}
 	for _, d := range enabledRuleGroups(opts) {
 		if d.beforeTarget != "" {
 			steps = append(steps, ruleStep{set: d.before, target: d.beforeTarget})
 		}
-		steps = append(steps, ruleStep{set: d.set, target: d.name, reject: d.pick == pickReject})
+		steps = append(steps, ruleStep{set: d.set, target: d.name, reject: d.pick == pickReject, directDNS: d.pick == pickDirect})
 	}
-	return append(steps,
-		ruleStep{set: ruleSet{sites: []string{"geolocation-!cn"}, lists: []string{"Global"}}, target: "节点选择"},
-		ruleStep{set: ruleSet{sites: []string{"cn"}, ips: []string{"cn"}, lists: []string{"China"}, ipLists: []string{"ChinaIPs"}}, target: ruleDirectGroup})
+	return append(steps, countrySteps(ruleDirectGroup, true)...)
+}
+
+var (
+	privateRules = ruleSet{sites: []string{"private"}, ips: []string{"private"}, lists: []string{"Lan"}}
+	cnSites      = ruleSet{sites: []string{"cn"}, lists: []string{"ChinaMaxNoIP"}}
+	nonCNSites   = ruleSet{sites: []string{"geolocation-!cn"}, lists: []string{"Global"}}
+	cnIPs        = ruleSet{ips: []string{"cn"}, ipLists: []string{"ChinaIPs"}}
+)
+
+// Classify known names before resolving the remaining ones for IP matching.
+func countrySteps(direct string, resolve bool) []ruleStep {
+	return []ruleStep{
+		{source: "cn", set: cnSites, target: direct},
+		{source: "noncn", set: nonCNSites, target: builderMain},
+		{source: "cn", set: cnIPs, target: direct, resolve: resolve},
+	}
 }
 
 // policyGroup is a select group in client-neutral form; "DIRECT" and
@@ -231,6 +248,13 @@ func ruleSetTag(kind, name string) string {
 	return kind + "-" + strings.NewReplacer("-!", "-not-", "@", "-").Replace(name)
 }
 
+func applyRuleMirror(u, mirror string) string {
+	if mirror != "" {
+		return strings.TrimSuffix(mirror, "/") + "/" + u
+	}
+	return u
+}
+
 func metaRuleURL(branch, kind, name, ext string) string {
 	return metaRulesURL + branch + "/geo/" + kind + "/" + name + ext
 }
@@ -252,13 +276,18 @@ func ruleTarget(target, direct string) string {
 // ---- Mihomo ----
 
 var (
-	domesticDoH = []string{"https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"}
-	foreignDoH  = []string{"https://dns.google/dns-query", "https://cloudflare-dns.com/dns-query"}
+	domesticDoH     = []string{"https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"}
+	foreignDoH      = []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}
+	clashForeignDoH = []string{"https://1.1.1.1/dns-query#" + builderMain, "https://8.8.8.8/dns-query#" + builderMain}
 )
 
 // clashRules returns the rule providers and rules for a Mihomo profile;
 // yamlSets writes the rule sets as YAML for Stash, which cannot read .mrs.
 func clashRules(opts SubOptions, yamlSets bool) (yamlNode, []interface{}) {
+	return clashRuleSteps(ruleSteps(opts), opts.finalTarget(), opts.RuleSetMirror, yamlSets)
+}
+
+func clashRuleSteps(steps []ruleStep, final, mirror string, yamlSets bool) (yamlNode, []interface{}) {
 	format, ext := "mrs", ".mrs"
 	if yamlSets {
 		format, ext = "yaml", ".yaml"
@@ -273,16 +302,20 @@ func clashRules(opts SubOptions, yamlSets bool) (yamlNode, []interface{}) {
 			if kind == "ip" {
 				behavior, dir = "ipcidr", "geoip"
 			}
-			providers = append(providers, yamlField{tag, yamlNode{
+			def := yamlNode{
 				{"type", "http"}, {"behavior", behavior}, {"format", format},
-				{"url", metaRuleURL("meta", dir, name, ext)},
-				{"path", "./ruleset/" + tag + ext}, {"interval", 86400}, {"proxy", "节点选择"},
-			}})
+				{"url", applyRuleMirror(metaRuleURL("meta", dir, name, ext), mirror)},
+				{"path", "./ruleset/" + tag + ext}, {"interval", 86400},
+			}
+			if mirror == "" {
+				def = append(def, yamlField{"proxy", builderMain})
+			}
+			providers = append(providers, yamlField{tag, def})
 		}
 		return tag
 	}
 	var rules []interface{}
-	for _, s := range ruleSteps(opts) {
+	for _, s := range steps {
 		for _, m := range s.matches {
 			rules = append(rules, m.native(s.target))
 		}
@@ -297,29 +330,60 @@ func clashRules(opts SubOptions, yamlSets bool) (yamlNode, []interface{}) {
 			rules = append(rules, line)
 		}
 	}
-	return providers, append(rules, "MATCH,"+opts.finalTarget())
+	return providers, append(rules, "MATCH,"+final)
 }
 
-// clashRuleSettings are the top-level Mihomo settings that go with the
-// rules: fake-ip DNS that resolves Chinese domains domestically and the
-// rest over DoH through the proxies, plus sniffing.
-func clashRuleSettings() yamlNode {
-	private, cn := ruleSetTag("site", "private"), ruleSetTag("site", "cn")
-	return clashDNSSettings(yamlNode{
-		{"enable", true},
-		{"ipv6", true},
-		{"enhanced-mode", "fake-ip"},
-		{"fake-ip-range", "198.18.0.1/16"},
-		{"fake-ip-filter", []string{"rule-set:" + private + "," + cn, "+.lan", "+.local",
-			"+.msftconnecttest.com", "+.msftncsi.com"}},
-		// DNS queries follow the rules, so the foreign DoH servers are
-		// reached through the proxies.
+func clashFakeIPFilter(extra ...string) []string {
+	return append(strings.Fields(`
+		+.lan +.local +.localhost +.localdomain +.arpa +.home.arpa +.internal +.intranet
+		+.msftconnecttest.com +.msftncsi.com captive.apple.com connectivitycheck.gstatic.com
+		time.*.com time.*.gov time.*.edu.cn time.*.apple.com ntp.*.com +.pool.ntp.org
+		+.stun.*.* +.stun.*.*.* +.stun.*.*.*.* localhost.ptlogin2.qq.com localhost.sec.qq.com
+		+.srv.nintendo.net +.stun.playstation.net xbox.*.microsoft.com +.xboxlive.com
+		+.battlenet.com.cn +.wotgame.cn proxy.golang.org lens.l.google.com
+	`), extra...)
+}
+
+func clashFallbackFilter() yamlNode {
+	return yamlNode{{"geoip", true}, {"geoip-code", "CN"},
+		{"ipcidr", []string{"240.0.0.0/4", "0.0.0.0/32", "127.0.0.1/8"}}}
+}
+
+// Build DNS references from the providers actually emitted, including for
+// custom recipes that omit one or more of the country/private categories.
+func clashRuleSettings(providers yamlNode) yamlNode {
+	available := map[string]bool{}
+	for _, provider := range providers {
+		available[provider.Key] = true
+	}
+	var local, extra []string
+	var policy yamlNode
+	for _, tag := range []string{"site-private", "site-cn"} {
+		if available[tag] {
+			local = append(local, tag)
+		}
+	}
+	if len(local) > 0 {
+		key := "rule-set:" + strings.Join(local, ",")
+		extra = append(extra, key)
+		policy = append(policy, yamlField{key, domesticDoH})
+	}
+	if available["site-geolocation-not-cn"] {
+		policy = append(policy, yamlField{"rule-set:site-geolocation-not-cn", clashForeignDoH})
+	}
+	dns := yamlNode{
+		{"enable", true}, {"ipv6", true}, {"enhanced-mode", "fake-ip"},
+		{"fake-ip-range", "198.18.0.1/16"}, {"fake-ip-filter", clashFakeIPFilter(extra...)},
 		{"respect-rules", true},
 		{"default-nameserver", []string{"223.5.5.5", "119.29.29.29"}},
 		{"proxy-server-nameserver", domesticDoH},
-		{"nameserver", foreignDoH},
-		{"nameserver-policy", yamlNode{{"rule-set:" + private + "," + cn, domesticDoH}}},
-	})
+		{"direct-nameserver", domesticDoH}, {"direct-nameserver-follow-policy", true},
+		{"nameserver", domesticDoH}, {"fallback", clashForeignDoH}, {"fallback-filter", clashFallbackFilter()},
+	}
+	if len(policy) > 0 {
+		dns = append(dns, yamlField{"nameserver-policy", policy})
+	}
+	return clashDNSSettings(dns)
 }
 
 func clashDNSSettings(dns yamlNode) yamlNode {
@@ -344,7 +408,20 @@ func clashDNSSettings(dns yamlNode) yamlNode {
 // singboxRules returns the route rules (after sniff / hijack-dns), the
 // remote rule sets and the DNS section for a sing-box 1.12+ profile.
 func singboxRules(opts SubOptions) ([]interface{}, []interface{}, map[string]interface{}) {
-	var sets []interface{}
+	steps := ruleSteps(opts)
+	private := ruleDirectGroup
+	if opts.plan != nil {
+		private = "direct"
+	}
+	rules, sets := singboxRuleSteps(steps, private, opts.RuleSetMirror)
+	if opts.plan != nil {
+		return rules, sets, smartSingboxDNS(opts)
+	}
+	return rules, sets, singboxRuleDNS(steps)
+}
+
+func singboxRuleSteps(steps []ruleStep, private, mirror string) ([]interface{}, []interface{}) {
+	sets := []interface{}{}
 	seen := map[string]bool{}
 	ruleSetTags := func(s ruleSet) []string {
 		var tags []string
@@ -353,8 +430,12 @@ func singboxRules(opts SubOptions) ([]interface{}, []interface{}, map[string]int
 			tags = append(tags, tag)
 			if !seen[tag] {
 				seen[tag] = true
-				sets = append(sets, map[string]interface{}{"type": "remote", "tag": tag, "format": "binary",
-					"url": metaRuleURL("sing", dir, name, ".srs"), "download_detour": "节点选择", "update_interval": "1d"})
+				def := obj{"type": "remote", "tag": tag, "format": "binary",
+					"url": applyRuleMirror(metaRuleURL("sing", dir, name, ".srs"), mirror), "update_interval": "1d"}
+				if mirror == "" {
+					def["download_detour"] = builderMain
+				}
+				sets = append(sets, def)
 			}
 		}
 		for _, n := range s.sites {
@@ -365,12 +446,8 @@ func singboxRules(opts SubOptions) ([]interface{}, []interface{}, map[string]int
 		}
 		return tags
 	}
-	private := ruleDirectGroup
-	if opts.plan != nil {
-		private = "direct"
-	}
-	rules := []interface{}{map[string]interface{}{"ip_is_private": true, "outbound": private}}
-	for _, s := range ruleSteps(opts) {
+	rules := []interface{}{obj{"ip_is_private": true, "outbound": private}}
+	for _, s := range steps {
 		if s.resolve {
 			rules = append(rules, obj{"action": "resolve"})
 		}
@@ -389,20 +466,48 @@ func singboxRules(opts SubOptions) ([]interface{}, []interface{}, map[string]int
 		}
 		rules = append(rules, rule)
 	}
-	if opts.plan != nil {
-		return rules, sets, smartSingboxDNS(opts)
+	return rules, sets
+}
+
+// Classic and builder DNS follow the selected services' default policies.
+// Only geosite providers can classify a query before it has an IP answer.
+func singboxRuleDNS(steps []ruleStep) obj {
+	servers := []obj{
+		{"type": "https", "tag": "dns-local", "server": "223.5.5.5"},
+		{"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": builderMain},
+		singboxFakeIP(false),
 	}
-	dns := map[string]interface{}{
-		"servers": []interface{}{
-			map[string]interface{}{"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "节点选择"},
-			map[string]interface{}{"type": "https", "tag": "dns-local", "server": "223.5.5.5"},
-		},
-		"rules": []interface{}{
-			map[string]interface{}{"rule_set": []string{ruleSetTag("site", "private"), ruleSetTag("site", "cn")}, "server": "dns-local"},
-		},
-		"final": "dns-remote",
+	rules := []obj{}
+	for _, s := range steps {
+		match := obj{}
+		var tags []string
+		for _, site := range s.set.sites {
+			tags = append(tags, ruleSetTag("site", site))
+		}
+		if len(tags) > 0 {
+			match["rule_set"] = tags
+		}
+		for _, m := range s.matches {
+			if m.kind != "ip_cidr" {
+				values, _ := match[m.kind].([]string)
+				match[m.kind] = append(values, m.value)
+			}
+		}
+		if len(match) == 0 {
+			continue
+		}
+		switch {
+		case s.reject || s.target == "REJECT":
+			match["action"], match["rcode"] = "predefined", "NXDOMAIN"
+		case s.directDNS || s.target == "DIRECT" || s.target == ruleDirectGroup:
+			match["action"], match["server"] = "route", "dns-local"
+		default:
+			rules = append(rules, fakeIPRule(maps.Clone(match), false))
+			match["action"], match["server"] = "route", "dns-remote"
+		}
+		rules = append(rules, match)
 	}
-	return rules, sets, dns
+	return obj{"servers": servers, "rules": rules, "final": "dns-remote", "independent_cache": true, "reverse_mapping": true}
 }
 
 // ---- Surge ----
@@ -414,14 +519,11 @@ func surgeRules(opts SubOptions) []string {
 			lines = append(lines, m.native(s.target))
 		}
 		for _, n := range s.set.lists {
-			lines = append(lines, "RULE-SET,"+listRuleURL("Surge", n, ".list")+","+s.target)
+			lines = append(lines, "RULE-SET,"+applyRuleMirror(listRuleURL("Surge", n, ".list"), opts.RuleSetMirror)+","+s.target)
 		}
-		if opts.plan != nil && s.source == "cn" && len(s.set.ips) > 0 {
-			lines = append(lines, "GEOIP,CN,DIRECT")
+		if s.source == "cn" && len(s.set.ips) > 0 {
+			lines = append(lines, "GEOIP,CN,"+s.target)
 		}
-	}
-	if opts.plan == nil {
-		lines = append(lines, "GEOIP,CN,"+ruleDirectGroup)
 	}
 	return append(lines, "FINAL,"+opts.finalTarget()+",dns-failed")
 }

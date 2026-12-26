@@ -1735,10 +1735,7 @@ func (h *Handler) buildKernelApplyPayloadSnapshot(k *model.NodeKernel, realmOver
 		}
 		ports = append(ports, port)
 	}
-	proxy := ""
-	if enabled, proxyURL := h.getGithubProxyConfig(); enabled {
-		proxy = proxyURL
-	}
+	proxy := h.githubProxyURL()
 	// [CUSTOM:static-proxy] START
 	staticProxyBindings, err := h.buildKernelStaticProxyBindings(k, time.Now(), snapshot)
 	if err != nil {

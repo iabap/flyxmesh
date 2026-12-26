@@ -65,7 +65,7 @@ func runRoutingCheck(ctx context.Context, format, body string, geo bool) (string
 			// Mihomo otherwise downloads MMDB during -t. Keep validation
 			// independent of (and invisible to) remote geodata providers.
 			if !copyCheckerGeoIP(dir) {
-				return "structural", "并行 DNS 需要本地 GeoIP 数据，仅完成格式检查"
+				return "structural", "DNS 回退需要本地 GeoIP 数据，仅完成格式检查"
 			}
 		}
 		args = []string{"-t", "-d", dir, "-f", file}
@@ -166,6 +166,7 @@ func (h *Handler) subscriptionRoutingCheck(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	opts.Routing = routing
+	opts.RuleSetMirror = h.githubProxyURL()
 	opts.ControllerSecret = randomHex(16)
 	if err = opts.Validate(); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -186,7 +187,7 @@ func (h *Handler) subscriptionRoutingCheck(w http.ResponseWriter, r *http.Reques
 				v.Status, v.Message = "failed", "配置超过桌面端的 8 MiB 限制"
 			default:
 				v.Bytes = len(body)
-				v.Status, v.Message = runRoutingCheck(r.Context(), format, body, routing.ParallelDNS && routing.Mode == "smart" && !routing.InlineOnly)
+				v.Status, v.Message = runRoutingCheck(r.Context(), format, body, routing.Mode == "smart" && !routing.InlineOnly && (routing.ResolveCN || routing.ParallelDNS))
 			}
 		}
 		results = append(results, v)

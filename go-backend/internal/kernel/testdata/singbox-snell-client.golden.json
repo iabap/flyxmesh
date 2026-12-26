@@ -39,6 +39,7 @@
         "Snell STLS"
       ],
       "tag": "自动选择",
+      "tolerance": 50,
       "type": "urltest",
       "url": "https://www.gstatic.com/generate_204"
     },

@@ -62,8 +62,8 @@ func (o SubOptions) finalTarget() string {
 
 // These literals also work in clients that import only simple subscription
 // rules. Larger, changing lists remain native rule providers on capable clients.
-var lanDomains = suffixes("localhost local lan localdomain home.arpa internal intranet")
-var lanNetworks = networks("0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 ::/128 ::1/128 fc00::/7 fe80::/10")
+var lanDomains = suffixes("localhost local lan localdomain home.arpa internal intranet arpa msftconnecttest.com msftncsi.com captive.apple.com connectivitycheck.gstatic.com")
+var lanNetworks = networks("0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 ::/128 ::1/128 fc00::/7 fe80::/10 198.18.0.0/15 224.0.0.0/4 255.255.255.255/32 ff00::/8")
 
 // Keep first-party app, image and video hosts together. Do not use keyword
 // matches ("jd", "douyin"...) or classify overseas TikTok as Douyin.
@@ -71,7 +71,9 @@ var domesticMatches = suffixes(`
 	cn baidu.com bdstatic.com baidubce.com baidupcs.com
 	qq.com weixin.com wechat.com gtimg.com tenpay.com tencent.com
 	taobao.com tmall.com alipay.com alipayobjects.com aliyun.com alicdn.com
-	tbcdn.com taobao.org amap.com autonavi.com
+	tbcdn.com taobao.org taobao.net taobaocdn.com taotian.com tbcache.com tburl.in
+	alipaydns.com aliimg.com alimebot.com etao.com koubei.com
+	amap.com autonavi.com
 	jd.com jd-app.com 360buy.com 360buyimg.com jingdong.com jdcdn.com jdcache.com
 	jdpay.com jdl.com jddj.com jdcloudcdn.com jdcloudcdn.net jdcloudstatic.com
 	douyin.com douyinvod.com douyincdn.com douyinpic.com douyinstatic.com
@@ -82,14 +84,16 @@ var domesticMatches = suffixes(`
 	toutiaocdn.com ixigua.com ixiguavideo.com jinritemai.com
 	bilibili.com bilivideo.com bilivideo.net hdslb.com biliapi.net b23.tv
 	zhihu.com zhimg.com sina.com weibo.com 163.com 126.com
-	meituan.com dianping.com meituan.net ele.me xiaohongshu.com xhscdn.com
+	meituan.com dianping.com meituan.net
+	ele.me ele.to eleme.io elemecdn.com elenet.me fengniaojipei.net doservice.com
+	xiaohongshu.com xhscdn.com
 	youku.com ykimg.com iqiyi.com qiyi.com qiyipic.com kuaishou.com gifshow.com
 	pinduoduo.com yangkeduo.com pddpic.com ctrip.com
 `)
 
 var serviceDomains = map[string]string{
 	"ads":       "doubleclick.net googlesyndication.com googleadservices.com",
-	"ai":        "openai.com chatgpt.com oaistatic.com oaiusercontent.com anthropic.com claude.ai claude.com gemini.google.com aistudio.google.com generativelanguage.googleapis.com",
+	"ai":        "openai.com chatgpt.com oaistatic.com oaiusercontent.com anthropic.com claude.ai claude.com gemini.google.com aistudio.google.com generativelanguage.googleapis.com x.ai grok.com perplexity.ai cursor.sh cursor.com poe.com copilot.microsoft.com notebooklm.google.com labs.google mistral.ai groq.com huggingface.co",
 	"github":    "github.com githubusercontent.com githubassets.com github.io ghcr.io",
 	"youtube":   "youtube.com youtu.be ytimg.com googlevideo.com youtube-nocookie.com youtubei.googleapis.com",
 	"netflix":   "netflix.com netflix.net nflxvideo.net nflximg.net nflxext.com",
@@ -263,6 +267,9 @@ func (p *SubscriptionRouting) compile() (*routingPlan, error) {
 		ruleStep{source: "lan", target: "DIRECT", matches: lanDomains},
 		ruleStep{source: "lan", target: "DIRECT", matches: lanNetworks},
 	)
+	if !p.InlineOnly {
+		plan.steps = append(plan.steps, ruleStep{source: "lan", target: "DIRECT", set: privateRules})
+	}
 	plan.steps = append(plan.steps, custom...)
 	if err := p.validateLibraries(); err != nil {
 		return nil, err
@@ -277,9 +284,7 @@ func (p *SubscriptionRouting) compile() (*routingPlan, error) {
 	if p.Mode == "proxy" || p.Mode == "direct" {
 		return plan, nil
 	}
-	// Keep local rules in the same order across all renderers. Loon and QX
-	// always match their local lists before remote lists.
-	var remote []ruleStep
+	// A service's remote lists have the same priority as its inline domains.
 	for _, category := range routingCategories() {
 		key := category.Key
 		pick := p.Services[key]
@@ -300,8 +305,13 @@ func (p *SubscriptionRouting) compile() (*routingPlan, error) {
 			}
 			plan.selectors = append(plan.selectors, serviceSelector{target, pick})
 		}
+		if !p.InlineOnly && category.beforeTarget != "" && !(key == "microsoft" && p.Services["github"] != "") {
+			plan.steps = append(plan.steps, ruleStep{source: key, target: category.beforeTarget, set: category.before})
+		}
 		plan.steps = append(plan.steps, ruleStep{source: key, target: target, matches: suffixes(serviceDomains[key])})
-		remote = append(remote, ruleStep{source: key, target: target, set: category.set})
+		if !p.InlineOnly {
+			plan.steps = append(plan.steps, ruleStep{source: key, target: target, set: category.set})
+		}
 	}
 	if p.Mode == "gfw" {
 		steps, err := p.librarySteps(RoutingLibraryRef{ID: p.GFWLibraryID, Target: "proxy"}, "gfw")
@@ -312,14 +322,9 @@ func (p *SubscriptionRouting) compile() (*routingPlan, error) {
 	}
 	if p.Mode == "smart" {
 		plan.steps = append(plan.steps, ruleStep{source: "cn", target: "DIRECT", matches: domesticMatches})
-		// Check domains before the optional IP lookup so known domestic
-		// names need no additional resolution for a routing decision.
-		remote = append(remote,
-			ruleStep{source: "cn", target: "DIRECT", set: ruleSet{sites: []string{"cn"}, lists: []string{"China"}}},
-			ruleStep{source: "cn", target: "DIRECT", resolve: p.ResolveCN || p.parallelEnabled(), set: ruleSet{ips: []string{"cn"}, ipLists: []string{"ChinaIPs"}}})
-	}
-	if !p.InlineOnly {
-		plan.steps = append(plan.steps, remote...)
+		if !p.InlineOnly {
+			plan.steps = append(plan.steps, countrySteps("DIRECT", p.ResolveCN || p.parallelEnabled())...)
+		}
 	}
 	return plan, nil
 }
@@ -361,9 +366,13 @@ matches:
 			if m.matches(host, ip) {
 				result.Source, result.Target = step.source, step.target
 				result.Library = step.library
+				result.Conditional = false // the preview identified a concrete inline match
 				result.Kind, result.Value = m.kind, m.value
 				break matches
 			}
+		}
+		if step.source == "lan" {
+			continue
 		}
 		if ip.IsValid() && len(step.set.ips) > 0 || !ip.IsValid() && len(step.set.sites) > 0 {
 			result.Conditional = true

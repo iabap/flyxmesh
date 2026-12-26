@@ -154,7 +154,7 @@ func TestInboundSplitTargets(t *testing.T) {
 	}
 	cfg := payload["files"].([]kernel.File)[0].Content
 	if !strings.Contains(cfg, `"tag": "via-`+jsonID(entry.ID)+`-s1"`) || !strings.Contains(cfg, `"server": "203.0.113.20"`) ||
-		!strings.Contains(cfg, "geosite-netflix.srs") {
+		!strings.Contains(cfg, "MetaCubeX/meta-rules-dat/sing/geo/geosite/netflix.srs") {
 		t.Fatalf("front kernel must route netflix to the unlock node:\n%s", cfg)
 	}
 
