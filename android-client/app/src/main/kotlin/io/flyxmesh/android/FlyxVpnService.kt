@@ -157,7 +157,7 @@ class FlyxVpnService : VpnService() {
             failedTelemetry = 0
             val running = snapshot(config, TunnelState.RUNNING).copy(
                 localProxyPort = session.port, startedAt = System.currentTimeMillis(), transport = session.transport)
-            publishIfCurrent(ticket, running)
+            publishIfCurrent(ticket, running, emptyList())
             FlyxState.log("info", "${config.engine.title} · ${session.transport} · 已连接")
             scheduleTick(ticket)
         } catch (error: Exception) {
@@ -266,6 +266,26 @@ class FlyxVpnService : VpnService() {
                 }
             }
         }
+    }
+
+    // VPN owner lookup requires the exact live socket tuple. Never guess the
+    // caller from a hostname, or choose a package arbitrarily for a shared UID.
+    fun connectionOwner(source: String, sourcePort: Int, destination: String, port: Int, network: String): String? {
+        if (android.os.Build.VERSION.SDK_INT < 29 || port !in 1..65535 || sourcePort !in 1..65535) return null
+        val protocol = when (network.lowercase()) {
+            "tcp" -> android.system.OsConstants.IPPROTO_TCP
+            "udp" -> android.system.OsConstants.IPPROTO_UDP
+            else -> return null
+        }
+        return runCatching {
+            val uid = getSystemService(android.net.ConnectivityManager::class.java).getConnectionOwnerUid(protocol,
+                java.net.InetSocketAddress(android.net.InetAddresses.parseNumericAddress(source), sourcePort),
+                java.net.InetSocketAddress(android.net.InetAddresses.parseNumericAddress(destination), port))
+            if (uid < 0) return null
+            val name = packageManager.getPackagesForUid(uid)?.singleOrNull() ?: return null
+            val app = packageManager.getApplicationInfo(name, 0)
+            "${packageManager.getApplicationLabel(app)} ($name)"
+        }.getOrNull()
     }
 
     private fun publishIfCurrent(ticket: Long, value: TunnelSnapshot, connections: List<ConnectionRecord>? = null) {

@@ -149,6 +149,8 @@ internal class ClashClient(
 ) {
     private var latestMembers = emptyMap<String, String>()
     private var pollCount = 0
+    private val history = ConnectionHistory()
+    private val owners = mutableMapOf<String, String?>()
 
     fun verifyMihomo(port: Int, requiresTun: Boolean) {
         val config = request("GET", "/configs")
@@ -172,7 +174,7 @@ internal class ClashClient(
 
     fun closeConnections() { request("DELETE", "/connections") }
 
-    fun telemetry(): EngineTelemetry {
+    fun telemetry(owner: ((String, Int, String, Int, String) -> String?)? = null): EngineTelemetry {
         val value = request("GET", "/connections")
         if (pollCount++ % 2 == 0 && compiled.groupTargets.isNotEmpty()) {
             val proxies = runCatching { request("GET", "/proxies").obj("proxies") }.getOrNull()
@@ -183,7 +185,7 @@ internal class ClashClient(
             }.toMap()
         }
         val totals = TrafficTotals(value.long("uploadTotal"), value.long("downloadTotal"))
-        val connections = value.array("connections").filterIsInstance<JsonObject>().take(150).map { entry ->
+        val connections = value.array("connections").filterIsInstance<JsonObject>().take(150).mapNotNull { entry ->
             val metadata = entry.obj("metadata")
             val host = metadata?.text("host").orEmpty().ifBlank { metadata?.text("destinationIP").orEmpty() }
             val chain = entry.array("chains").filterIsInstance<JsonPrimitive>().mapNotNull { it.contentOrNull }
@@ -193,11 +195,27 @@ internal class ClashClient(
                 val privatePath = type.lowercase().filter(Char::isLetter).startsWith("processpath")
                 ConnectionRule(type, if (privatePath) "" else entry.text("rulePayload").orEmpty())
             }
-            ConnectionRecord(entry.text("id").orEmpty(), host, metadata?.text("network") ?: "tcp",
-                chain.asReversed().joinToString(" → "), entry.long("upload"), entry.long("download"), started,
-                rule = rule, chain = chain.asReversed())
+            val id = entry.text("id")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val network = metadata?.text("network") ?: "tcp"
+            val port = metadata?.int("destinationPort") ?: 0
+            val ip = metadata?.text("destinationIP")?.takeIf(String::isNotBlank)
+            if (id !in owners && owner != null && ip != null) {
+                owners[id] = owner(metadata.text("sourceIP").orEmpty(), metadata.int("sourcePort") ?: 0, ip, port, network)
+            }
+            val tag = chain.firstOrNull()?.takeIf(String::isNotBlank)
+            val actions = compiled.outboundActions
+            val action = if (actions != null) tag?.let(actions::get) else when (tag) {
+                null, "PASS", "PASS-RULE" -> null
+                "DIRECT", "COMPATIBLE" -> RuleAction.DIRECT
+                "REJECT", "REJECT-DROP" -> RuleAction.REJECT
+                else -> RuleAction.PROXY
+            }
+            ConnectionRecord(id, host, network, chain.asReversed().joinToString(" → "), entry.long("upload"),
+                entry.long("download"), started, rule = rule, chain = chain.asReversed(), port = port,
+                destinationIP = ip, owner = owners[id], action = action)
         }
-        return EngineTelemetry(totals, connections, latestMembers)
+        owners.keys.retainAll(connections.mapTo(mutableSetOf()) { it.id })
+        return EngineTelemetry(totals, history.update(connections, System.currentTimeMillis()), latestMembers)
     }
 
     private fun request(method: String, path: String, body: String? = null, readTimeout: Int = 750): JsonObject {

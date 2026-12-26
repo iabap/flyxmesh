@@ -69,7 +69,7 @@ object FlavorCoreBridge : CoreBridge {
             val api = readyClash(controller, secret, compiled)
             api.verifyMihomo(port, requiresTun = true)
             val ownedTun = tun
-            return clashSession(port, "TUN", api) { try { Flyxmihomo.stop() } finally { ownedTun.close() } }
+            return clashSession(service, port, "TUN", api) { try { Flyxmihomo.stop() } finally { ownedTun.close() } }
         } catch (error: Exception) {
             if (kernelStarted) Flyxmihomo.stop()
             tun?.close()
@@ -86,7 +86,7 @@ object FlavorCoreBridge : CoreBridge {
             api.verifyMihomo(fallbackPort, requiresTun = false)
             val descriptor = service.openHttpProxy(config, fallbackPort)
             httpTun = descriptor
-            return clashSession(fallbackPort, "HTTP 代理", api) { try { Flyxmihomo.stop() } finally { descriptor.close() } }
+            return clashSession(service, fallbackPort, "HTTP 代理", api) { try { Flyxmihomo.stop() } finally { descriptor.close() } }
         } catch (error: Exception) {
             Flyxmihomo.stop()
             httpTun?.close()
@@ -122,7 +122,7 @@ object FlavorCoreBridge : CoreBridge {
             running.start()
             running.startOrReloadService(compiled.configuration, OverrideOptions())
             val api = readyClash(controller, secret, compiled)
-            return clashSession(port, "TUN", api) { stopSingbox(running, platform) }
+            return clashSession(service, port, "TUN", api) { stopSingbox(running, platform) }
         } catch (error: Exception) {
             stopSingbox(server, platform)
             throw error
@@ -158,7 +158,7 @@ object FlavorCoreBridge : CoreBridge {
             override val transport = "HTTP 代理"
             override fun telemetry(): EngineTelemetry {
                 val counters = Flyxxray.readTraffic()
-                return EngineTelemetry(TrafficTotals(counters.uploadedBytes, counters.downloadedBytes))
+                return EngineTelemetry(TrafficTotals(counters.uploadedBytes, counters.downloadedBytes), xrayConnections(Flyxxray.readConnections()))
             }
 
             override fun close() { try { Flyxxray.stop() } finally { tunnel.close() } }
@@ -174,10 +174,10 @@ object FlavorCoreBridge : CoreBridge {
         error("本地 Clash 控制接口启动失败")
     }
 
-    private fun clashSession(port: Int, transport: String, api: ClashClient, shutdown: () -> Unit) = object : EngineSession {
+    private fun clashSession(service: FlyxVpnService, port: Int, transport: String, api: ClashClient, shutdown: () -> Unit) = object : EngineSession {
         override val port = port
         override val transport = transport
-        override fun telemetry() = api.telemetry()
+        override fun telemetry() = api.telemetry(if (transport == "TUN") service::connectionOwner else null)
         override fun switch(group: String, member: String?) = api.switch(group, member)
         override fun closeConnections() = api.closeConnections()
         override fun delay(profile: ProxyProfile, url: String) = api.delay(profile, url)

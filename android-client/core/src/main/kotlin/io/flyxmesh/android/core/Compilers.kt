@@ -5,7 +5,8 @@ import kotlinx.serialization.json.*
 data class CompiledConfig(
     val configuration: String,
     val proxyTags: Map<String, String>,
-    val groupTargets: Map<String, GroupTarget> = emptyMap()
+    val groupTargets: Map<String, GroupTarget> = emptyMap(),
+    val outboundActions: Map<String, RuleAction>? = null
 )
 
 data class GroupTarget(
@@ -132,9 +133,9 @@ object MihomoConfigCompiler {
             val label = if (type == RuleType.IP_CIDR && ':' in value) "IP-CIDR6" else type.label
             return "$label,$value,$target" + if (type == RuleType.IP_CIDR) ",no-resolve" else ""
         }
-        val native = config.activeFeed?.clashRouting?.takeIf { config.mode == RoutingMode.RULE && it.rules.isNotEmpty() }
+        val native = config.activeFeed?.clashRouting?.takeIf { config.mode == RoutingMode.RULE }
         var final = target(finalAction(config), config.activeFeed?.defaultTarget.takeIf { config.ruleFallback == RuleFallback.FEED })
-        val subscriptionRules = if (native != null) buildList {
+        val subscriptionRules = if (native != null && native.rules.isNotEmpty()) buildList {
             val disabled = config.disabledFeedRuleSignatures
             for (line in native.rules) {
                 val fields = clashFields(line)
@@ -170,6 +171,8 @@ object MihomoConfigCompiler {
             put("mixed-port", localPort); put("bind-address", "127.0.0.1"); put("allow-lan", false)
             put("external-controller", "127.0.0.1:$controllerPort"); put("secret", secret)
             put("mode", "rule"); put("log-level", "warning"); put("ipv6", true)
+            put("unified-delay", true); put("tcp-concurrent", true)
+            put("sniffer", native?.sanitizedSniffer() ?: defaultSniffer)
             putJsonObject("profile") { put("store-selected", true); put("store-fake-ip", false) }
             put("proxies", JsonArray(nodes.map { outbound(it, proxyTags.getValue(it.id), ::resolve) }))
             put("proxy-groups", JsonArray(compiledGroups)); put("rules", strings(rules))
@@ -181,11 +184,7 @@ object MihomoConfigCompiler {
             }
             if (tunFd != null) {
                 require(tunFd > 0)
-                putJsonObject("dns") {
-                    put("enable", true); put("ipv6", true); put("enhanced-mode", "fake-ip")
-                    put("fake-ip-range", "198.18.0.1/16")
-                    put("nameserver", strings(listOf("system")))
-                }
+                put("dns", native?.sanitizedDns()?.let { tunDns(it, ::resolve) } ?: defaultDns(preferred))
                 putJsonObject("tun") {
                     put("enable", true); put("stack", "gvisor"); put("auto-route", false)
                     put("auto-detect-interface", false); put("file-descriptor", tunFd)
@@ -196,6 +195,67 @@ object MihomoConfigCompiler {
             }
         }
         return CompiledConfig(result.toString(), proxyTags, controls)
+    }
+
+    private val defaultSniffer = buildJsonObject {
+        put("enable", true); put("parse-pure-ip", true)
+        putJsonObject("sniff") {
+            putJsonObject("HTTP") {
+                putJsonArray("ports") { add(80); add("8080-8880") }
+                put("override-destination", true)
+            }
+            for (protocol in listOf("TLS", "QUIC")) {
+                putJsonObject(protocol) { putJsonArray("ports") { add(443); add(8443) } }
+            }
+        }
+    }
+
+    private val bootstrapDns = strings(listOf("223.5.5.5", "119.29.29.29"))
+    private fun defaultDns(preferred: String) = buildJsonObject {
+        put("enable", true); put("ipv6", true); put("enhanced-mode", "fake-ip")
+        put("fake-ip-range", "198.18.0.1/16")
+        put("fake-ip-filter", strings(listOf(
+            "+.lan", "+.local", "+.msftconnecttest.com", "+.msftncsi.com", "captive.apple.com",
+            "localhost.ptlogin2.qq.com", "+.stun.*.*", "+.stun.*.*.*", "ntp.*.com", "+.pool.ntp.org"
+        )))
+        put("respect-rules", true)
+        put("default-nameserver", bootstrapDns)
+        val local = strings(listOf("https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"))
+        put("proxy-server-nameserver", local)
+        put("direct-nameserver", local); put("direct-nameserver-follow-policy", true)
+        put("nameserver", local)
+        val detour = if (preferred == "DIRECT") "" else "#$preferred"
+        put("fallback", strings(listOf("https://1.1.1.1/dns-query$detour", "https://8.8.8.8/dns-query$detour")))
+        putJsonObject("fallback-filter") {
+            put("geoip", true); put("geoip-code", "CN")
+            put("ipcidr", strings(listOf("240.0.0.0/4", "0.0.0.0/32", "127.0.0.1/8")))
+        }
+    }
+
+    private fun tunDns(dns: JsonObject, resolve: (String) -> String?): JsonObject {
+        // Policy values may be one resolver or a list. Keep fragment options such as &disable-ipv6=true.
+        fun remap(value: JsonElement): JsonElement = when (value) {
+            is JsonArray -> JsonArray(value.map(::remap))
+            is JsonObject -> JsonObject(value.mapValues { remap(it.value) })
+            is JsonPrimitive -> {
+                val server = value.content
+                if ('#' !in server) value else {
+                    val fragment = server.substringAfter('#').split('&').joinToString("&") { part ->
+                        if ('=' in part) part else resolve(part) ?: part
+                    }
+                    JsonPrimitive(server.substringBefore('#') + "#" + fragment)
+                }
+            }
+        }
+        val fields = dns.toMutableMap()
+        for (key in listOf("nameserver", "fallback", "nameserver-policy", "direct-nameserver",
+            "proxy-server-nameserver", "proxy-server-nameserver-policy", "default-nameserver")) {
+            dns[key]?.let { fields[key] = remap(it) }
+        }
+        if (dns.array("default-nameserver").isEmpty()) fields["default-nameserver"] = bootstrapDns
+        if ((dns.bool("respect-rules") || "proxy-server-nameserver-policy" in dns) &&
+            dns.array("proxy-server-nameserver").isEmpty()) fields["proxy-server-nameserver"] = bootstrapDns
+        return JsonObject(fields)
     }
 
     private fun clashGroup(name: String, type: String, members: List<String>, url: String? = null,
@@ -394,7 +454,16 @@ object SingboxConfigCompiler {
             RuleAction.REJECT -> reject
             RuleAction.PROXY -> config.activeFeed?.defaultTarget?.takeIf { config.ruleFallback == RuleFallback.FEED }?.let(::resolve) ?: preferred
         }
-        val dns = original?.obj("dns")?.takeIf { it.array("servers").isNotEmpty() }
+        fun remapDetour(entry: JsonElement, key: String): JsonElement {
+            if (entry !is JsonObject) return entry
+            val tag = entry.string(key)?.let(::resolve) ?: return entry
+            return JsonObject(entry + (key to JsonPrimitive(tag)))
+        }
+        val ruleSets = originalRoute?.array("rule_set").orEmpty()
+        val dns = original?.obj("dns")?.takeIf { it.array("servers").isNotEmpty() }?.let { policy ->
+            val servers = policy.array("servers").map { remapDetour(it, "detour") }
+            JsonObject(policy + ("servers" to JsonArray(servers)))
+        }
         val localDns = "flyxmesh-dns"
         val result = buildJsonObject {
             putJsonObject("log") { put("level", "warn") }
@@ -413,18 +482,31 @@ object SingboxConfigCompiler {
             })
             putJsonObject("route") {
                 put("rules", JsonArray(rules)); put("final", final)
-                originalRoute?.get("rule_set")?.let { put("rule_set", it) }
+                if (ruleSets.isNotEmpty()) put("rule_set", JsonArray(ruleSets.map {
+                    if (it is JsonObject && it.string("type") == "remote") remapDetour(it, "download_detour") else it
+                }))
                 put("default_domain_resolver", originalRoute?.get("default_domain_resolver") ?: JsonPrimitive(
                     dns?.string("final") ?: dns?.array("servers")?.firstOrNull()?.let { (it as? JsonObject)?.string("tag") } ?: localDns))
             }
             putJsonObject("experimental") {
+                // libbox resolves its default cache.db under the app-private workingPath.
+                if (ruleSets.isNotEmpty()) putJsonObject("cache_file") { put("enabled", true) }
                 putJsonObject("clash_api") {
                     put("external_controller", "127.0.0.1:$controllerPort"); put("secret", secret)
                     put("default_mode", config.mode.name.lowercase())
                 }
             }
         }
-        return CompiledConfig(result.toString(), proxyTags, controls)
+        val actions = outbounds.mapNotNull { entry ->
+            val tag = entry.string("tag") ?: return@mapNotNull null
+            tag to when (entry.string("type")) {
+                "direct" -> RuleAction.DIRECT
+                "block" -> RuleAction.REJECT
+                "selector", "urltest", "dns" -> return@mapNotNull null
+                else -> RuleAction.PROXY
+            }
+        }.toMap()
+        return CompiledConfig(result.toString(), proxyTags, controls, actions)
     }
 
     fun outboundJSON(profile: ProxyProfile): String = outbound(profile, "proxy").toString()
@@ -582,7 +664,7 @@ object XrayConfigCompiler {
         }
         rules += buildJsonObject { put("type", "field"); put("network", "tcp,udp"); put("outboundTag", final) }
         val result = buildJsonObject {
-            putJsonObject("log") { put("loglevel", "warning") }
+            putJsonObject("log") { put("loglevel", "warning"); put("access", "none") }
             put("inbounds", JsonArray(listOf(inbound("http", localPort), inbound("socks", socksPort))))
             put("outbounds", JsonArray(listOf(
                 buildJsonObject { put("protocol", "freedom"); put("tag", "direct") },

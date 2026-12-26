@@ -22,8 +22,17 @@ data class ParsedSubscription(
 @Serializable
 data class ClashRouting(
     val rules: List<String>,
-    val providers: Map<String, JsonObject> = emptyMap()
+    val providers: Map<String, JsonObject> = emptyMap(),
+    val dns: JsonObject? = null,
+    val sniffer: JsonObject? = null
 ) {
+    // Apply the same allowlists to imported YAML and configurations restored from JSON.
+    internal fun sanitizedDns(): JsonObject? = dns?.takeIf {
+        it["nameserver"] != null && it["nameserver"] != JsonNull
+    }?.enabledPolicy(dnsKeys)
+
+    internal fun sanitizedSniffer(): JsonObject? = sniffer?.enabledPolicy(snifferKeys)
+
     fun sanitizedProviders(): Map<String, JsonObject> = providers.mapValues { (name, provider) ->
         val fields = provider.toMutableMap()
         when (provider.string("type")) {
@@ -36,6 +45,23 @@ data class ClashRouting(
         }
         JsonObject(fields)
     }
+}
+
+private val dnsKeys = setOf(
+    "ipv6", "enhanced-mode", "fake-ip-range", "fake-ip-filter", "fake-ip-filter-mode",
+    "default-nameserver", "proxy-server-nameserver", "proxy-server-nameserver-policy",
+    "direct-nameserver", "direct-nameserver-follow-policy", "nameserver", "nameserver-policy",
+    "fallback", "fallback-filter", "respect-rules", "prefer-h3"
+)
+private val snifferKeys = setOf(
+    "parse-pure-ip", "force-dns-mapping", "override-destination", "sniff", "force-domain", "skip-domain"
+)
+
+private fun JsonObject.enabledPolicy(keys: Set<String>): JsonObject? {
+    if (this["enable"] == JsonPrimitive(false)) return null
+    val policy = JsonObject(filterKeys { it in keys } + ("enable" to JsonPrimitive(true)))
+    validateOutboundReferences(policy, mihomoPolicy = true)
+    return policy
 }
 
 object ClashYAMLParser {
@@ -95,11 +121,12 @@ object ClashYAMLParser {
         val (rules, target) = parseFeedRules(root.array("rules"))
         val native = ClashRouting(root.words("rules"), root.obj("rule-providers").orEmpty().mapValues { (_, value) ->
             value as? JsonObject ?: error("无效的 Mihomo 规则集")
-        })
+        }, dns = root.obj("dns"), sniffer = root.obj("sniffer"))
         require(nodes.isNotEmpty() || groups.isNotEmpty()) { "Clash 配置没有支持的节点或策略组" }
         return ParsedSubscription(root.string("name").orEmpty(), nodes, groups = groups, rules = rules,
             defaultAction = target?.let(RuleAction::target), defaultTarget = target,
-            clashRouting = native.copy(providers = native.sanitizedProviders()))
+            clashRouting = native.copy(providers = native.sanitizedProviders(),
+                dns = native.sanitizedDns(), sniffer = native.sanitizedSniffer()))
     }
 
     private fun String?.filterPatterns(): List<Regex> = orEmpty().split('`').mapNotNull { value ->
@@ -248,13 +275,13 @@ internal fun singboxRuleField(rule: JsonObject): Pair<String, RuleType>? {
     return key to type
 }
 
-internal fun validateOutboundReferences(element: JsonElement, depth: Int = 0) {
+internal fun validateOutboundReferences(element: JsonElement, depth: Int = 0, mihomoPolicy: Boolean = false) {
     require(depth <= 48) { "代理配置嵌套过深" }
     when (element) {
         is JsonObject -> for ((key, value) in element) {
             val normalized = key.lowercase().replace('-', '_')
             require(normalized !in forbiddenFileKeys && !normalized.endsWith("_path") &&
-                !(normalized == "path" && element.string("type") in setOf("hosts", "local"))) { "代理配置包含本地文件引用" }
+                !(normalized == "path" && (mihomoPolicy || element.string("type") in setOf("hosts", "local")))) { "代理配置包含本地文件引用" }
             if (key == "rule_set" && value is JsonArray && value.any { it is JsonObject }) {
                 for (set in value) {
                     require(set is JsonObject) { "无效的规则集" }
@@ -265,9 +292,13 @@ internal fun validateOutboundReferences(element: JsonElement, depth: Int = 0) {
                     }
                 }
             }
-            validateOutboundReferences(value, depth + 1)
+            // Mihomo's fallback-filter.geoip is a switch, never a database reference.
+            if (mihomoPolicy && depth == 0 && key == "fallback-filter" && value is JsonObject &&
+                value["geoip"] in listOf(JsonPrimitive(true), JsonPrimitive(false))) {
+                validateOutboundReferences(JsonObject(value - "geoip"), depth + 1, mihomoPolicy)
+            } else validateOutboundReferences(value, depth + 1, mihomoPolicy)
         }
-        is JsonArray -> element.forEach { validateOutboundReferences(it, depth + 1) }
+        is JsonArray -> element.forEach { validateOutboundReferences(it, depth + 1, mihomoPolicy) }
         else -> Unit
     }
 }

@@ -45,7 +45,12 @@ data class ConnectionRecord(
     val endedAt: Long? = null,
     val error: String? = null,
     val rule: ConnectionRule? = null,
-    val chain: List<String> = emptyList()
+    val chain: List<String> = emptyList(),
+    val port: Int = 0,
+    val destinationIP: String? = null,
+    val owner: String? = null,
+    val action: RuleAction? = null,
+    val dispatchOnly: Boolean = false
 )
 
 class TrafficMeter {
@@ -179,7 +184,7 @@ class LocalHttpsProxyServer(
             val selected = if (config.mode == RoutingMode.RULE && config.activeFeed != null && rule.target != activeProfile?.name) {
                 current.ruleProfiles[rule.target] ?: activeProfile
             } else activeProfile
-            tracking = Tracking(request.host, if (action == RuleAction.PROXY) selected?.name ?: action.title else action.title, rule)
+            tracking = Tracking(request.host, request.port, action, if (action == RuleAction.PROXY) selected?.name ?: action.title else action.title, rule)
             active[tracking.id] = tracking
             if (action == RuleAction.REJECT) {
                 failure = "规则已拒绝连接"
@@ -353,14 +358,14 @@ class LocalHttpsProxyServer(
         }
     }
 
-    private class Tracking(val host: String, private val route: String, private val rule: ConnectionRule) {
+    private class Tracking(val host: String, private val port: Int, private val action: RuleAction, private val route: String, private val rule: ConnectionRule) {
         val id = ProxyProfile.newID()
         val up = AtomicLong()
         val down = AtomicLong()
         private val started = System.currentTimeMillis()
         fun record(ended: Long? = null, error: String? = null) =
             ConnectionRecord(id, host, route = route, upload = up.get(), download = down.get(),
-                startedAt = started, endedAt = ended, error = error, rule = rule)
+                startedAt = started, endedAt = ended, error = error, rule = rule, port = port, action = action)
     }
 
     private data class Request(val method: String, val host: String, val port: Int, val path: String,

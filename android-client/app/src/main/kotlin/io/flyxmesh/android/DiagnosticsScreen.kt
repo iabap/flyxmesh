@@ -34,7 +34,7 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
 private enum class ProbeTab(val label: String) { HEALTH("出口体检"), CONNECTIONS("最近连接"), MATRIX("多节点对比") }
-private enum class ConnectionFilter(val label: String) { ALL("全部"), ACTIVE("活跃"), FAILED("失败") }
+private enum class ConnectionFilter(val label: String) { ALL("全部"), DIRECT("直连"), PROXY("代理"), REJECT("拦截"), ACTIVE("活跃"), FAILED("失败") }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -58,25 +58,28 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRu
     var showIp by remember(exit?.ip) { mutableStateOf(false) }
     var paused by remember(config.engine, config.activeFeedID) { mutableStateOf(false) }
     var hold by remember(config.engine, config.activeFeedID) { mutableStateOf<List<ConnectionRecord>>(emptyList()) }
+    var since by rememberSaveable { mutableStateOf<Long?>(null) }
     var searching by rememberSaveable { mutableStateOf("") }
-    var connectionFilter by rememberSaveable { mutableStateOf(ConnectionFilter.ALL) }
+    var connectionFilter by rememberSaveable(config.engine) { mutableStateOf(ConnectionFilter.ALL) }
     var ruleTarget by remember { mutableStateOf<ConnectionRecord?>(null) }
     var selected by remember(config.activeFeedID, config.engine) { mutableStateOf(setOf<String>()) }
     val context = LocalContext.current
     val targets = Diagnostics.sites
     val matrixTargets = targets.filter { it.name in setOf("Google", "YouTube", "GitHub", "ChatGPT", "Claude", "Netflix") }
-    val connectionRecords = if (paused) hold else records
-    val activeCount = connectionRecords.count { it.endedAt == null && it.error == null }
-    val failedCount = connectionRecords.count { it.error != null }
+    val time = remember { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()) }
     val query = searching.trim()
-    val visibleConnections = connectionRecords.filter {
-        when (connectionFilter) {
-            ConnectionFilter.ALL -> true
-            ConnectionFilter.ACTIVE -> it.endedAt == null && it.error == null
-            ConnectionFilter.FAILED -> it.error != null
-        } && (it.host.contains(query, true) || it.route.contains(query, true) || it.error?.contains(query, true) == true ||
-            it.rule?.value?.contains(query, true) == true)
+    val connectionRecords = (if (paused) hold else records).filter {
+        it.startedAt >= (since ?: 0L) && it.matchesDestination(query)
     }
+    fun matches(filter: ConnectionFilter, record: ConnectionRecord) = when (filter) {
+        ConnectionFilter.ALL -> true
+        ConnectionFilter.DIRECT -> record.action == RuleAction.DIRECT
+        ConnectionFilter.PROXY -> record.action == RuleAction.PROXY
+        ConnectionFilter.REJECT -> record.action == RuleAction.REJECT
+        ConnectionFilter.ACTIVE -> !record.dispatchOnly && record.endedAt == null && record.error == null
+        ConnectionFilter.FAILED -> record.error != null
+    }
+    val visibleConnections = connectionRecords.filter { matches(connectionFilter, it) }
     fun traceSite(site: Diagnostics.Site) {
         traceInput = site.url
         model.traceDomain(site.url)
@@ -167,14 +170,27 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRu
                             if (paused) hold = records
                         }) { Text(if (paused) "恢复" else "暂停") }
                     }
-                    Field(searching, { searching = it }, "搜索域名、路由或失败原因")
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton({
+                            if (since == null) {
+                                paused = false
+                                since = System.currentTimeMillis()
+                                connectionFilter = ConnectionFilter.ALL
+                            } else since = null
+                        }) { Text(since?.let { "${time.format(java.util.Date(it))} 起 · 重置" } ?: "从现在看") }
+                        listOf("淘宝", "饿了么").forEach { name ->
+                            FilterChip(searching == name, {
+                                searching = if (searching == name) "" else name
+                                connectionFilter = ConnectionFilter.ALL
+                            }, { Text(name) })
+                        }
+                    }
+                    Muted("切到目标应用操作后返回。仅系统确认时显示来源应用，域名筛选可能包含其他应用。")
+                    Field(searching, { searching = it }, "搜索应用、域名、IP、出口或规则")
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ConnectionFilter.entries.forEach { filter ->
-                            val count = when (filter) {
-                                ConnectionFilter.ALL -> connectionRecords.size
-                                ConnectionFilter.ACTIVE -> activeCount
-                                ConnectionFilter.FAILED -> failedCount
-                            }
+                            if (filter == ConnectionFilter.ACTIVE && config.engine == ProxyEngine.XRAY) return@forEach
+                            val count = connectionRecords.count { matches(filter, it) }
                             FilterChip(connectionFilter == filter, { connectionFilter = filter }, { Text("${filter.label} $count") })
                         }
                     }
@@ -191,11 +207,15 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRu
                 Panel {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(item.host.ifEmpty { item.network.uppercase() }, fontWeight = FontWeight.Medium,
+                            Text(item.endpoint.ifEmpty { item.network.uppercase() }, fontWeight = FontWeight.Medium,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Muted(listOfNotNull(item.network.uppercase(), item.route.takeIf(String::isNotBlank),
-                                "已结束".takeIf { item.endedAt != null && item.error == null }).joinToString(" · "))
-                            item.error?.let { FailureText(it) } ?: Muted("↑ ${byteCount(item.upload)}  ↓ ${byteCount(item.download)}")
+                            Text(listOfNotNull(item.action?.title ?: "未确认", time.format(java.util.Date(item.startedAt)), item.network.uppercase(),
+                                item.route.takeIf { item.action == RuleAction.PROXY },
+                                "已结束".takeIf { item.endedAt != null && item.error == null }).joinToString(" · "),
+                                color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            item.owner?.let { Muted(it) }
+                            if (item.error != null) FailureText(item.error.orEmpty())
+                            else if (!item.dispatchOnly) Muted("↑ ${byteCount(item.upload)}  ↓ ${byteCount(item.download)}")
                         }
                         if (item.host.isNotBlank()) TextButton({ ruleTarget = item }) { Text("详情") }
                     }
@@ -241,7 +261,11 @@ internal fun DiagnosticsScreen(config: AppConfig, model: FlyxViewModel, locateRu
         val host = record.host
         AlertDialog(onDismissRequest = { ruleTarget = null }, title = { Text("连接详情") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(host)
+                Text(record.endpoint)
+                Text("实际分流 · ${record.action?.title ?: "未确认"}")
+                record.destinationIP?.takeIf { it != host }?.let { Muted("目标 IP · $it") }
+                record.owner?.let { Muted("来源应用 · $it") }
+                if (record.dispatchOnly) Muted("Xray 已选择出口，未报告连接是否成功。")
                 record.rule?.let { rule ->
                     val source = when (rule.source) { "custom" -> "自定义规则"; "feed" -> "订阅规则"; else -> "命中规则" }
                     Muted(listOf(source, rule.type, rule.value).filter(String::isNotBlank).joinToString(" · "))
