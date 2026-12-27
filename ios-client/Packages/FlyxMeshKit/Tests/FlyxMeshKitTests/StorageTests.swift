@@ -110,6 +110,79 @@ final class StorageTests: XCTestCase {
         return try XCTUnwrap(Bundle(url: url))
     }
 
+    func testExitProbeUsesLiveXrayPortOrFailsClosed() throws {
+        var snapshot = TunnelSnapshot(state: .running, engine: .xray, localProxyPort: 7890)
+        XCTAssertEqual(try snapshot.exitProbePort(requireTunnel: true), 7890)
+        snapshot.localProxyPort = 0
+        XCTAssertThrowsError(try snapshot.exitProbePort(requireTunnel: true))
+        snapshot.localProxyPort = nil
+        XCTAssertThrowsError(try snapshot.exitProbePort(requireTunnel: false))
+        for state in [TunnelSnapshot.State.starting, .stopping, .failed, .stopped] {
+            snapshot.state = state
+            XCTAssertThrowsError(try snapshot.exitProbePort(requireTunnel: true))
+        }
+        XCTAssertNil(try snapshot.exitProbePort(requireTunnel: false))
+    }
+
+    func testLostConfigReplyUsesMatchingReceiptWithoutReapplying() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try SharedStore(directory: directory)
+        let request = TunnelIPC.Request(command: .switchNode, nodeID: "second")
+        let response = TunnelIPC.Response(id: request.id, snapshot: .init(state: .running, activeNodeID: "second"))
+        try store.saveConfigReceipt(response)
+        let result = try await store.requestSharedConfigUpdate(request) { XCTFail("Already applied") }
+        XCTAssertEqual(result, response)
+    }
+
+    func testMissingConfigMessageResendsOnceAndPreservesProviderError() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try SharedStore(directory: directory)
+        let provider = try SharedStore(directory: directory)
+        let request = TunnelIPC.Request(command: .switchNode, nodeID: "second")
+        try provider.saveConfigReceipt(.init(id: UUID(), snapshot: .init(state: .running, activeNodeID: "second")))
+        let result = try await app.requestSharedConfigUpdate(request) {
+            XCTAssertEqual(try provider.takePendingUpdate(), request)
+            XCTAssertNil(try provider.takePendingUpdate())
+            try provider.saveConfigReceipt(.init(id: request.id, error: "reload failed"))
+        }
+        XCTAssertEqual(result.error, "reload failed")
+    }
+
+    func testXraySwitchRecoversFromDroppedWakeup() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try SharedStore(directory: directory)
+        let provider = try SharedStore(directory: directory)
+        let request = TunnelIPC.Request(command: .switchNode, nodeID: "second")
+        let first = directory.appendingPathComponent("first")
+        let reply = try await app.requestSharedConfigUpdate(request, timeout: .seconds(4)) {
+            if !FileManager.default.fileExists(atPath: first.path) {
+                try Data().write(to: first)
+                return
+            }
+            let pending = try XCTUnwrap(provider.takePendingUpdate())
+            let snapshot = TunnelSnapshot(state: .running, engine: .xray, activeNodeID: pending.nodeID, localProxyPort: 7890)
+            try provider.saveConfigReceipt(.init(id: pending.id, snapshot: snapshot))
+        }
+        XCTAssertEqual(reply.snapshot?.activeNodeID, "second")
+        XCTAssertEqual(reply.snapshot?.localProxyPort, 7890)
+        XCTAssertNil(try provider.takePendingUpdate())
+    }
+
+    func testMissingReceiptDoesNotAcceptStaleSnapshot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try SharedStore(directory: directory)
+        try app.saveSnapshot(.init(state: .running, activeNodeID: "second"))
+        do {
+            _ = try await app.requestSharedConfigUpdate(.init(command: .reloadConfig), timeout: .milliseconds(50)) {}
+            XCTFail("Missing receipt")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("未收到本次配置")) }
+        XCTAssertNil(try app.takePendingUpdate())
+    }
+
     func testSharedStoreAndTunnelIPC() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }

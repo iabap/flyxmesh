@@ -196,6 +196,8 @@ private actor PacketTunnelRuntime {
                 guard let shared, snapshot.state == .running else {
                     throw FlyxMeshError.unavailable("隧道尚未连接。")
                 }
+                // The original message may have completed while its fallback was queued.
+                if let receipt = try? shared.configReceipt(for: request.id) { return try receipt.encoded() }
                 let saved = try shared.loadConfig()
                 let selectsSavedNode = request.command == .switchNode && request.nodeID == saved.active
                 var next = preferredConfig(saved, selectingNode: selectsSavedNode)
@@ -207,6 +209,10 @@ private actor PacketTunnelRuntime {
             logs.log(.warning, "隧道配置更新失败 · \(error.localizedDescription)")
         }
         response.snapshot = snapshot
+        if [.switchNode, .reloadConfig, .setMode].contains(request.command) {
+            do { try shared?.saveConfigReceipt(response) }
+            catch { logs.log(.warning, "保存隧道配置回执失败 · \(error.localizedDescription)") }
+        }
         return try? response.encoded()
     }
 
@@ -225,6 +231,10 @@ private actor PacketTunnelRuntime {
     private func reloadExternalConfig() async {
         guard let shared, snapshot.state == .running else { return }
         do {
+            if let pending = try shared.takePendingUpdate() {
+                _ = await handle(try pending.encoded())
+                return
+            }
             let next = preferredConfig(try shared.loadConfig())
             if next != config { try await apply(next) }
         } catch {
@@ -343,7 +353,8 @@ private actor PacketTunnelRuntime {
                 if interrupt { try? await telemetry.closeAllConnections() }
                 self.session = .singbox(runtime, telemetry, compiled)
             case let .xray(current):
-                let compiled = try compileXray(next)
+                // Release temporary Foundation JSON objects before allocating the new core.
+                let compiled = try autoreleasepool { try compileXray(next) }
                 let bypassChanged = next.settings.proxyBypass != previous.settings.proxyBypass
                 let needsRestart = current != compiled || interrupt
                 do {

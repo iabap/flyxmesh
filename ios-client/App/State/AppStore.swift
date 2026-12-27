@@ -765,15 +765,21 @@ final class AppStore {
         checkingExit = true
         exitError = nil
         defer { checkingExit = false }
-        do { try await prepareDiagnostics() }
-        catch {
+        // Probe the live tunnel even when the selected configuration was not
+        // acknowledged. Never substitute a direct lookup for a missing VPN port.
+        let requiredTunnel = tunnel.runtimeExists || tunnel.updateError != nil
+        await configUpdates.waitUntilIdle()
+        let port: UInt16?
+        do {
+            port = try tunnel.snapshot.exitProbePort(requireTunnel: requiredTunnel || tunnel.updateError != nil)
+        } catch {
             exitInfo = nil
             exitError = LogStore.redact(error.localizedDescription)
             return
         }
         let revision = diagnosticRevision
         do {
-            let info = try await diagnostics.checkExitInfo(viaLocalProxyPort: tunnel.isRunning ? tunnel.snapshot.localProxyPort : nil)
+            let info = try await diagnostics.checkExitInfo(viaLocalProxyPort: port)
             guard revision == diagnosticRevision else { return }
             exitInfo = info
             FlyxFeedback.completed()

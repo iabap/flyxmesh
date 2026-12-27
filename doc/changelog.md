@@ -4,6 +4,14 @@
 
 面板、节点和客户端均在 [FlyxMesh 发布页](https://github.com/iabap/flyxmesh/releases)下载。3.11.1 及更早的面板版本可查阅 [FLYX 历史发布](https://github.com/kure29/flyx/releases)。
 
+## FlyxMesh iOS v1.3.10
+
+2026-12-27
+
+- Xray 切换节点时通过共享目录确认隧道是否已应用配置。其他内核收到空回执时也会通过共享目录复查。
+- 切换未确认时仍可刷新当前隧道的出口 IP，页面会提示可能仍在使用原节点。
+- **升级** [下载 iOS v1.3.10](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.10) 并重新签名安装。Xray 用户请选择完整版，无需升级面板或节点。
+
 ## FlyxMesh Android v1.0.10、iOS v1.3.9
 
 2026-12-26

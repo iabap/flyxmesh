@@ -18,6 +18,14 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
         public let lastError: String?
     }
 
+    public func exitProbePort(requireTunnel: Bool) throws -> UInt16? {
+        if state == .stopped && !requireTunnel { return nil }
+        guard state == .running, let localProxyPort, localProxyPort > 0 else {
+            throw FlyxMeshError.unavailable("当前 VPN 代理端口不可用，请等待隧道连接后重试。")
+        }
+        return localProxyPort
+    }
+
     public var connectionStatus: ConnectionStatus {
         ConnectionStatus(state: state, engine: engine, mode: mode, activeNodeID: activeNodeID,
                          activeNodeName: activeNodeName, activeFeedID: activeFeedID,

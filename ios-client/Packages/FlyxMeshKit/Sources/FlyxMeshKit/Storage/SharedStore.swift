@@ -94,6 +94,69 @@ public struct SharedStore: Sendable {
     }
     public func loadSnapshot() throws -> TunnelSnapshot? { try load(TunnelSnapshot.self, from: "tunnel.json") }
 
+    // ConfigUpdates serializes writes. Keep one atomic receipt across processes so a
+    // missing NetworkExtension reply never requires guessing from the active node.
+    public func saveConfigReceipt(_ response: TunnelIPC.Response) throws {
+        try save(response, as: "config-receipt.json")
+    }
+
+    public func configReceipt(for id: UUID) throws -> TunnelIPC.Response? {
+        let response = try load(TunnelIPC.Response.self, from: "config-receipt.json")
+        return response?.id == id ? response : nil
+    }
+
+    private struct PendingUpdate: Codable {
+        let request: TunnelIPC.Request
+        let expires: Date
+    }
+
+    public func takePendingUpdate() throws -> TunnelIPC.Request? {
+        try SharedStateLock.withLock(in: directory) {
+            guard let item = try load(PendingUpdate.self, from: "pending-update.json") else { return nil }
+            try remove(directory.appendingPathComponent("pending-update.json"))
+            guard item.expires > Date() else { return nil }
+            try item.request.validate()
+            return item.request
+        }
+    }
+
+    public func requestSharedConfigUpdate(_ request: TunnelIPC.Request,
+                                          timeout: Duration = .seconds(12),
+                                          notify: @Sendable () throws -> Void = { TunnelIPC.notifyConfigChanged() }) async throws -> TunnelIPC.Response {
+        guard [.switchNode, .reloadConfig, .setMode].contains(request.command) else {
+            throw FlyxMeshError.invalid("仅支持传递配置更新请求。")
+        }
+        try request.validate()
+        if let receipt = try configReceipt(for: request.id) { return receipt }
+        let deadline = ContinuousClock.now + timeout
+        try SharedStateLock.withLock(in: directory) {
+            let duration = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+            let item = PendingUpdate(request: request, expires: Date().addingTimeInterval(duration))
+            try save(item, as: "pending-update.json")
+        }
+        defer {
+            try? SharedStateLock.withLock(in: directory) {
+                if try load(PendingUpdate.self, from: "pending-update.json")?.request.id == request.id {
+                    try remove(directory.appendingPathComponent("pending-update.json"))
+                }
+            }
+        }
+        try notify()
+        var retryAt = ContinuousClock.now + .seconds(1)
+        repeat {
+            try await Task.sleep(for: .milliseconds(100))
+            if let receipt = try configReceipt(for: request.id) { return receipt }
+            // Darwin notifications can coalesce. Only wake the provider again
+            // while it has not yet taken this request, never during a core restart.
+            if ContinuousClock.now >= retryAt,
+               try load(PendingUpdate.self, from: "pending-update.json")?.request.id == request.id {
+                try notify()
+                retryAt = ContinuousClock.now + .seconds(2)
+            }
+        } while ContinuousClock.now < deadline
+        throw FlyxMeshError.unavailable("未收到本次配置的确认，请检查 VPN 是否仍在运行，并确认主应用与隧道扩展使用同一 App Group。")
+    }
+
     public func saveFeedBody(_ data: Data, feedID: String, format: SubscriptionFormat) throws {
         guard data.count <= format.limit else { throw FlyxMeshError.invalid("Feed body exceeds the size limit") }
         let file = try bodyFile(feedID: feedID, format: format)

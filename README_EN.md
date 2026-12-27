@@ -58,11 +58,11 @@ Multi-entry tunnels now support optional Cloudflare DNS failover. Automatic inbo
 | --- | --- | --- |
 | Windows and macOS | [v1.3.9](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.9) | Choose `windows-amd64` for Windows, `darwin-arm64` for Apple silicon or `darwin-amd64` for Intel Macs. |
 | Android | [v1.0.10](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.10) | Choose `arm64` for ARM64 phones or `universal` for x86_64 support. |
-| iOS | [v1.3.9](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.9) | Requires iOS 17 or later. [Sign the IPA and its extensions](ios-client/README.md#打包-ipa-与全能签安装) before installation. |
+| iOS | [v1.3.10](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.10) | Requires iOS 17 or later. [Sign the IPA and its extensions](ios-client/README.md#打包-ipa-与全能签安装) before installation. |
 
 Choose the full package for Mihomo, sing-box or Xray, or `https-only` for the built-in HTTPS engine. Each release includes `SHA256SUMS.txt`.
 
-Android v1.0.10 adds Recent Connections and preserves subscription DNS settings in Mihomo. iOS v1.3.9 clears stale diagnostics when switching nodes. See the [changelog](doc/changelog.md).
+Android v1.0.10 adds Recent Connections and preserves subscription DNS settings in Mihomo. iOS v1.3.10 improves Xray switch confirmations and lets you check the live tunnel’s exit IP even if a switch is unconfirmed. See the [changelog](doc/changelog.md).
 
 ## ✨ Key Features
 

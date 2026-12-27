@@ -203,7 +203,21 @@ final class TunnelController {
             snapshot.lastError = nil
             updateSimulatorSnapshot()
             #else
-            let result = try await send(request)
+            let result: TunnelIPC.Response
+            // Xray replaces its listeners during a switch. Don't keep a provider
+            // message open across that restart. Wait for the extension's receipt.
+            if snapshot.engine == .xray, let shared {
+                result = try await shared.requestSharedConfigUpdate(request)
+            } else {
+                do {
+                    result = try await send(request)
+                } catch ProviderMessageError.noReply {
+                    guard let shared else { throw FlyxMeshError.unavailable("无法读取共享隧道配置。") }
+                    logs.log(.warning, "未收到 VPN 消息回执，正在通过共享目录确认配置。")
+                    result = try await shared.requestSharedConfigUpdate(request)
+                }
+            }
+            if let error = result.error { throw FlyxMeshError.unavailable(error) }
             guard isRunning else { return }
             guard let current = result.snapshot, current.state == .running else {
                 throw FlyxMeshError.unavailable("未收到隧道配置更新确认。")
@@ -417,6 +431,11 @@ final class TunnelController {
         reloadProxyWidgets()
     }
 
+    private enum ProviderMessageError: LocalizedError {
+        case noReply
+        var errorDescription: String? { "VPN 隧道未响应。" }
+    }
+
     private func send(_ request: TunnelIPC.Request, allowError: Bool = false) async throws -> TunnelIPC.Response {
         guard let session = manager?.connection as? NETunnelProviderSession,
               [.connected, .reasserting].contains(session.status) else {
@@ -427,7 +446,7 @@ final class TunnelController {
             do {
                 try session.sendProviderMessage(data) { reply in
                     continuation.resume(with: Result {
-                        guard let reply else { throw FlyxMeshError.unavailable("VPN 隧道未响应。") }
+                        guard let reply else { throw ProviderMessageError.noReply }
                         let response = try TunnelIPC.Response.decode(reply)
                         guard response.id == request.id else { throw FlyxMeshError.invalid("VPN 响应编号不匹配。") }
                         if let error = response.error, !allowError { throw FlyxMeshError.unavailable(error) }

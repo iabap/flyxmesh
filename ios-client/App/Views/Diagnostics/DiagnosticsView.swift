@@ -86,6 +86,10 @@ struct DiagnosticsView: View {
                 .disabled(store.checkingExit)
                 .accessibilityIdentifier("diagnostics.refreshExit")
             }
+            if store.tunnel.updateError != nil {
+                Label("节点切换未确认。刷新只检测当前隧道的实际出口，可能仍是原节点。", systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(.orange)
+            }
             if let info = store.exitInfo {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack {
