@@ -77,7 +77,7 @@ func (d *desktop) prepareTrayMenu(hwnd uintptr) {
 	}()
 }
 
-func trayMenu(a *app, hwnd uintptr, snapshot trayMenuSnapshot, show, quit func()) {
+func trayMenu(a *app, hwnd uintptr, snapshot trayMenuSnapshot, show, search, quit func()) {
 	const nodeStart = 100
 	createMenu := user32.NewProc("CreatePopupMenu")
 	destroyMenu := user32.NewProc("DestroyMenu")
@@ -131,6 +131,8 @@ func trayMenu(a *app, hwnd uintptr, snapshot trayMenuSnapshot, show, quit func()
 		for i, node := range snapshot.nodes.items {
 			addTo(submenu, nodeStart+uintptr(i), node.label, node.checked, node.disabled)
 		}
+		appendMenu.Call(submenu, 0x800, 0, 0)
+		addTo(submenu, 14, "搜索全部节点…", false, false)
 		if appendLabel(menu, 0x10, submenu, snapshot.nodes.title) == 0 { // MF_POPUP
 			destroyMenu.Call(submenu)
 		}
@@ -146,6 +148,8 @@ func trayMenu(a *app, hwnd uintptr, snapshot trayMenuSnapshot, show, quit func()
 	switch id {
 	case 1:
 		show()
+	case 14:
+		search()
 	case 7:
 		quit()
 	case 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13:
@@ -178,7 +182,7 @@ func trayAction(a *app, id uintptr, running bool) {
 		err = a.action("engine", actionInput{Engine: engines[id-8]})
 	}
 	if err != nil {
-		reportError(err.Error())
+		reportError(displayError(err))
 	}
 }
 
@@ -190,6 +194,6 @@ func traySelectNode(a *app, action string, input actionInput) {
 		err = a.action(action, input)
 	}
 	if err != nil {
-		reportError(err.Error())
+		reportError(displayError(err))
 	}
 }

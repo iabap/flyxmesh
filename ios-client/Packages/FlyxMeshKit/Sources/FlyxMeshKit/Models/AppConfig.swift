@@ -97,11 +97,22 @@ public struct ProxyProfile: Codable, Identifiable, Equatable, Sendable {
                   outboundJSON: try c.decodeIfPresent(Data.self, forKey: .outboundJSON))
     }
 
+    /// A native CONNECT or an isolated Xray outbound cannot reproduce a dialer.
+    /// Refuse malformed options too, instead of silently using the bare server.
+    public var isStandalone: Bool {
+        guard let outboundJSON else { return true }
+        guard let options = try? jsonObject(outboundJSON) else { return false }
+        return ["detour", "dialer-proxy"].allSatisfy { key in
+            guard let value = options[key] else { return true }
+            return (value as? String)?.trimmed.isEmpty == true
+        }
+    }
+
     public func isCompatible(with engine: ProxyEngine) -> Bool {
         let kind = protocolName.lowercased()
         switch engine {
         case .https:
-            return kind == "https" || kind.isEmpty
+            return (kind == "https" || kind.isEmpty) && isStandalone
         case .mihomo:
             if source == "clash" || ["", "http", "https", "socks", "socks5"].contains(kind) { return true }
             guard ["vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria2", "anytls", "snell", "tuic"].contains(kind) else {
@@ -143,6 +154,24 @@ public struct SubscriptionMeta: Codable, Equatable, Sendable {
     public var updateIntervalHours: Double?
     public var notices: [String]?
 
+    // Missing counters are distinct from a reported zero. Never add untrusted
+    // 64-bit counters without checking overflow.
+    public var usedBytes: Int64? {
+        guard uploadBytes != nil || downloadBytes != nil else { return nil }
+        let (used, overflow) = max(0, uploadBytes ?? 0).addingReportingOverflow(max(0, downloadBytes ?? 0))
+        return overflow ? .max : used
+    }
+
+    public var remainingBytes: Int64? {
+        guard let totalBytes, totalBytes > 0, let usedBytes else { return nil }
+        return max(0, totalBytes - usedBytes)
+    }
+
+    public var expiryDate: Date? {
+        guard let expireTime, (1..<253_402_300_800).contains(expireTime) else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(expireTime))
+    }
+
     public init(uploadBytes: Int64? = nil, downloadBytes: Int64? = nil, totalBytes: Int64? = nil,
                 expireTime: Int64? = nil, updateIntervalHours: Double? = nil, notices: [String]? = nil) {
         self.uploadBytes = uploadBytes
@@ -163,6 +192,18 @@ public struct SubscriptionMeta: Codable, Equatable, Sendable {
 public struct SubscriptionNodeChanges: Codable, Equatable, Sendable {
     public let added: [String]
     public let removed: [String]
+
+    public init(added: [String] = [], removed: [String] = []) {
+        self.added = added
+        self.removed = removed
+    }
+
+    // Desktop records omit the empty side of a one-sided change.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        added = try values.decodeIfPresent([String].self, forKey: .added) ?? []
+        removed = try values.decodeIfPresent([String].self, forKey: .removed) ?? []
+    }
 }
 
 public struct NodeExclusionMatcher {
@@ -215,8 +256,23 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
     public var syncedAt: Date?
     public var attemptedAt: Date?
     public var syncError: String?
+    public var partialSync: Bool {
+        guard syncError != nil, let attemptedAt, let syncedAt else { return false }
+        return attemptedAt <= syncedAt
+    }
+
+    /// Notices are presentation state. A failed download must not reset
+    /// diagnostics or interrupt work based on the last valid configuration.
+    public var ignoringSyncNotice: Self {
+        var feed = self
+        feed.syncError = nil
+        feed.attemptedAt = nil
+        return feed
+    }
     public var syncSummary: String?
     public var syncNodeChanges: SubscriptionNodeChanges?
+    // A nil revision reads the pre-versioning cache and local offline imports.
+    public internal(set) var bodyRevision: UUID?
     public var groups: [PolicyGroup]
     public var clashGroups: [PolicyGroup]?
     public var rules: [FeedRule]
@@ -254,6 +310,7 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
         case meta = "subscription", autoSync = "auto_sync", syncedAt = "synced_at"
         case attemptedAt = "attempted_at", syncError = "sync_error", syncSummary = "sync_summary"
         case syncNodeChanges = "sync_node_changes"
+        case bodyRevision = "body_revision"
         case defaultAction = "default_action", defaultTarget = "default_target"
         case excludeKeywords = "exclude_keywords"
         case disabledFeedRules = "disabled_feed_rules"
@@ -274,6 +331,7 @@ public struct SubscriptionFeed: Codable, Equatable, Identifiable, Sendable {
                   disabledFeedRules: try c.value(.disabledFeedRules, []))
         syncSummary = try c.decodeIfPresent(String.self, forKey: .syncSummary)
         syncNodeChanges = try c.decodeIfPresent(SubscriptionNodeChanges.self, forKey: .syncNodeChanges)
+        bodyRevision = try c.decodeIfPresent(UUID.self, forKey: .bodyRevision)
     }
 
     var groupNames: Set<String> { Set(groups.map(\.name) + (clashGroups ?? []).map(\.name)) }
@@ -385,6 +443,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
 
     func activeProfile(for engine: ProxyEngine, feed: SubscriptionFeed?, sourceID: String) -> ProxyProfile? {
         let candidates = profiles(for: engine, overriding: feed, sourceID: sourceID)
+        return selectedProfile(in: candidates, sourceID: sourceID)
+    }
+
+    public func selectedProfile(in candidates: [ProxyProfile], sourceID: String) -> ProxyProfile? {
         if let selected = profiles.first(where: { $0.id == active && $0.feed == sourceID }) {
             if candidates.contains(where: { $0.id == selected.id }) { return selected }
             if let match = candidates.first(where: { $0.feed == selected.feed && $0.name == selected.name }) {
@@ -396,8 +458,27 @@ public struct AppConfig: Codable, Equatable, Sendable {
 
     public var activeProfiles: [ProxyProfile] { activeProfiles(for: engine) }
 
+    // The snapshots own both arrays for the duration of the comparison.
+    // A write to either array detaches its buffer, even for a credential edit
+    // whose UTF-8 bytes differ but whose Swift Strings compare equal.
+    func sharesProfileStorage(with other: AppConfig) -> Bool {
+        guard profiles.count == other.profiles.count else { return false }
+        return profiles.withUnsafeBufferPointer { lhs in
+            other.profiles.withUnsafeBufferPointer { rhs in lhs.baseAddress == rhs.baseAddress }
+        }
+    }
+
     public func activeProfiles(for engine: ProxyEngine) -> [ProxyProfile] {
         profiles(for: engine, overriding: nil, sourceID: activeFeedID ?? "")
+    }
+
+    mutating func replaceSavedNode(_ old: String, with node: ProxyProfile, in feedID: String) {
+        guard old != node.id else { return }
+        if activeFeedID == feedID {
+            if active == old, node.isCompatible(with: engine) { active = node.id }
+        } else if sourceSelections?[feedID]?.nodeID == old {
+            sourceSelections?[feedID]?.nodeID = node.id
+        }
     }
 
     public mutating func activateFeed(_ id: String?) {
@@ -427,6 +508,26 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try validateRelayFilters(in: feed)
         feeds[index] = feed
         if activeFeedID == id { activateFeed(id) }
+    }
+
+    public var hasNoSources: Bool {
+        activeFeedID == nil && profiles.isEmpty && feeds.isEmpty
+    }
+
+    public func canSync(_ feed: SubscriptionFeed) -> Bool {
+        !feed.id.isEmpty && feed.url?.isEmpty == false && feeds.contains {
+            $0.id == feed.id && $0.url == feed.url && $0.kind == feed.kind &&
+                $0.syncedAt == feed.syncedAt && $0.bodyRevision == feed.bodyRevision
+        }
+    }
+
+    public mutating func removeFeed(_ feed: SubscriptionFeed) throws {
+        guard !feed.id.isEmpty, let index = feeds.firstIndex(of: feed) else {
+            throw FlyxMeshError.invalid("订阅已变化，请核对后再删除。")
+        }
+        feeds.remove(at: index)
+        profiles.removeAll { $0.feed == feed.id }
+        removeFeedSelection(feed.id)
     }
 
     public mutating func removeFeedSelection(_ id: String) {
@@ -634,14 +735,23 @@ public struct AppConfig: Codable, Equatable, Sendable {
         disabledFeedRuleSignatures(in: activeFeed)
     }
 
-    func disabledFeedRuleSignatures(in feed: SubscriptionFeed?) -> Set<String> {
+    public func disabledFeedRuleSignatures(in feed: SubscriptionFeed?) -> Set<String> {
         Set((disabledFeedRules + (feed?.disabledFeedRules ?? [])).compactMap(FeedRule.canonicalSignature))
     }
 
-    public mutating func setFeedRuleDisabled(_ disabled: Bool, rule: FeedRule) {
-        guard let index = feeds.firstIndex(where: { $0.id == activeFeedID }) else { return }
+    public mutating func setFeedRuleDisabled(_ disabled: Bool, rule: FeedRule, feedID: String? = nil) {
+        guard feedID == nil || feedID == activeFeedID,
+              let index = feeds.firstIndex(where: { $0.id == activeFeedID }) else { return }
         let signature = rule.signature
-        disabledFeedRules.removeAll { FeedRule.canonicalSignature($0) == signature }
+        // Restoring one legacy global exclusion must not restore other sources.
+        if disabledFeedRules.contains(where: { FeedRule.canonicalSignature($0) == signature }) {
+            disabledFeedRules.removeAll { FeedRule.canonicalSignature($0) == signature }
+            for other in feeds.indices where other != index {
+                if !feeds[other].disabledFeedRules.contains(where: { FeedRule.canonicalSignature($0) == signature }) {
+                    feeds[other].disabledFeedRules.append(signature)
+                }
+            }
+        }
         feeds[index].disabledFeedRules.removeAll { FeedRule.canonicalSignature($0) == signature }
         if disabled { feeds[index].disabledFeedRules.append(signature) }
     }

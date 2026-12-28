@@ -10,6 +10,21 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class SubscriptionRegressionTest {
+    @Test fun outdatedSyncAndDeleteRequestsPreserveManualNodes() {
+        val feed = SubscriptionFeed("daily", "Daily", "https://example.test/sub", "flyx", syncedAt = 10.0)
+        val local = ProxyProfile("local", "Local", "local.example", 443)
+        val cfg = AppConfig(profiles = listOf(local, local.copy(id = "remote", feed = feed.id)), feeds = listOf(feed)).activateFeed(feed.id)
+        assertTrue(cfg.canSync(feed.copy(autoSync = true)))
+        assertFalse(cfg.canSync(feed.copy(url = "https://example.test/other")))
+        assertFalse(cfg.canSync(feed.copy(syncedAt = 9.0)))
+        assertThrows(IllegalArgumentException::class.java) { cfg.removeFeed("") }
+        assertThrows(IllegalArgumentException::class.java) { cfg.removeFeed(feed.copy(name = "Before")) }
+        val removed = cfg.removeFeed(feed)
+        assertEquals(listOf(local), removed.profiles)
+        assertNull(removed.activeFeedID)
+        assertFalse(removed.canSync(feed))
+    }
+
     private val service = SubscriptionService()
     private val clash = """
         proxies:
@@ -71,6 +86,9 @@ class SubscriptionRegressionTest {
         val config = service.importOffline(data).apply(AppConfig(engine = ProxyEngine.MIHOMO))
         val proxy = mihomo(config).array("proxies").first().jsonObject
         assertEquals("Hop", proxy.string("dialer-proxy"))
+        val preview = NodeFilterPreview(config, config.activeFeedID!!, listOf("Beta"))
+        assertTrue(preview.blocked.orEmpty().contains("中转"))
+        assertEquals(listOf("Beta"), preview.hiddenExamples)
         assertNull(proxy["routing-mark"])
         assertNull(proxy["interface-name"])
         assertThrows(IllegalArgumentException::class.java) { mihomo(config.excluding("Beta")) }

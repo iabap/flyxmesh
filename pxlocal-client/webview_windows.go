@@ -16,11 +16,51 @@ import (
 )
 
 type desktopWebView struct {
-	controller *wv2.ICoreWebView2Controller
-	cleanupCOM func()
-	tempDir    string
-	started    bool
-	failed     bool
+	controller    *wv2.ICoreWebView2Controller
+	cleanupCOM    func()
+	tempDir       string
+	started       bool
+	failed        bool
+	pageReady     bool
+	searchPending bool
+}
+
+// A minimized launch may not have created the controller yet. Keep the command
+// until the local document is ready, including on the system-browser fallback.
+func (d *desktop) showNodeSearch() {
+	d.view.searchPending = true
+	d.show()
+	if !d.view.pageReady || d.view.failed || d.ctx.Err() != nil || d.view.controller == nil {
+		return
+	}
+	defer com.NewScope().Leave()
+	var view *wv2.ICoreWebView2
+	if hr := d.view.controller.GetCoreWebView2(&view); hr.FAILED() || view == nil {
+		d.view.searchPending = false
+		return
+	}
+	defer view.Release()
+	d.sendNodeSearch(view)
+}
+
+func (d *desktop) sendNodeSearch(view *wv2.ICoreWebView2) {
+	if !d.view.searchPending || d.ctx.Err() != nil {
+		return
+	}
+	d.view.searchPending = false
+	d.view.controller.MoveFocus(wv2.COREWEBVIEW2_MOVE_FOCUS_REASON.COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+	if hr := view.PostWebMessageAsString("search-nodes"); hr.FAILED() {
+		d.app.logs.add("WARN", "", "未能定位节点搜索框，请在主窗口打开「代理节点」")
+	}
+}
+
+func (d *desktop) openControlPage() {
+	url := d.url
+	if d.view.searchPending {
+		d.view.searchPending = false
+		url = strings.Replace(url, "/#", "/?view=nodes#", 1)
+	}
+	openBrowser(url)
 }
 
 func (d *desktop) startWebView() {
@@ -196,14 +236,14 @@ func (d *desktop) bindWebViewEvents(view *wv2.ICoreWebView2) error {
 	}
 
 	// If the initial UI never loads, keep the tray accessible and try the same URL in the browser.
-	loaded := false
-	completed := wv2.NewICoreWebView2NavigationCompletedEventHandlerByFunc(func(_ *wv2.ICoreWebView2, args *wv2.ICoreWebView2NavigationCompletedEventArgs) com.Error {
-		if !loaded {
+	completed := wv2.NewICoreWebView2NavigationCompletedEventHandlerByFunc(func(view *wv2.ICoreWebView2, args *wv2.ICoreWebView2NavigationCompletedEventArgs) com.Error {
+		if !d.view.pageReady {
 			var success int32
 			if hr := args.GetIsSuccess(&success); hr.FAILED() || success == 0 {
 				d.webViewFailed("WebView2 无法加载本地控制页")
 			} else {
-				loaded = true
+				d.view.pageReady = true
+				d.sendNodeSearch(view)
 			}
 		}
 		return com.OK

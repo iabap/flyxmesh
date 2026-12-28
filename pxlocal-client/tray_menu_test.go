@@ -30,6 +30,28 @@ func TestTrayTUNState(t *testing.T) {
 	}
 }
 
+func TestTrayDuplicateNamesFollowSourceOrder(t *testing.T) {
+	cfg := defaults()
+	cfg.Profiles = []Profile{
+		{ID: "other", Name: "东京", Feed: "another-feed"},
+		{ID: "a", Name: "东京"}, {ID: "b", Name: "大阪"},
+	}
+	for i := range trayNodeLimit {
+		id := fmt.Sprint(i)
+		cfg.Profiles = append(cfg.Profiles, Profile{ID: id, Name: "测试 " + id})
+	}
+	cfg.Profiles = append(cfg.Profiles, Profile{ID: "c", Name: "东京"})
+	cfg.Active = "c"
+	cfg.migrateSources("")
+	cfg.SourceStates[""] = sourceState{Favorites: map[string][]string{"https": {"c"}}}
+	menu := (&app{}).trayNodes(t.Context(), cfg, nil)
+	if menu.title != "节点选择 · 东京 #2" || len(menu.items) != trayNodeLimit ||
+		menu.items[0].label != "★ 东京 #2" || !menu.items[0].checked || menu.items[0].input.ID != "c" ||
+		menu.items[1].label != "东京 #1" || menu.items[1].input.ID != "a" || menu.items[2].label != "大阪" {
+		t.Fatalf("ambiguous selection in tray: %+v", menu)
+	}
+}
+
 func TestTrayNodesHTTPSAndXray(t *testing.T) {
 	a := &app{path: filepath.Join(t.TempDir(), "pxlocal.json")}
 	cfg := defaults()
@@ -42,6 +64,13 @@ func TestTrayNodesHTTPSAndXray(t *testing.T) {
 	if menu.action != "select" || menu.title != "节点选择 · 节点 4" ||
 		len(menu.items) != 16 || !menu.items[4].checked || menu.items[4].input.ID != "4" || menu.items[5].checked {
 		t.Fatalf("unexpected HTTPS menu: %+v", menu)
+	}
+	cfg.migrateSources("")
+	cfg.SourceStates[""] = sourceState{Favorites: map[string][]string{"https": {"18"}}}
+	menu = a.trayNodes(t.Context(), cfg, nil)
+	if len(menu.items) != trayNodeLimit || menu.items[0].input.ID != "18" || !menu.items[5].checked ||
+		menu.items[0].label != "★ 节点 18" || menu.items[1].input.ID != "0" {
+		t.Fatalf("favorite should be reachable even beyond tray limit: %+v", menu)
 	}
 	cfg.Engine = "xray"
 	feed := Feed{ID: uniqueID(), Base64: uniqueID()}

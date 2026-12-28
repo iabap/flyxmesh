@@ -1,9 +1,93 @@
 package main
 
+import (
+	"maps"
+	"slices"
+)
+
 type sourceState struct {
-	ActiveNode      string            `json:"active_node,omitempty"`
-	XrayActive      string            `json:"xray_active,omitempty"`
-	GroupSelections map[string]string `json:"group_selections,omitempty"`
+	ActiveNode      string              `json:"active_node,omitempty"`
+	XrayActive      string              `json:"xray_active,omitempty"`
+	GroupSelections map[string]string   `json:"group_selections,omitempty"`
+	Favorites       map[string][]string `json:"favorites,omitempty"`
+}
+
+// A node can appear in several groups. Store it once per engine and source,
+// copying both levels because running readers may still hold the old snapshot.
+func (s *sourceState) setFavorite(engine, id string, enabled bool) {
+	ids := s.Favorites[engine]
+	if slices.Contains(ids, id) == enabled {
+		return
+	}
+	s.Favorites = maps.Clone(s.Favorites)
+	if s.Favorites == nil {
+		s.Favorites = make(map[string][]string)
+	}
+	if enabled {
+		s.Favorites[engine] = append(slices.Clone(ids), id)
+	} else if len(ids) == 1 {
+		delete(s.Favorites, engine)
+	} else {
+		s.Favorites[engine] = slices.DeleteFunc(slices.Clone(ids), func(value string) bool { return value == id })
+	}
+}
+
+// When usernames rotate, an endpoint must be unique in both snapshots and
+// its previous ID must not still exist. A shared address alone isn't enough.
+func (s *sourceState) inheritHTTPSNodes(previous []Profile, old map[string]int, incoming []Profile, seen map[string]bool) {
+	type endpoint struct {
+		name, host, sni string
+		port            int
+	}
+	key := func(p Profile) endpoint { return endpoint{p.Name, p.Host, p.SNI, p.Port} }
+	const ambiguous = -1
+	origins := make(map[endpoint]int, len(old))
+	for _, i := range old {
+		k := key(previous[i])
+		if _, exists := origins[k]; exists {
+			origins[k] = ambiguous
+		} else {
+			origins[k] = i
+		}
+	}
+	targets := make(map[int]int)
+	for i, p := range incoming {
+		j, ok := origins[key(p)]
+		if !ok || j == ambiguous || seen[previous[j].ID] {
+			continue
+		}
+		if _, exists := targets[j]; exists {
+			targets[j] = ambiguous
+		} else {
+			targets[j] = i
+		}
+	}
+	for j, i := range targets {
+		if i == ambiguous {
+			continue
+		}
+		incoming[i].IP = previous[j].IP
+		if s.ActiveNode == previous[j].ID {
+			s.ActiveNode = incoming[i].ID
+		}
+	}
+	if ids := s.Favorites["https"]; len(ids) > 0 {
+		next := make([]string, 0, len(ids))
+		unique := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if j, ok := old[id]; ok {
+				if i, found := targets[j]; found && i != ambiguous {
+					id = incoming[i].ID
+				}
+			}
+			if !unique[id] {
+				next = append(next, id)
+				unique[id] = true
+			}
+		}
+		s.Favorites = maps.Clone(s.Favorites)
+		s.Favorites["https"] = next
+	}
 }
 
 func (c Config) sourceID() string {
@@ -76,9 +160,9 @@ func (c *Config) migrateSources(xrayFeedID string) {
 // The existing runtime fields mirror the active source. Snapshots share these
 // maps until a configuration transaction replaces a selection.
 func (c *Config) rememberSource() {
-	c.SourceStates[c.ActiveFeedID] = sourceState{
-		ActiveNode: c.Active, XrayActive: c.XrayActive, GroupSelections: c.XrayGroups,
-	}
+	state := c.SourceStates[c.ActiveFeedID]
+	state.ActiveNode, state.XrayActive, state.GroupSelections = c.Active, c.XrayActive, c.XrayGroups
+	c.SourceStates[c.ActiveFeedID] = state
 }
 
 func (c *Config) restoreSource(id string) {

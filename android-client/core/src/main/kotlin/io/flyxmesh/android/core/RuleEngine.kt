@@ -54,6 +54,11 @@ data class FeedRule(val type: RuleType, val value: String, val action: RuleActio
 
 fun ruleSignature(type: RuleType, value: String): String = "${type.label.uppercase()},${normalizeRule(type, value)}"
 
+internal fun canonicalRuleKey(raw: String): String {
+    val type = RuleType.parse(raw.substringBefore(',')) ?: return raw
+    return runCatching { ruleSignature(type, raw.substringAfter(',', "")) }.getOrDefault(raw)
+}
+
 internal fun normalizeRule(type: RuleType, raw: String): String {
     val value = raw.trim()
     return when (type) {
@@ -121,13 +126,30 @@ class RuleEngine(private val config: AppConfig) {
     private val activeProfile = config.activeProfile
     private val preferred = primaryGroupIn(groups, config.activeFeed)?.name ?: activeProfile?.name
         ?: "DIRECT".takeUnless { config.engine == ProxyEngine.HTTPS }
-    private val proxyTargets = (profiles.map { it.name } + groups.map { it.name }).toSet() + NodeExclusions.builtins
+    private val namedTargets = (profiles.map { it.name } + groups.map { it.name }).toSet()
+    private val feedTargets = if (config.engine == ProxyEngine.HTTPS) namedTargets else namedTargets + NodeExclusions.builtins
 
     private val rules = config.customRules.filter { it.enabled }.mapNotNull { rule ->
-        runCatching { rule.normalized() }.getOrNull()?.let { Match(it.type, it.value, it.action, it.target, it.id) }
+        runCatching { rule.normalized() }.getOrNull()?.let {
+            Match(it.type, it.value, it.action, it.target?.takeIf(namedTargets::contains), it.id)
+        }
     } + config.enabledFeedRules().map { Match(it.type, normalizeRule(it.type, it.value), it.action, it.target) }
-    private val bypass = bypassEntries(config.settings.proxyBypass).map { item ->
-        item to Regex(Regex.escape(item).replace("*", "\\E.*\\Q").replace("?", "\\E.\\Q"), RegexOption.IGNORE_CASE)
+    private val bypass = bypassEntries(config.settings.proxyBypass).map(::Bypass)
+
+    private class Bypass(val entry: String) {
+        private val prefix = IPPrefix.parse(entry)
+        private val host = canonicalHost(entry)
+        private val pattern = if ('*' in host || '?' in host) {
+            Regex(Regex.escape(host).replace("*", "\\E.*\\Q").replace("?", "\\E.\\Q"))
+        } else null
+
+        fun matches(name: String, literal: InetAddress?, resolved: List<InetAddress>): Boolean = when {
+            entry == "<local>" -> literal == null && '.' !in name
+            prefix != null -> (literal != null && prefix.contains(literal)) || resolved.any(prefix::contains)
+            pattern != null -> pattern.matches(name)
+            host.startsWith('.') -> name == host.drop(1) || name.endsWith(host)
+            else -> name == host
+        }
     }
 
     fun evaluate(host: String, resolvedAddresses: List<InetAddress> = emptyList()): RuleAction =
@@ -139,25 +161,15 @@ class RuleEngine(private val config: AppConfig) {
         if (isLocal(name) || resolvedAddresses.any(::isPrivate)) {
             return RuleAction.DIRECT to ConnectionRule("局域网保护", source = "bypass", target = "DIRECT")
         }
-        val exception = bypass.firstOrNull { (entry, pattern) ->
-            if (entry == "<local>") '.' !in name else pattern.matches(name)
-        }
-        if (exception != null) return RuleAction.DIRECT to ConnectionRule("代理绕过", exception.first, source = "bypass", target = "DIRECT")
+        val address = literalAddress(name)
+        val exception = bypass.firstOrNull { it.matches(name, address, resolvedAddresses) }
+        if (exception != null) return RuleAction.DIRECT to ConnectionRule("代理绕过", exception.entry, source = "bypass", target = "DIRECT")
         if (config.mode == RoutingMode.GLOBAL) {
             return RuleAction.PROXY to ConnectionRule("全局代理", source = "mode",
                 target = activeProfile?.name ?: "DIRECT".takeUnless { config.engine == ProxyEngine.HTTPS })
         }
-        val address = literalAddress(name)
         val addresses = listOfNotNull(address) + resolvedAddresses
-        val matched = rules.firstOrNull {
-            when (it.type) {
-                RuleType.DOMAIN -> name == it.value
-                RuleType.DOMAIN_SUFFIX -> name == it.value || name.endsWith(".${it.value}")
-                RuleType.DOMAIN_KEYWORD -> name.contains(it.value)
-                RuleType.IP_CIDR -> addresses.any { address -> it.prefix?.contains(address) == true }
-                RuleType.PROCESS_NAME -> false
-            }
-        }
+        val matched = rules.firstOrNull { matches(it.type, it.value, it.prefix, name, address, addresses) }
         if (matched != null) return matched.action to ConnectionRule(matched.type.label, matched.value, matched.customID,
             if (matched.customID != null) "custom" else "feed", config.activeFeedID.takeIf { matched.customID == null },
             target(matched.action, matched.target))
@@ -173,12 +185,19 @@ class RuleEngine(private val config: AppConfig) {
     private fun target(action: RuleAction, requested: String?): String? = when (action) {
         RuleAction.DIRECT -> "DIRECT"
         RuleAction.REJECT -> "REJECT"
-        RuleAction.PROXY -> requested?.takeIf {
-            config.activeFeed != null && it in proxyTargets && (config.engine != ProxyEngine.HTTPS || profiles.any { node -> node.name == it })
-        } ?: preferred
+        RuleAction.PROXY -> requested?.takeIf(feedTargets::contains) ?: preferred
     }
 
     companion object {
+        internal fun matches(type: RuleType, value: String, prefix: IPPrefix?, host: String,
+                             literal: InetAddress?, addresses: List<InetAddress>) = when (type) {
+            RuleType.DOMAIN -> host == value
+            RuleType.DOMAIN_SUFFIX -> literal == null && (host == value || host.endsWith(".$value"))
+            RuleType.DOMAIN_KEYWORD -> literal == null && host.contains(value)
+            RuleType.IP_CIDR -> addresses.any { prefix?.contains(it) == true }
+            RuleType.PROCESS_NAME -> false
+        }
+
         val lanRanges = listOf("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
             "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8")
         private val lanPrefixes = lanRanges.mapNotNull(IPPrefix::parse)

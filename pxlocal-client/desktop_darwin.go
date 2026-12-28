@@ -137,7 +137,7 @@ func goDarwinSetRunning(handle C.uintptr_t, running C.int) {
 			return
 		}
 		if err := d.app.setRunning(running != 0); err != nil && d.ctx.Err() == nil {
-			message := C.CString(err.Error())
+			message := C.CString(displayError(err))
 			C.flyxDesktopAlert(message)
 			C.free(unsafe.Pointer(message))
 		}

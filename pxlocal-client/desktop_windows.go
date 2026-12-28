@@ -199,7 +199,7 @@ func (d *desktop) windowProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) u
 		select {
 		case snapshot := <-d.trayMenuReady:
 			if d.ctx.Err() == nil {
-				trayMenu(d.app, hwnd, snapshot, d.show, d.quit)
+				trayMenu(d.app, hwnd, snapshot, d.show, d.showNodeSearch, d.quit)
 			}
 			d.trayMenuPending = false
 		default:
@@ -261,7 +261,7 @@ func (d *desktop) show() {
 		return
 	}
 	if d.view.failed {
-		openBrowser(d.url)
+		d.openControlPage()
 		return
 	}
 	show := uintptr(5) // SW_SHOW
@@ -287,7 +287,7 @@ func (d *desktop) useBrowser() {
 	user32.NewProc("ShowWindow").Call(d.hwnd, 0) // SW_HIDE
 	d.view.close()
 	if visible != 0 && d.ctx.Err() == nil {
-		openBrowser(d.url)
+		d.openControlPage()
 	}
 }
 

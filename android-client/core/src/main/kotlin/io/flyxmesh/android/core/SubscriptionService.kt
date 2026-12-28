@@ -4,6 +4,11 @@ import kotlinx.serialization.json.*
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import java.net.Proxy
 import java.net.URI
 import java.net.URLEncoder
@@ -27,12 +32,12 @@ data class SubscriptionImport(
 
     // A failed variant is not evidence that its nodes were withdrawn. Keep
     // the previous snapshot (including pins and group metadata) as a unit.
-    fun refreshFailure(config: AppConfig): String? {
+    fun refreshFailure(config: AppConfig, cached: (SubscriptionFormat) -> Boolean = { false }): String? {
         if (formatErrors.isEmpty()) return null
         val existing = config.feeds.find { it.id == feed.id } ?: return null
         val sources = config.profiles.filter { it.feed == feed.id }.map { it.source }.toSet()
         val missing = formatErrors.keys.any {
-            when (it) {
+            cached(it) || when (it) {
                 SubscriptionFormat.BASE64 -> "xray" in sources || "share" in sources
                 SubscriptionFormat.CLASH -> "clash" in sources || existing.clashGroups != null || existing.clashRouting != null
                 SubscriptionFormat.SINGBOX -> "singbox" in sources || existing.groups.isNotEmpty()
@@ -42,7 +47,8 @@ data class SubscriptionImport(
         return if (missing || profiles.isEmpty() && sources.isNotEmpty()) "$warning，已保留上次成功的订阅" else null
     }
 
-    fun apply(config: AppConfig, activateOnFirstImport: Boolean = true): AppConfig {
+    fun apply(config: AppConfig, activateOnFirstImport: Boolean = true,
+              onReplacement: ((Map<String, String>) -> Unit)? = null): AppConfig {
         val existing = config.feeds.find { it.id == feed.id }
         val now = swiftDateNow()
         refreshFailure(config)?.let { message ->
@@ -54,15 +60,12 @@ data class SubscriptionImport(
             attemptedAt = now, syncError = warning, excludeKeywords = existing?.excludeKeywords ?: feed.excludeKeywords,
             disabledFeedRules = existing?.disabledFeedRules ?: feed.disabledFeedRules)
         val previous = config.profiles.filter { it.feed == feed.id }
-        val previousById = previous.associateBy { it.id }
-        val byEndpoint = previous.groupBy { listOf(it.name, it.host, it.port, it.sni, it.protocolName) }
+        val origins = previousIndices(previous)
         val replacements = mutableMapOf<String, String>()
-        val updatedProfiles = profiles.map { node ->
-            val matches = byEndpoint[listOf(node.name, node.host, node.port, node.sni, node.protocolName)].orEmpty()
-            val old = previousById[node.id] ?: matches.filter { it.source == node.source }.singleOrNull()
-                ?: matches.singleOrNull()?.takeIf { it.source == "share" }
-            if (old != null) replacements[old.id] = node.id
-            node.copy(upstreamIP = old?.upstreamIP?.takeIf(String::isNotEmpty) ?: node.upstreamIP)
+        val updatedProfiles = profiles.mapIndexed { i, node ->
+            val old = previous.getOrNull(origins[i]) ?: return@mapIndexed node
+            if (old.id != node.id) replacements[old.id] = node.id
+            if (old.upstreamIP.isEmpty() || old.upstreamIP == node.upstreamIP) node else node.copy(upstreamIP = old.upstreamIP)
         }
         val stored = config.sourceSelections.mapValues { (id, selection) ->
             if (id == feed.id) selection.copy(nodeID = replacements[selection.nodeID] ?: selection.nodeID) else selection
@@ -70,13 +73,15 @@ data class SubscriptionImport(
         val next = config.copy(feeds = if (existing == null) config.feeds + updatedFeed
             else config.feeds.map { if (it.id == feed.id) updatedFeed else it },
             profiles = config.profiles.filterNot { it.feed == feed.id } + updatedProfiles,
-            active = replacements[config.active] ?: config.active, sourceSelections = stored)
+            active = if (config.activeFeedID == feed.id) replacements[config.active] ?: config.active else config.active,
+            sourceSelections = stored)
         next.validateRelayFilters(updatedFeed)
         val activated = when {
-            next.activeFeedID == null && existing == null && activateOnFirstImport -> next.activateFeed(feed.id)
+            config.hasNoSources && activateOnFirstImport -> next.activateFeed(feed.id)
             next.activeFeedID == feed.id -> next.activateFeed(feed.id)
             else -> next
         }
+        if (replacements.isNotEmpty()) onReplacement?.invoke(replacements)
         if (existing == null || feed.url == null) return activated
         val oldNames = previous.mapTo(mutableSetOf()) { it.name }
         val newNames = updatedProfiles.mapTo(mutableSetOf()) { it.name }
@@ -95,14 +100,70 @@ data class SubscriptionImport(
             if (it.id == feed.id) it.copy(syncSummary = summary, syncNodeChanges = changes) else it
         })
     }
+
+    private data class Endpoint(val name: String, val host: String, val port: Int, val sni: String,
+                                val protocol: String, val source: String?) {
+        constructor(node: ProxyProfile, legacy: Boolean) : this(
+            node.name, node.host, node.port, node.sni, node.protocolName, if (legacy) null else node.source
+        )
+    }
+
+    // IDs win. After a credential rotation, only a one-to-one match in both
+    // snapshots may inherit a pin, a saved selection or a favorite.
+    private fun previousIndices(previous: List<ProxyProfile>): IntArray {
+        val missing = -1
+        val matches = IntArray(profiles.size) { missing }
+        if (previous.isEmpty()) return matches
+        val byID = previous.indices.associateBy { previous[it].id }
+        val claimed = BooleanArray(previous.size)
+        profiles.forEachIndexed { i, node ->
+            val old = byID[node.id] ?: return@forEachIndexed
+            claimed[old] = true
+            matches[i] = old
+        }
+        if (missing !in matches || claimed.all { it }) return matches
+
+        fun match(legacy: Boolean) {
+            val origins = HashMap<Endpoint, Int>(previous.size)
+            previous.forEachIndexed { i, node ->
+                val key = Endpoint(node, legacy)
+                if (origins.put(key, i) != null) origins[key] = missing
+            }
+            val destinations = IntArray(previous.size) { missing }
+            profiles.forEachIndexed { i, node ->
+                val old = origins[Endpoint(node, legacy)] ?: return@forEachIndexed
+                if (old == missing || claimed[old] || legacy && previous[old].source != "share") return@forEachIndexed
+                destinations[old] = if (destinations[old] == missing) i else -2
+            }
+            destinations.forEachIndexed { old, i ->
+                if (i >= 0 && matches[i] == missing) {
+                    matches[i] = old
+                    claimed[old] = true
+                }
+            }
+        }
+        match(legacy = false)
+        if (missing in matches && previous.any { it.source == "share" }) match(legacy = true)
+        return matches
+    }
 }
 
-class SubscriptionService {
-    private class AccessDenied(status: Int) : IllegalStateException("订阅访问被拒绝（HTTP $status）")
+class SubscriptionService(private val transfer: HttpCancellation? = null) {
+    private class AccessDenied(status: Int) : IllegalStateException(statusMessage(status))
     private data class Download(val body: String, val headers: Map<String, String>)
     private data class Variant(val download: Download, val parsed: ParsedSubscription)
 
     fun pull(link: String, format: SubscriptionFormat? = null, existing: SubscriptionFeed? = null): SubscriptionImport {
+        transfer?.ensureActive()
+        try {
+            return pullOnce(link, format, existing).also { transfer?.ensureActive() }
+        } catch (error: Exception) {
+            transfer?.ensureActive()
+            throw error
+        }
+    }
+
+    private fun pullOnce(link: String, format: SubscriptionFormat?, existing: SubscriptionFeed?): SubscriptionImport {
         val source = subscriptionURI(link)
         if (format == SubscriptionFormat.PXLOCAL || existing?.kind == "flyx" || isFlyx(source)) {
             val pool = Executors.newFixedThreadPool(SubscriptionFormat.entries.size)
@@ -110,6 +171,7 @@ class SubscriptionService {
                 val requests = SubscriptionFormat.entries.associateWith { variant ->
                     pool.submit(Callable {
                         val response = download(flyxURI(source, variant.key), variant, true)
+                        transfer?.ensureActive()
                         val parsed = parse(response.body, variant, response.headers, flyx = true)
                         Variant(response, parsed)
                     })
@@ -154,6 +216,7 @@ class SubscriptionService {
             try {
                 return pull(source.toASCIIString(), SubscriptionFormat.PXLOCAL, existing)
             } catch (error: Exception) {
+                transfer?.ensureActive()
                 if (existing != null || error is AccessDenied) throw error
                 val parsed = parse(response.body, detected, response.headers)
                 val errors = SubscriptionFormat.entries.filterNot { it == detected }.associateWith { "无法加载 ${it.label} 格式" }
@@ -167,6 +230,9 @@ class SubscriptionService {
     fun importOffline(document: String, format: SubscriptionFormat? = null, name: String = "离线订阅"): SubscriptionImport {
         require(document.toByteArray().size <= 8 shl 20) { "订阅超过 8 MiB" }
         val detected = format ?: detect(document)
+        if (detected == SubscriptionFormat.BASE64 && ShareURIParser.lines(document).any(ShareURIParser::isSubscription)) {
+            throw ShareURIParser.SubscriptionAddress()
+        }
         return assemble(parse(document, detected, emptyMap()), mapOf(detected to document),
             if (detected == SubscriptionFormat.PXLOCAL) "flyx" else detected.key, null, name, null)
     }
@@ -238,14 +304,17 @@ class SubscriptionService {
     private fun download(initial: URI, format: SubscriptionFormat, flyx: Boolean): Download {
         var url = initial
         repeat(6) { attempt ->
+            transfer?.ensureActive()
             val connection = url.toURL().openConnection(Proxy.NO_PROXY) as HttpURLConnection
             try {
+                transfer?.register(connection)
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 15000
                 connection.readTimeout = 15000
                 connection.useCaches = false
                 connection.setRequestProperty("User-Agent", format.agent)
                 if (flyx) connection.setRequestProperty("X-Flyxmesh-Subscription", "1")
+                transfer?.ensureActive()
                 val status = connection.responseCode
                 if (status in listOf(301, 302, 303, 307, 308)) {
                     val next = subscriptionURI(url.resolve(connection.getHeaderField("Location") ?: error("重定向缺少地址")).toString())
@@ -255,14 +324,16 @@ class SubscriptionService {
                     url = next
                 } else {
                     if (status == 401 || status == 403) throw AccessDenied(status)
-                    check(status == 200) { "HTTP $status" }
+                    check(status == 200) { statusMessage(status) }
                     require(connection.contentLengthLong <= format.limit) { "订阅超过大小限制" }
                     val headers = connection.headerFields.entries.mapNotNull { (key, values) ->
                         key?.lowercase()?.let { it to values.joinToString(",") }
                     }.toMap()
-                    return Download(connection.inputStream.use { it.readLimited(format.limit).decodeToString(throwOnInvalidSequence = true) }, headers)
+                    val bytes = connection.inputStream.use { it.readLimited(format.limit, transfer) }
+                    return Download(bytes.decodeToString(throwOnInvalidSequence = true), headers)
                 }
             } finally {
+                transfer?.release(connection)
                 connection.disconnect()
             }
         }
@@ -270,6 +341,27 @@ class SubscriptionService {
     }
 
     companion object {
+        internal fun statusMessage(status: Int): String {
+            val reason = when (status) {
+                401, 403 -> "订阅访问被拒绝，请确认链接和订阅状态"
+                404, 410 -> "找不到订阅，请核对地址或重新获取链接"
+                408, 504 -> "订阅服务响应超时，请稍后重试"
+                429 -> "同步过于频繁，请稍后重试"
+                in 500..599 -> "订阅服务暂不可用，请稍后重试"
+                else -> "订阅拉取失败"
+            }
+            return "$reason（HTTP $status）"
+        }
+
+        fun failureMessage(error: Throwable): String = when (error) {
+            is SocketTimeoutException -> "订阅下载超时，请检查网络后重试"
+            is UnknownHostException -> "无法解析订阅域名，请检查地址和 DNS 设置"
+            is SSLHandshakeException, is SSLPeerUnverifiedException -> "订阅安全连接失败，请核对地址、证书和设备时间"
+            is ConnectException -> "无法连接订阅服务，请检查网络和订阅地址"
+            is java.net.SocketException, is java.io.EOFException -> "订阅下载中断，请重新同步"
+            else -> LogPrivacy.redact(error.localizedMessage.orEmpty()).take(240).ifBlank { "同步失败" }
+        }
+
         fun withQuota(meta: SubscriptionMeta?, headers: Map<String, String>): SubscriptionMeta? {
             val result = meta ?: SubscriptionMeta()
             val quota = headers.entries.firstOrNull { it.key.equals("Subscription-Userinfo", true) }?.value.orEmpty()
@@ -298,10 +390,11 @@ class SubscriptionService {
     }
 }
 
-fun InputStream.readLimited(maxBytes: Int): ByteArray {
+fun InputStream.readLimited(maxBytes: Int, transfer: HttpCancellation? = null): ByteArray {
     val output = ByteArrayOutputStream()
     val buffer = ByteArray(8192)
     while (true) {
+        transfer?.ensureActive()
         val read = read(buffer)
         if (read < 0) return output.toByteArray()
         require(output.size() + read <= maxBytes) { "文件超过大小限制" }
@@ -311,7 +404,7 @@ fun InputStream.readLimited(maxBytes: Int): ByteArray {
 
 fun subscriptionURI(input: String): URI {
     val value = input.trim()
-    require(value.none { it <= ' ' || it == '\u007F' || it == '\\' }) { "无效的 HTTP(S) 链接" }
+    require(value.none { it.isWhitespace() || it.isISOControl() || it == '\\' }) { "无效的 HTTP(S) 链接" }
     val uri = URI(value.substringBefore('#'))
     val scheme = uri.scheme?.lowercase()
     require(scheme in setOf("http", "https") && uri.host?.isNotBlank() == true && uri.userInfo == null &&
@@ -319,8 +412,14 @@ fun subscriptionURI(input: String): URI {
     return URI(scheme + value.substringBefore('#').substringAfter(':').let { ":$it" })
 }
 
-internal fun isFlyx(uri: URI): Boolean = uri.path.contains("/open_api/sub/") || uri.path.contains("/open_api/static-proxy-sub/") ||
-    query(uri.rawQuery.orEmpty(), form = true)["format"].equals("pxlocal", true)
+internal fun isFlyx(uri: URI): Boolean {
+    if (uri.path.contains("/open_api/sub/") || uri.path.contains("/open_api/static-proxy-sub/")) return true
+    // Match Go's url.Values.Get, including the first value when a key occurs more than once.
+    val format = uri.rawQuery.orEmpty().splitToSequence('&').firstOrNull {
+        decode(it.substringBefore('='), form = true) == "format"
+    } ?: return false
+    return decode(format.substringAfter('=', ""), form = true).equals("pxlocal", true)
+}
 
 internal fun flyxURI(uri: URI, format: String): URI {
     val pairs = uri.rawQuery.orEmpty().split('&').filter(String::isNotEmpty).map {

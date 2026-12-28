@@ -26,6 +26,7 @@ type xrayRuntime struct {
 	routing         *xrayRouting
 	compiled        rules
 	traffic         atomic.Pointer[trafficRate]
+	counters        sessionCounters
 }
 
 func (r *xrayRuntime) close() {
@@ -231,7 +232,11 @@ func readXrayTraffic(ctx context.Context, client *http.Client, endpoint string) 
 		return xrayTrafficCounters{}, errors.New("Xray metrics missing inbound counters")
 	}
 	httpTraffic, socksTraffic := metrics.Stats.Inbound["http"], metrics.Stats.Inbound["socks"]
-	return xrayTrafficCounters{Up: httpTraffic.Up + socksTraffic.Up, Down: httpTraffic.Down + socksTraffic.Down}, nil
+	totals := xrayTrafficCounters{Up: httpTraffic.Up + socksTraffic.Up, Down: httpTraffic.Down + socksTraffic.Down}
+	if httpTraffic.Up < 0 || httpTraffic.Down < 0 || socksTraffic.Up < 0 || socksTraffic.Down < 0 || totals.Up < 0 || totals.Down < 0 {
+		return xrayTrafficCounters{}, errors.New("Xray metrics invalid inbound counters")
+	}
+	return totals, nil
 }
 
 func (r *xrayRuntime) trackTraffic(ctx context.Context, endpoint string) {
@@ -251,11 +256,13 @@ func (r *xrayRuntime) trackTraffic(ctx context.Context, endpoint string) {
 		if err != nil {
 			previousAt = time.Time{}
 		} else {
+			r.counters.record(current.Up, current.Down, now)
 			if !previousAt.IsZero() && current.Up >= previous.Up && current.Down >= previous.Down {
 				seconds := now.Sub(previousAt).Seconds()
 				rate = &trafficRate{
-					Up:   int64(float64(current.Up-previous.Up) / seconds),
-					Down: int64(float64(current.Down-previous.Down) / seconds),
+					measured: now,
+					Up:       int64(float64(current.Up-previous.Up) / seconds),
+					Down:     int64(float64(current.Down-previous.Down) / seconds),
 				}
 			}
 			previous, previousAt = current, now
@@ -272,20 +279,19 @@ func (r *xrayRuntime) trackTraffic(ctx context.Context, endpoint string) {
 var xrayProbeSlots = make(chan struct{}, 4)
 
 func (a *app) testXray(ctx context.Context, id string) (probeResult, error) {
-	cfg, _ := a.routing()
-	node := selectedXrayNode(id, a.xrayNodes(cfg))
-	if id == "" || node.ID != id {
+	index := a.beginXrayProbe()
+	node, ok := a.xrayProbeNode(index, id)
+	if !ok {
 		return probeResult{}, errors.New("未找到 Xray 节点")
 	}
-	elapsed, err := a.measureXray(ctx, node, cfg.DelayTestURL)
+	elapsed, err := a.measureXray(ctx, node, index.url)
 	if ctx.Err() != nil {
 		return probeResult{}, ctx.Err()
 	}
-	result := probeResult{At: time.Now(), LatencyMS: elapsed.Milliseconds()}
-	if err != nil {
-		result.Error = err.Error()
+	if a.beginXrayProbe() != index {
+		return probeResult{}, errors.New("测速设置或节点来源已更改，请重新检测")
 	}
-	return result, nil
+	return measuredProbe(elapsed, err), nil
 }
 
 func (a *app) measureXray(ctx context.Context, node xrayNode, rawURL string) (time.Duration, error) {
@@ -364,9 +370,8 @@ func (a *app) measureXray(ctx context.Context, node xrayNode, rawURL string) (ti
 		return 0, coreProbeError("Xray", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 ||
-		effectiveDelayURL(rawURL) == defaultDelayURL && response.StatusCode != http.StatusNoContent {
-		return 0, fmt.Errorf("测速请求失败（HTTP %d）", response.StatusCode)
+	if response.StatusCode != http.StatusNoContent {
+		return 0, fmt.Errorf("预期 HTTP 204，实际收到 HTTP %d", response.StatusCode)
 	}
 	return time.Since(start), nil
 }

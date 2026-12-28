@@ -51,12 +51,14 @@ private struct StatusEntry: TimelineEntry {
     var sample: WidgetStore.Snapshot.Sample? { connected ? snapshot?.samples.last : nil }
     var totals: WidgetStore.Snapshot.Totals? { connected ? snapshot?.totals : nil }
 
-    var quota: (usedFraction: Double, remainingGB: Double)? {
+    var quota: (usedFraction: Double, remaining: Int64)? {
         let feed = connected ? snapshot?.activeFeedID.flatMap { id in config.feeds.first { $0.id == id } } : config.activeFeed
         let meta = feed?.meta
-        guard let meta, let total = meta.totalBytes, total > 0 else { return nil }
-        let used = Double(max(0, meta.uploadBytes ?? 0)) + Double(max(0, meta.downloadBytes ?? 0))
-        return (min(1, used / Double(total)), max(0, Double(total) - used) / 1_000_000_000)
+        guard let meta, let total = meta.totalBytes, total > 0,
+              meta.uploadBytes != nil || meta.downloadBytes != nil else { return nil }
+        let afterDownload = max(0, total - max(0, meta.downloadBytes ?? 0))
+        let remaining = max(0, afterDownload - max(0, meta.uploadBytes ?? 0))
+        return (1 - Double(remaining) / Double(total), remaining)
     }
 }
 
@@ -178,11 +180,11 @@ private struct StatusView: View {
                     }
                     if let quota = entry.quota {
                         HStack(spacing: 4) {
-                            Text("剩余 \(quota.remainingGB, format: .number.precision(.fractionLength(0...1))) GB")
+                            Text(quota.remaining == 0 ? "流量已用尽" : "剩余 \(WidgetTraffic.amount(quota.remaining))")
                                 .font(.system(size: 9, weight: .medium))
                                 .lineLimit(1)
                             ProgressView(value: quota.usedFraction)
-                                .tint(accent)
+                                .tint(quota.remaining == 0 ? .red : quota.usedFraction >= 0.9 ? .orange : accent)
                                 .accessibilityLabel("已用订阅流量")
                         }
                         .foregroundStyle(.secondary)
@@ -307,7 +309,7 @@ private struct StatusView: View {
 }
 
 extension Color {
-    static var widgetCobalt: Self { Color(red: 0.157, green: 0.333, blue: 0.702) }
+    static var widgetCobalt: Self { Color(red: 0.145, green: 0.337, blue: 0.776) }
     static var widgetMint: Self { Color(red: 0.518, green: 0.843, blue: 0.675) }
 }
 
@@ -343,8 +345,8 @@ struct WidgetTraffic: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            metric("↑", rate: upload, total: totalUp)
             metric("↓", rate: download, total: totalDown)
+            metric("↑", rate: upload, total: totalUp)
         }
     }
 
@@ -367,8 +369,8 @@ struct WidgetTraffic: View {
         return amount(bytes) + "/s"
     }
 
-    private static func amount(_ bytes: Int64?) -> String {
+    static func amount(_ bytes: Int64?) -> String {
         guard let bytes else { return "—" }
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)
     }
 }

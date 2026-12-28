@@ -3,6 +3,71 @@ import XCTest
 @testable import FlyxMeshKit
 
 final class BackupRoutingTests: XCTestCase {
+    func testBackupPlanComparesPrivateSettingsWithoutExposingValues() throws {
+        let current = AppConfig(settings: .init(proxyBypass: "old-private.test"),
+                                delayTestURL: "https://speed.example.com/204?sig=old-private")
+        let next = AppConfig(settings: .init(proxyBypass: "new-private.test"),
+                             delayTestURL: "https://speed.example.com/204?sig=new-private",
+                             autoFailover: true, ruleFallback: .direct, interruptOnSwitch: true)
+        let plan = try BackupPlan(backup: ConfigBackup(config: next, includeSecrets: true), current: current, isRunning: false)
+        XCTAssertTrue(plan.delayChanged && plan.bypassChanged)
+        XCTAssertEqual(plan.before.delayPreset, .custom)
+        XCTAssertEqual(plan.after.delayPreset, .custom)
+        XCTAssertEqual(plan.before.bypass, 1)
+        XCTAssertEqual(plan.after.bypass, 1)
+        XCTAssertTrue(plan.after.autoFailover && plan.after.interruptOnSwitch)
+        XCTAssertFalse(plan.after.insecure)
+        XCTAssertEqual(plan.after.fallback, .direct)
+        let visible = String(reflecting: [plan.before, plan.after])
+        XCTAssertFalse(visible.contains("private") || visible.contains("speed.example.com"))
+        let explicit = AppConfig(delayTestURL: "https://www.gstatic.com/generate_204")
+        let unchanged = try BackupPlan(backup: ConfigBackup(config: explicit), current: AppConfig(), isRunning: false)
+        XCTAssertFalse(unchanged.delayChanged)
+        XCTAssertEqual(unchanged.after.delayPreset, .gstatic)
+    }
+
+    func testListenerEditorAndBackupAgreeOnSettings() throws {
+        let original = ProxySettings(allowLAN: true, hotkeys: ["toggle_tun": "Alt+T"])
+        var draft = LocalProxyDraft(settings: original)
+        draft.http = " 18080 "
+        draft.socks = "65535"
+        draft.bypass = "*.Example.test;10.0.0.0/8\r\n*.example.test,<local>"
+        let next = try draft.applying(to: original, running: false)
+        XCTAssertEqual(next, ProxySettings(httpPort: 18080, socksPort: 65535, allowLAN: true,
+                                           proxyBypass: "*.Example.test;10.0.0.0/8;<local>", hotkeys: original.hotkeys))
+        let backup = ConfigBackup(config: AppConfig(settings: next))
+        var restored = AppConfig()
+        _ = try backup.restore(into: &restored)
+        XCTAssertEqual(restored.settings, next)
+        XCTAssertThrowsError(try draft.applying(to: original, running: true))
+        draft.http = "7890"
+        draft.socks = "7891"
+        XCTAssertEqual(try draft.applying(to: original, running: true).proxyBypass, next.proxyBypass)
+    }
+
+    func testListenerEditorRejectsPortCollisionsAndInvalidBypass() {
+        let original = ProxySettings()
+        var draft = LocalProxyDraft(settings: original)
+        for input in ["0", "65536", "7891", "-1", "+1", "1.5", ""] {
+            draft.http = input
+            XCTAssertThrowsError(try draft.applying(to: original, running: false))
+        }
+        draft.http = "7890"
+        for value in ["a b", "https://example.test", String(repeating: "a", count: 4097)] {
+            draft.bypass = value
+            XCTAssertThrowsError(try draft.applying(to: original, running: false))
+        }
+    }
+
+    func testTunnelSnapshotDecodesOldHTTPOnlyAndTracksBoundSocksPort() throws {
+        var snapshot = TunnelSnapshot(state: .running, engine: .xray, localProxyPort: 17001)
+        let previous = try JSONEncoder().encode(snapshot)
+        XCTAssertNil(try JSONDecoder().decode(TunnelSnapshot.self, from: previous).connectionStatus.localSOCKSPort)
+        snapshot.localSOCKSPort = 17003
+        let decoded = try JSONDecoder().decode(TunnelSnapshot.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(decoded.connectionStatus.localSOCKSPort, 17003)
+    }
+
     private let desktop = """
     {
       "format":"flyxmesh-backup","version":1,"exported_at":"2026-12-05T04:36:22.162110437Z",
@@ -66,6 +131,71 @@ final class BackupRoutingTests: XCTestCase {
         let decoded = try ConfigBackup.decode(exported)
         XCTAssertEqual(decoded.data.profiles?.map(\.id), ["manual"])
         XCTAssertEqual(decoded.data.feeds?.count, 2)
+    }
+
+    func testReviewUsesTheSameCandidateAndGuardsNewerSettingsAndPorts() throws {
+        let backup = try ConfigBackup.decode(Data(desktop.utf8))
+        let config = AppConfig(settings: ProxySettings(httpPort: 8080, socksPort: 8081),
+                               feeds: [.init(name: "Pending", url: "https://pending.example/sub", autoSync: true)])
+        let plan = try BackupPlan(backup: backup, current: config, isRunning: true)
+        XCTAssertEqual(plan.before.feeds, 1)
+        XCTAssertEqual(plan.after.feeds, 3)
+        XCTAssertEqual(plan.after.httpPort, plan.before.httpPort)
+        XCTAssertEqual(plan.after.socksPort, plan.before.socksPort)
+        XCTAssertTrue(plan.summary.portsKeptRunning)
+        XCTAssertTrue(plan.includesSecrets)
+        XCTAssertTrue(plan.rulesChanged)
+        XCTAssertNotNil(plan.exportedAt)
+        XCTAssertEqual(plan.after.engine, .singbox)
+        XCTAssertEqual(plan.after.manual, 1)
+        let candidate = try plan.applying(to: config, isRunning: true, syncNewFeeds: true)
+        let paused = try plan.applying(to: config, isRunning: true, syncNewFeeds: false)
+        XCTAssertEqual(candidate.feeds.map(\.id), paused.feeds.map(\.id))
+        XCTAssertEqual(candidate.customRules.map(\.id), paused.customRules.map(\.id))
+        XCTAssertEqual(paused.feeds.map(\.autoSync), [true, false, false])
+        XCTAssertEqual(config.feeds.count, 1)
+        XCTAssertTrue(config.profiles.isEmpty)
+        var changed = config
+        changed.mode = .direct
+        XCTAssertFalse(plan.isCurrent(changed, isRunning: true))
+        XCTAssertThrowsError(try plan.applying(to: config, isRunning: false, syncNewFeeds: true))
+        XCTAssertThrowsError(try plan.applying(to: changed, isRunning: true, syncNewFeeds: true))
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let shared = try SharedStore(directory: directory)
+        try shared.saveConfig(config)
+        try shared.saveConfig(paused, ifUnchanged: config)
+        try shared.saveConfig(changed)
+        XCTAssertThrowsError(try shared.saveConfig(candidate, ifUnchanged: config))
+        XCTAssertEqual(try shared.loadConfig().mode, .direct)
+    }
+
+    func testReviewMatchesOfflineSettingsByCompactIDAndCountsMissingOnlyOnce() throws {
+        let original = SubscriptionFeed(name: "Offline", excludeKeywords: ["hide"])
+        let saved = ConfigBackup(config: AppConfig(feeds: [original]), includeSecrets: true)
+        var backup = try ConfigBackup.decode(saved.encoded())
+        let compact = try XCTUnwrap(backup.data.feeds?.first?.id)
+        XCTAssertEqual(compact, original.id.lowercased().replacingOccurrences(of: "-", with: ""))
+        let missing = BackupFeed(url: "", excludeKeywords: ["unknown"], id: String(repeating: "a", count: 32))
+        backup.data.feeds?.append(contentsOf: [missing, missing])
+        var offline = original
+        offline.excludeKeywords = []
+        let current = AppConfig(feeds: [offline])
+        let plan = try BackupPlan(backup: backup, current: current, isRunning: false)
+        XCTAssertEqual(plan.summary.skippedOfflineFeeds, 1)
+        XCTAssertEqual(plan.summary.feedsExisting, 1)
+        XCTAssertEqual(plan.summary.feedsAdded, 0)
+        let next = try plan.applying(to: current, isRunning: false, syncNewFeeds: false)
+        XCTAssertEqual(next.feeds.first?.excludeKeywords, ["hide"])
+        XCTAssertEqual(next.feeds.first?.id, original.id)
+        var desktopOnly = BackupFeed(url: "", id: compact)
+        desktopOnly.useSubscriptionDNS = true
+        backup.data.feeds = [desktopOnly]
+        let dnsPlan = try BackupPlan(backup: backup, current: next, isRunning: false)
+        XCTAssertTrue(dnsPlan.hasDesktopDNS)
+        XCTAssertEqual(try dnsPlan.applying(to: next, isRunning: false, syncNewFeeds: false).feeds, next.feeds)
+        XCTAssertNil(ConfigBackup(config: next).data.feeds)
     }
 
     func testBackupValidationAndConflictAreAtomic() throws {

@@ -3,20 +3,20 @@ import UIKit
 import FlyxMeshKit
 
 enum FlyxTheme {
-    static let canvas = adaptive(0xF5F6F8, 0x181B21)
-    static let surface = adaptive(0xFCFCFD, 0x232831)
-    static let inset = adaptive(0xF1F3F6, 0x1B2028)
-    static let raised = adaptive(0xFFFFFF, 0x2B303A)
-    static let textPrimary = adaptive(0x1D2634, 0xE9EDF5)
-    static let textMuted = adaptive(0x515E70, 0xAFBACC)
-    static let hairline = adaptive(0xD9DFE7, 0x3A4350)
-    static let accent = adaptive(0x2855B3, 0xA6BCFF)
+    static let canvas = adaptive(0xF4F6FA, 0x121820)
+    static let surface = adaptive(0xFFFFFF, 0x1D2531)
+    static let inset = adaptive(0xEBEFF6, 0x141B25)
+    static let raised = adaptive(0xFFFFFF, 0x242E3B)
+    static let textPrimary = adaptive(0x182438, 0xE9EDF5)
+    static let textMuted = adaptive(0x526179, 0xAFBACC)
+    static let hairline = adaptive(0xDCE2EC, 0x333F4E)
+    static let accent = adaptive(0x2556C6, 0xA6BCFF)
     static let onAccent = adaptive(0xFFFFFF, 0x18264C)
     static let good = adaptive(0x18714A, 0x84D7AC)
     static let amber = adaptive(0x7E590A, 0xE7C579)
     static let orange = adaptive(0x99501B, 0xF0AB7C)
     static let bad = adaptive(0xA12C3D, 0xF6A1AE)
-    static let radius: CGFloat = 14
+    static let radius: CGFloat = 18
     static let pageGutter: CGFloat = 16
     static let touchHeight: CGFloat = 44
 
@@ -180,15 +180,6 @@ extension TunnelSnapshot.State {
 }
 
 extension LogLevel {
-    var title: String {
-        switch self {
-        case .debug: "调试"
-        case .info: "信息"
-        case .warning: "警告"
-        case .error: "错误"
-        }
-    }
-
     var tone: Color {
         switch self {
         case .debug: FlyxTheme.textMuted

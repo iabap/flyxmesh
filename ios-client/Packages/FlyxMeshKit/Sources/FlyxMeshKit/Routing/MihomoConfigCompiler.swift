@@ -43,8 +43,11 @@ public enum MihomoConfigCompiler {
         var profileTags: [String: String] = [:]
         let compatible = config.profiles(for: .mihomo, overriding: feed).filter { $0.feed == (feed?.id ?? "") }
         if clashYAML != nil {
+            let indexByName = Dictionary(proxies.indices.compactMap { i in
+                proxies[i]["name"]?.string.map { ($0, i) }
+            }, uniquingKeysWith: { first, _ in first })
             for profile in compatible where profile.source == "clash" {
-                guard let index = proxies.firstIndex(where: { $0["name"]?.string == profile.name }) else { continue }
+                guard let index = indexByName[profile.name] else { continue }
                 if !profile.upstreamIP.isEmpty { proxies[index] = try pinnedProxy(proxies[index], profile: profile) }
                 profileTags[profile.id] = profile.name
             }
@@ -199,16 +202,40 @@ public enum MihomoConfigCompiler {
     }
 
     public static func singleProxyYAML(profile: ProxyProfile, clashYAML: Data? = nil) throws -> String {
-        var proxy: Node
-        if let clashYAML, let original = try read(clashYAML)["proxies"]?.array().first(where: { candidate in
-            candidate["name"]?.string == profile.name && (profile.source == "clash" ||
-                candidate["server"]?.string.map(canonicalHost) == profile.host && candidate["port"]?.int == profile.port)
-        }) {
-            proxy = profile.upstreamIP.isEmpty ? original : try pinnedProxy(original, profile: profile)
-        } else {
-            proxy = try synthesized(profile, name: profile.name)
+        try DiagnosticSource(clashYAML: clashYAML).yaml(for: profile)
+    }
+
+    /// Keep Yams nodes inside the diagnostic actor. Repeated single-node tests
+    /// should not decode and scan a multi-megabyte subscription for each row.
+    public struct DiagnosticSource {
+        private let byName: [String: Node]
+        private let hasDocument: Bool
+
+        public init(clashYAML: Data?) throws {
+            hasDocument = clashYAML != nil
+            let proxies = try clashYAML.map(read)?["proxies"]?.array() ?? []
+            byName = Dictionary(proxies.compactMap { row in
+                row["name"]?.string.map { ($0, row) }
+            }, uniquingKeysWith: { first, _ in first })
         }
-        return try serialize(node: ["proxies": [proxy]])
+
+        public func yaml(for profile: ProxyProfile) throws -> String {
+            let proxy: Node
+            if hasDocument, profile.source == "clash" {
+                guard let original = byName[profile.name],
+                      original["server"]?.string.map(canonicalHost) == canonicalHost(profile.host),
+                      original["port"]?.int == profile.port else {
+                    throw FlyxMeshError.invalid("订阅中的节点已变化，请更新后重试。")
+                }
+                proxy = profile.upstreamIP.isEmpty ? original : try pinnedProxy(original, profile: profile)
+            } else {
+                proxy = try synthesized(profile, name: profile.name)
+            }
+            guard profile.isStandalone, proxy["dialer-proxy"] == nil else {
+                throw FlyxMeshError.invalid("此节点依赖中转，请连接对应订阅后测速。")
+            }
+            return try serialize(node: ["proxies": [proxy]])
+        }
     }
 
     private static func pinnedProxy(_ original: Node, profile input: ProxyProfile) throws -> Node {

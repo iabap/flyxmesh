@@ -5,11 +5,32 @@ import java.net.URI
 import java.net.URLDecoder
 
 object ShareURIParser {
+    internal class SubscriptionAddress : IllegalArgumentException("内容中含有订阅地址，请到「订阅」页添加，或移除地址后重新预览。")
+    private val signedFields = setOf("token", "access_token", "access-token", "signature", "sig", "key",
+        "api_key", "api-key", "apikey", "x-amz-signature")
+
+    internal fun isSubscription(line: String): Boolean {
+        if (!line.startsWith("https://", true) && !line.startsWith("http://", true)) return false
+        val url = line.substringBefore('#')
+        val path = url.substringBefore('?').substringAfter("://").substringAfter('/', "")
+        return path.isNotEmpty() || url.substringAfter('?', "").splitToSequence('&').any {
+            runCatching { decode(it.substringBefore('=')).lowercase() }.getOrNull() in signedFields
+        }
+    }
+
     private val schemes = setOf("vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "anytls", "tuic", "http", "https", "socks", "socks5")
+
+    private fun decoded(document: String): String {
+        val text = document.trim().trimStart('\uFEFF')
+        return if ("://" in text) text else runCatching { unbase64(text) }.getOrDefault(text)
+    }
+
+    internal fun lines(document: String) = decoded(document).lineSequence().map { it.trim().trimStart('\uFEFF') }
+        .filter { it.isNotEmpty() && !it.startsWith('#') }
 
     fun parseList(document: String, flyx: Boolean = false): List<ProxyProfile> {
         val text = document.trim().trimStart('\uFEFF')
-        val decoded = if ("://" in text) text else runCatching { unbase64(text) }.getOrDefault(text)
+        val decoded = decoded(text)
         val lines = decoded.lineSequence().map(String::trim).filter(String::isNotEmpty)
         val profiles = lines.filterNot { it.startsWith('#') }.mapNotNull { runCatching { parse(it) }.getOrNull() }
             .distinctBy { it.id }.toList()
@@ -33,6 +54,7 @@ object ShareURIParser {
         require(link.length in 5..16384 && link.none { it.isISOControl() }) { "无效的分享链接" }
         val scheme = link.substringBefore("://").lowercase()
         require(scheme in schemes) { "不支持的分享协议" }
+        if (isSubscription(link)) throw SubscriptionAddress()
         val body = link.substringAfter("://")
         if (scheme == "vmess" && '@' !in body.substringBefore('?')) return vmess(body, link)
         val cleaned = if (scheme == "ss") normalizeSS(body) else body

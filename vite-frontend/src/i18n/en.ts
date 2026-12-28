@@ -516,8 +516,8 @@ export const EN_DICT: Record<string, string> = {
   与预演一致: "Matches the preview",
   "与预演不同，请检查运行模式、订阅更新时间和本地覆盖规则。":
     "Different from the preview. Check the mode, last subscription update and local overrides.",
-  "也可在输入框粘贴桌面端的分流诊断摘要。仅将域名发送给面板预演。":
-    "You can paste a desktop routing summary here. Only its domain goes to the panel.",
+  "也可粘贴 FlyxMesh 客户端的分流摘要。摘要中仅域名或 IP 会发送给面板预演。":
+    "You can paste a routing summary from FlyxMesh. Only the domain or IP from the summary is sent to the panel for preview.",
   "仅 IPv4": "IPv4 only",
   "需要带 Tailscale 支持的 sing-box 1.14+。首次在设备上登录，面板不保存密钥。":
     "Requires sing-box 1.14+ with Tailscale support. Sign in on the device. The panel stores no key.",
@@ -598,8 +598,8 @@ export const EN_DICT: Record<string, string> = {
   规则库出口: "Rule list target",
   规则库已更新: "Rule list updated",
   规则库缺失: "Rule list missing",
-  "请粘贴桌面端复制的分流诊断摘要。":
-    "Paste a routing summary copied from the desktop client.",
+  "请粘贴 FlyxMesh 客户端复制的分流摘要。":
+    "Paste a routing summary copied from FlyxMesh.",
   请选择已下载的名单: "Select a downloaded list",
   运行平台: "Platform",
   "还没有共享方案。可以先创建一套国内直连规则，供手机和电脑共同使用。":

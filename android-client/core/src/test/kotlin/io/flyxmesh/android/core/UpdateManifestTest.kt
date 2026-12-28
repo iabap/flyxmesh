@@ -9,6 +9,54 @@ import java.time.Instant
 
 class UpdateManifestTest {
     @Test
+    fun consistentReleaseOrdering() {
+        with(UpdateManifestParser) {
+            listOf(
+                Triple(" 1.2.3 ", "v1.2.3+build.2", 0),
+                Triple("1.2.3-rc2", "1.2.3-rc10", -1),
+                Triple("1.2.3-beta02.4", "1.2.3-beta.2.4", 0),
+                Triple("1.2.3-beta.10", "1.2.3-beta.2", 1),
+                Triple("1.2.3-alpha", "1.2.3-alpha.1", -1),
+                Triple("1.2.3-1", "1.2.3-rc.1", -1),
+                Triple("1.2.3", "1.2.3-rc1", 1),
+                Triple("1.999999999999999999999.2", "1.10.0", 1)
+            ).forEach { (a, b, expected) ->
+                assertEquals(a, expected, compareVersion(a, b))
+                assertEquals(b, -expected, compareVersion(b, a))
+            }
+            for (bad in listOf("", "dev", "v", "1.0", "1.0.0?", "1.0.0-", "1.0.0-rc..2", "1.0.0+", "-1.0.0", "1.0.0+😃")) {
+                assertFalse(bad, isValidVersion(bad))
+                assertFalse(isNewer(bad, 4, "1.2.3", 5))
+                assertFalse(isNewer("1.0.0", 4, bad, 5))
+            }
+            assertFalse(isNewer("2.0.0", 1, "1.0.0", 2))
+            assertTrue(isNewer("2.0.0", 1, "v2.0.0", 2))
+        }
+    }
+
+    @Test
+    fun malformedLinksAndOtherEditionsAreIgnored() {
+        with(UpdateManifestParser) {
+            val manifest = """{"android":{"version":" v2.1.0 ","release_url":"file:///private","assets":{"universal":{"url":"https://github.com/test/u.apk","size":9}}}}"""
+            val info = parseAndroidManifest(manifest, false, "arm64")!!
+            assertEquals("v2.1.0", info.version)
+            assertEquals(DEFAULT_RELEASES_PAGE, info.releaseUrl)
+            assertEquals(null, info.downloadUrl)
+            assertEquals("https://github.com/test/u.apk", parseAndroidManifest(manifest, true, "arm64")?.downloadUrl)
+            val releases = """[null,{"tag_name":[]},{"tag_name":"android-v2.1.0","html_url":"http://example.org","assets":[null,{"name":"wrong-arm64.apk","browser_download_url":"https://github.com/test/wrong.apk"},{"name":"FlyxMesh-android-v2.1.0-universal.apk","browser_download_url":"https://github.com/test/u.apk"}]}]"""
+            val latest = parseGitHubAndroidReleases(releases, true, "arm64")!!
+            assertEquals(DEFAULT_RELEASES_PAGE, latest.releaseUrl)
+            assertEquals("https://github.com/test/u.apk", latest.downloadUrl)
+            val origin = "https://updates.example.org:8443/manifest"
+            assertTrue(isTrustedDownloadUrl(origin, origin))
+            for (bad in listOf("https://updates.example.org/file", "https://github.com:444/file", "https://x@github.com/file",
+                "https://github.com/test#private", "https://githubusercontent.com.example.org/file")) {
+                assertFalse(bad, isTrustedDownloadUrl(bad, origin))
+            }
+        }
+    }
+
+    @Test
     fun staleManifestChoosesOnlyANewerStableRelease() {
         val now = Instant.parse("2026-07-01T12:00:00Z")
         val sha = "b".repeat(64)

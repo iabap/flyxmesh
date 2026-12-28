@@ -81,6 +81,95 @@ func TestDynamicClashPolicyGroups(t *testing.T) {
 	}
 }
 
+func TestFavoriteNodeIsolationAndPersistence(t *testing.T) {
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
+	for _, name := range []string{"A", "B"} {
+		if err := a.action("save-profile", actionInput{Profile: Profile{Name: name, Host: "proxy.example.test", Port: 443}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := ""
+	input := actionInput{ID: a.cfg.Profiles[1].ID, FeedID: &source, Engine: "https", Enabled: true}
+	toggle := func() {
+		t.Helper()
+		if err := a.action("favorite-node", input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	active, revision := a.cfg.Active, a.siteRevision
+	before := a.cfg
+	toggle()
+	toggle()
+	if a.cfg.Active != active || a.siteRevision != revision || len(before.SourceStates[""].Favorites) != 0 {
+		t.Fatal("favoriting changed routing or an earlier snapshot")
+	}
+	if err := a.action("select", actionInput{ID: input.ID}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := loadConfig(a.path)
+	if err != nil || !slices.Equal(saved.SourceStates[""].Favorites["https"], []string{input.ID}) {
+		t.Fatalf("favorite lost or duplicated after selection: %v, %v", saved.SourceStates, err)
+	}
+	for _, bad := range []actionInput{
+		{ID: input.ID, Engine: "https"},
+		{ID: input.ID, FeedID: &source, Engine: "xray"},
+		{ID: "absent", FeedID: &source, Engine: "https", Enabled: true},
+	} {
+		if err := a.action("favorite-node", bad); err == nil {
+			t.Fatalf("invalid request accepted: %+v", bad)
+		}
+	}
+	input.Enabled = false
+	before = a.cfg
+	path := a.path
+	a.path = t.TempDir()
+	if err := a.action("favorite-node", input); err == nil || len(a.cfg.SourceStates[""].Favorites["https"]) != 1 {
+		t.Fatal("failed save changed favorites")
+	}
+	a.path = path
+	toggle()
+	if len(a.cfg.SourceStates[""].Favorites) != 0 || len(before.SourceStates[""].Favorites["https"]) != 1 {
+		t.Fatal("removing a favorite mutated the original list or left a stale key")
+	}
+	input.Enabled = true
+	toggle()
+	if err := a.action("delete-profile", input); err != nil || len(a.cfg.SourceStates[""].Favorites) != 0 {
+		t.Fatalf("profile deletion did not clear its favorite: %v", err)
+	}
+}
+
+func TestFavoriteOfflinePolicyNode(t *testing.T) {
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
+	feed := Feed{ID: uniqueID(), Name: "A"}
+	if err := a.saveFeed(feed, feedBodies{yaml: []byte(dynamicClashProfile)}, nil, true, false); err != nil {
+		t.Fatal(err)
+	}
+	a.cfg.Engine = "mihomo"
+	input := actionInput{ID: "JP Tokyo", Engine: "mihomo", FeedID: &feed.ID, Enabled: true}
+	if err := a.action("favorite-node", input); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"Secondary", "DIRECT", "absent"} {
+		input.ID = id
+		if err := a.action("favorite-node", input); err == nil {
+			t.Errorf("non-node %q accepted", id)
+		}
+	}
+	source := ""
+	input.FeedID = &source
+	input.ID = "US Seattle"
+	if err := a.action("favorite-node", input); err == nil {
+		t.Fatal("request for old source accepted")
+	}
+	a.cfg.switchSource("")
+	a.cfg.switchSource(feed.ID)
+	state := a.cfg.SourceStates[feed.ID]
+	if !slices.Equal(state.Favorites["mihomo"], []string{"JP Tokyo"}) ||
+		len(state.Favorites["singbox"]) != 0 || len(a.cfg.SourceStates[""].Favorites) != 0 {
+		t.Fatalf("favorite not scoped: %+v", a.cfg.SourceStates)
+	}
+}
+
 func TestSubscriptionSourceMemory(t *testing.T) {
 	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
 	first, second := uniqueID(), uniqueID()

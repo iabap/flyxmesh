@@ -89,9 +89,12 @@ func TestCheckUpdatesUsesManifestAndSetsCanInstall(t *testing.T) {
 	}
 
 	dest := filepath.Join(t.TempDir(), "downloaded.zip")
-	actualSHA, err := a.downloadUpdateArchive(updateHTTPClient(0, 5*1e9), got.DownloadURL, dest, got.Latest, got.Size)
+	actualSHA, size, err := downloadArchive(t.Context(), updateHTTPClient(0, 5*1e9), got.DownloadURL, dest, got.Size, nil)
 	if err != nil {
 		t.Fatalf("downloadUpdateArchive across redirect failed: %v", err)
+	}
+	if size != got.Size {
+		t.Fatalf("downloaded size = %d, want %d", size, got.Size)
 	}
 	if actualSHA != shaHex {
 		t.Fatalf("downloaded sha = %s, want %s", actualSHA, shaHex)
@@ -103,7 +106,7 @@ func TestExtractZipSafeRejectsZipSlip(t *testing.T) {
 	goodZip := filepath.Join(dir, "good.zip")
 	writeTestZip(t, goodZip, map[string]string{"FlyxMesh/FlyxMesh.exe": "hello"})
 	extractGood := filepath.Join(dir, "out-good")
-	if err := extractZipSafe(goodZip, extractGood); err != nil {
+	if err := extractUpdateArchive(t.Context(), goodZip, extractGood); err != nil {
 		t.Fatalf("valid zip failed: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(extractGood, "FlyxMesh", "FlyxMesh.exe"))
@@ -113,7 +116,7 @@ func TestExtractZipSafeRejectsZipSlip(t *testing.T) {
 
 	badZip := filepath.Join(dir, "bad.zip")
 	writeTestZip(t, badZip, map[string]string{"../escape.txt": "pwn"})
-	if err := extractZipSafe(badZip, filepath.Join(dir, "out-bad")); err == nil || !strings.Contains(err.Error(), "非法路径") {
+	if err := extractUpdateArchive(t.Context(), badZip, filepath.Join(dir, "out-bad")); err == nil || !strings.Contains(err.Error(), "非法路径") {
 		t.Fatalf("expected zip-slip error, got: %v", err)
 	}
 }

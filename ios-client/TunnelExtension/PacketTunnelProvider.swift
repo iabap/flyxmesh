@@ -86,7 +86,20 @@ private actor PacketTunnelRuntime {
 
     private weak var provider: PacketTunnelProvider?
     private var shared: SharedStore?
-    private var config = AppConfig()
+    private var configRevision = UUID()
+    private var probeCatalog: ActiveNodeCatalog?
+    private func currentProbeCatalog() -> ActiveNodeCatalog {
+        if let probeCatalog { return probeCatalog }
+        let next = ActiveNodeCatalog(config: config)
+        probeCatalog = next
+        return next
+    }
+    private var config = AppConfig() {
+        didSet {
+            configRevision = UUID()
+            probeCatalog = nil
+        }
+    }
     private var snapshot = TunnelSnapshot()
     private let logs = LogStore()
     private var session: EngineSession?
@@ -94,8 +107,7 @@ private actor PacketTunnelRuntime {
     private var lastWidgetReload = ContinuousClock.now
     private var widgetTotals = TrafficMeter.Totals()
     private var widgetRates = TrafficMeter.Totals()
-    private var lastEngineTotals = TrafficMeter.Totals()
-    private var lastEngineSample: ContinuousClock.Instant?
+    private var engineTraffic = EngineTraffic()
     private var lastPolicyRefresh: ContinuousClock.Instant?
     private var liveGroupOverrides: [String: String] = [:]
     private var activeHTTPPort: UInt16?
@@ -134,8 +146,7 @@ private actor PacketTunnelRuntime {
                 }
             }
             config = try shared.loadConfig()
-            lastEngineTotals = .init()
-            lastEngineSample = nil
+            engineTraffic.resetCounters()
             userNodeBeforeFailover = nil
             snapshot = TunnelSnapshot(state: .starting, engine: config.engine, mode: config.mode)
             persist()
@@ -167,12 +178,14 @@ private actor PacketTunnelRuntime {
         // never get stuck on "已连接" if iOS terminates the extension during deactivation.
         snapshot.state = .stopped
         snapshot.localProxyPort = nil
+        snapshot.localSOCKSPort = nil
         snapshot.startedAt = nil
         snapshot.samples = []
         persist(reloadWidgets: true)
         await deactivate()
         snapshot.state = .stopped
         snapshot.localProxyPort = nil
+        snapshot.localSOCKSPort = nil
         snapshot.startedAt = nil
         snapshot.samples = []
         persist(reloadWidgets: true)
@@ -192,6 +205,8 @@ private actor PacketTunnelRuntime {
                 response.connections = Array(connections.prefix(min(request.limit ?? 80, 100)))
             case .logs:
                 response.logs = Array(logs.entries.suffix(min(request.limit ?? 100, 150)))
+            case .clearLogs:
+                if let cutoff = request.logCutoff { logs.clear(through: cutoff) }
             case .reloadConfig, .switchNode, .setMode:
                 guard let shared, snapshot.state == .running else {
                     throw FlyxMeshError.unavailable("隧道尚未连接。")
@@ -253,9 +268,10 @@ private actor PacketTunnelRuntime {
 
     func testDelay(_ request: TunnelIPC.Request) async -> Data? {
         var response = TunnelIPC.Response(id: request.id)
-        guard snapshot.state == .running, let session, let telemetry = session.telemetry,
+        let revision = configRevision
+        guard snapshot.state == .running, config.engine == .mihomo, let session, let telemetry = session.telemetry,
               let tags = session.compiled?.proxyTags,
-              let url = request.testURL.flatMap(URL.init(string:)), let timeout = request.timeoutMS else {
+              let text = request.testURL, let url = try? DelayTarget(text).url, let timeout = request.timeoutMS else {
             return try? response.encoded()
         }
         let tag: String?
@@ -268,7 +284,9 @@ private actor PacketTunnelRuntime {
             nodeID = matches.count == 1 ? matches.first?.id : nil
             tag = nodeID.flatMap { tags[$0] }
         }
-        guard let nodeID, let tag else { return try? response.encoded() }
+        guard let nodeID, let tag, let token = request.probeToken,
+              let profile = currentProbeCatalog().node(id: nodeID),
+              currentProbeCatalog().probeToken(for: profile) == token else { return try? response.encoded() }
 
         do {
             response.delayMS = try await telemetry.delay(outbound: tag, url: url, timeoutMS: timeout)
@@ -277,7 +295,7 @@ private actor PacketTunnelRuntime {
         } catch {
             response.error = LogStore.redact(error.localizedDescription)
         }
-        guard snapshot.state == .running, self.session?.telemetry === telemetry,
+        guard revision == configRevision, snapshot.state == .running, self.session?.telemetry === telemetry,
               self.session?.compiled?.proxyTags[nodeID] == tag else {
             return try? TunnelIPC.Response(id: request.id).encoded()
         }
@@ -359,9 +377,9 @@ private actor PacketTunnelRuntime {
                 let needsRestart = current != compiled || interrupt
                 do {
                     if needsRestart {
-                        if let totals = XrayRuntime.readTraffic() { recordEngineTraffic(totals) }
+                        engineTraffic.record(XrayRuntime.readTraffic(), into: &snapshot)
                         try XrayRuntime.start(json: compiled.data)
-                        lastEngineTotals = .init()
+                        engineTraffic.resetCounters()
                     }
                     if bypassChanged, let port = snapshot.localProxyPort {
                         try await updateProxySettings(port: port, config: next)
@@ -370,7 +388,7 @@ private actor PacketTunnelRuntime {
                     do {
                         if needsRestart {
                             try XrayRuntime.start(json: current.data)
-                            lastEngineTotals = .init()
+                            engineTraffic.resetCounters()
                         }
                         if bypassChanged, let port = snapshot.localProxyPort {
                             try await updateProxySettings(port: port, config: previous)
@@ -427,19 +445,16 @@ private actor PacketTunnelRuntime {
         do {
             try await activate(next)
             liveGroupOverrides = [:]
-            snapshot.totals = .init()
-            snapshot.samples = []
+            snapshot.clearTraffic()
             connections = []
             snapshot.startedAt = Date()
-            lastEngineTotals = .init()
-            lastEngineSample = nil
+            engineTraffic.resetCounters()
         } catch {
             await deactivate()
             do {
                 try await activate(config, compiled: previous.compiled, telemetry: previous.telemetry)
                 if let telemetry = previous.telemetry { try await restoreLiveGroupOverrides(using: telemetry) }
-                lastEngineTotals = .init()
-                lastEngineSample = nil
+                engineTraffic.resetCounters()
                 snapshot.state = .running
                 persist()
             } catch let recoveryError { fail(recoveryError) }
@@ -528,6 +543,7 @@ private actor PacketTunnelRuntime {
             try await updateProxySettings(port: boundPort, config: config)
         }
         snapshot.localProxyPort = boundPort
+        snapshot.localSOCKSPort = config.engine == .xray ? socksPort : nil
         describe(config)
     }
 
@@ -544,6 +560,7 @@ private actor PacketTunnelRuntime {
         activeHTTPPort = nil
         activeSOCKSPort = nil
         snapshot.localProxyPort = nil
+        snapshot.localSOCKSPort = nil
     }
 
     private func describe(_ config: AppConfig) {
@@ -564,7 +581,7 @@ private actor PacketTunnelRuntime {
         guard let feed = config.activeFeed else {
             return nil
         }
-        return try shared?.loadFeedBody(feedID: feed.id, format: format)
+        return try shared?.loadFeedBody(for: feed, format: format)
     }
 
     private func effectivePorts(_ config: AppConfig) -> AppConfig {
@@ -676,11 +693,11 @@ private actor PacketTunnelRuntime {
         }
         healthTask?.cancel()
         healthTask = Task { [weak self] in
-            var failedID: String?
+            var failedRevision: UUID?
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(30)) }
                 catch { break }
-                failedID = await self?.checkFailover(previousFailure: failedID)
+                failedRevision = await self?.checkFailover(previousFailure: failedRevision)
             }
         }
     }
@@ -697,23 +714,32 @@ private actor PacketTunnelRuntime {
                 return
             }
             snapshot.totals = proxy.trafficMeter.totals
-            snapshot.samples = proxy.trafficMeter.samples
+            snapshot.samples = proxy.trafficMeter.completedSamples
+            snapshot.trafficMeasuredAt = Date()
             let latest = Array(proxy.trafficMeter.recentConnections.prefix(100))
             let known = Set(connections.map(\.id))
             for record in latest where !known.contains(record.id) {
                 if let error = record.error { logs.log(.warning, "\(record.host) · \(error)") }
             }
             connections = latest
-        } else if let clash = session?.telemetry, let status = await clash.read(), session?.telemetry === clash, snapshot.state == .running {
-            recordEngineTraffic(.init(uploadedBytes: status.uploadTotal, downloadedBytes: status.downloadTotal))
+        } else if let clash = session?.telemetry {
+            let revision = configRevision
+            let reading = await clash.read()
+            guard session?.telemetry === clash, snapshot.state == .running, revision == configRevision else { return }
+            guard let status = reading else {
+                engineTraffic.record(nil, into: &snapshot)
+                persist()
+                return
+            }
+            engineTraffic.record(.init(uploadedBytes: status.uploadTotal, downloadedBytes: status.downloadTotal), into: &snapshot)
             let engine = RuleEngine(config: config)
             let actions = session?.compiled?.actions ?? [:]
             let live = status.records.compactMap { $0.record(engine: engine, actions: actions, mihomo: config.engine == .mihomo) }
             let open = Set(live.map(\.id))
             connections = Array((live + connections.filter { !open.contains($0.id) })
                 .sorted { $0.date > $1.date }.prefix(100))
-        } else if case .xray = session, let totals = XrayRuntime.readTraffic() {
-            recordEngineTraffic(totals)
+        } else if case .xray = session {
+            engineTraffic.record(XrayRuntime.readTraffic(), into: &snapshot)
             connections = XrayRuntime.recentConnections(config: config)
         }
         await refreshAutomaticGroups()
@@ -746,86 +772,94 @@ private actor PacketTunnelRuntime {
         describe(current)
     }
 
-    private func recordEngineTraffic(_ current: TrafficMeter.Totals) {
-        let now = ContinuousClock.now
-        let elapsed = lastEngineSample.map { $0.duration(to: now).components }
-        let seconds = elapsed.map { max(1, Double($0.seconds) + Double($0.attoseconds) / 1e18) } ?? 1
-        // A controller can restart its counters on reload. The session total stays cumulative.
-        let up = current.uploadedBytes >= lastEngineTotals.uploadedBytes
-            ? current.uploadedBytes - lastEngineTotals.uploadedBytes : current.uploadedBytes
-        let down = current.downloadedBytes >= lastEngineTotals.downloadedBytes
-            ? current.downloadedBytes - lastEngineTotals.downloadedBytes : current.downloadedBytes
-        lastEngineSample = now
-        lastEngineTotals = current
-        snapshot.totals = .init(uploadedBytes: snapshot.totals.uploadedBytes + up,
-                                downloadedBytes: snapshot.totals.downloadedBytes + down)
-        snapshot.samples.append(.init(date: .now, uploadedBytes: Int64(Double(up) / seconds),
-                                      downloadedBytes: Int64(Double(down) / seconds)))
-        if snapshot.samples.count > 120 { snapshot.samples.removeFirst(snapshot.samples.count - 120) }
+    private func mayProbe(_ revision: UUID) -> Bool {
+        configRevision == revision && snapshot.state == .running && config.autoFailover
     }
 
-    private func checkFailover(previousFailure: String?) async -> String? {
-        guard snapshot.state == .running, config.autoFailover, config.mode != .direct,
-              config.activePolicyGroups.isEmpty, let active = config.activeProfile else {
-            return nil
-        }
-        let saved = config
-        let url = URL(string: config.delayTestURL).flatMap { $0.host != nil ? $0 : nil } ?? DelayTestPreset.gstatic.url!
+    private func checkFailover(previousFailure: UUID?) async -> UUID? {
+        let revision = configRevision
+        guard mayProbe(revision) else { return nil }
+        let engine = config.engine
         let telemetry = session?.telemetry
         let tags = session?.compiled?.proxyTags ?? [:]
         let service = DiagnosticsService()
-        let health = await Self.reachable(active, url: url, service: service, telemetry: telemetry, tag: tags[active.id])
-        guard !Task.isCancelled, config == saved else { return nil }
-        guard health == false else { return nil }
-        guard previousFailure == active.id else { return active.id }
-        let candidates = saved.activeProfiles.filter {
-            $0.id != active.id && (Self.directlyTestable($0) || tags[$0.id] != nil)
-        }.sorted { ($0.feed == active.feed ? 0 : 1, $0.name) < ($1.feed == active.feed ? 0 : 1, $1.name) }
-        for node in candidates.prefix(4) {
-            let health = await Self.reachable(node, url: url, service: service, telemetry: telemetry, tag: tags[node.id])
-            guard !Task.isCancelled, config == saved else { return nil }
-            if health == true {
-                var next = saved
-                next.active = node.id
-                let updated = next
-                enqueue { [weak self] in await self?.applyFailover(updated, ifCurrent: saved) }
-                return nil
+        let catalog = currentProbeCatalog()
+        let plan = FailoverPlan(catalog: catalog) { node in
+            switch engine {
+            case .https: FailoverPlan.directlyTestable(node)
+            case .xray: true
+            case .singbox: FlyxCoreAvailability.hasSingboxDiagnostics
+            case .mihomo: telemetry != nil && tags[node.id] != nil
             }
         }
-        return active.id
+        let outcome = await plan.evaluate(afterFailure: previousFailure == revision) { [weak self] node, url in
+            guard let self, await self.mayProbe(revision) else { return nil }
+            return await Self.reachable(node, engine: engine, catalog: catalog, url: url, service: service,
+                                        telemetry: telemetry, tag: tags[node.id])
+        }
+        guard !Task.isCancelled, mayProbe(revision) else { return nil }
+        switch outcome {
+        case .reset: return nil
+        case .failed: return revision
+        case .use(let node):
+            enqueue { [weak self] in await self?.applyFailover(node, ifCurrent: revision) }
+            return nil
+        }
     }
 
-    private static func reachable(_ node: ProxyProfile, url: URL, service: DiagnosticsService,
+    private static func reachable(_ node: ProxyProfile, engine: ProxyEngine, catalog: ActiveNodeCatalog, url: URL, service: DiagnosticsService,
                                   telemetry: ClashTelemetry?, tag: String?) async -> Bool? {
-        if let telemetry, let tag {
+        if engine == .mihomo {
+            guard let telemetry, let tag else { return nil }
             do {
-                if try await telemetry.delay(outbound: tag, url: url, timeoutMS: 5000) != nil { return true }
+                return try await telemetry.delay(outbound: tag, url: url, timeoutMS: 5000).map { $0 > 0 }
             } catch let error as FlyxMeshError {
                 if case .unavailable = error { return false }
+                return nil
             } catch { return nil }
         }
-        if directlyTestable(node) {
+        if engine == .https {
             let result = await service.testNodeLatency(profile: node, delayTestURL: url, timeout: 5)
-            if result.error == nil { return true }
-            return result.latencyMS == nil ? false : nil
+            return result.error == nil
         }
-        return nil
+        guard !Task.isCancelled else { return nil }
+        do {
+            let proxy = try await Task.detached(priority: .utility) {
+                if engine == .singbox {
+                    let data = try SingboxConfigCompiler.diagnosticOutbounds(for: node, catalog: catalog)
+                    return try SingboxDiagnostics.startDiagnosticProxy(outboundsJSON: data)
+                }
+                return try XrayRuntime.startDiagnosticProxy(json: XrayConfigCompiler.singleNodeConfig(profile: node))
+            }.value
+            defer { proxy.close() }
+            let rawPort = engine == .singbox ? proxy.port(tag: "proxy") : proxy.port
+            guard let rawPort, let port = UInt16(exactly: rawPort), port > 0, !Task.isCancelled else { return nil }
+            let result = await DiagnosticsService(nodeProxy: { _ in port })
+                .testNodeLatency(profile: node, delayTestURL: url, timeout: 5)
+            return result.error == nil
+        } catch { return nil }
     }
 
-    private static func directlyTestable(_ node: ProxyProfile) -> Bool {
-        ["https", "http", "socks", "socks5"].contains(node.protocolName)
-    }
-
-    private func applyFailover(_ next: AppConfig, ifCurrent current: AppConfig) async {
-        guard config == current, snapshot.state == .running else { return }
+    private func applyFailover(_ node: ProxyProfile, ifCurrent revision: UUID) async {
+        // The app can commit a manual change before its IPC message reaches the
+        // provider. Keep its saved selection distinct from the temporary exit.
+        guard mayProbe(revision), let saved = try? shared?.loadConfig(),
+              saved.autoFailover, saved.active == (userNodeBeforeFailover ?? config.active),
+              saved.engine == config.engine, saved.mode == config.mode, saved.activeFeedID == config.activeFeedID,
+              saved.delayTestURL == config.delayTestURL, saved.activePolicyGroups.isEmpty,
+              saved.activeProfiles == config.activeProfiles else { return }
+        let priorID = config.active
+        var next = config
+        next.active = node.id
         do {
             try await apply(next)
-            if userNodeBeforeFailover == nil { userNodeBeforeFailover = current.active }
+            if userNodeBeforeFailover == nil { userNodeBeforeFailover = priorID }
             logs.log(.warning, "自动故障转移已切换节点")
         } catch { logs.log(.warning, "故障转移失败 · \(error.localizedDescription)") }
     }
 
     private func persist(reloadWidgets: Bool = false) {
+        if snapshot.state == .stopped || snapshot.state == .failed { snapshot.clearTraffic() }
         snapshot.updatedAt = Date()
         let next = (snapshot.state, snapshot.engine, snapshot.mode, snapshot.activeNodeID, snapshot.activeNodeName, snapshot.activeFeedID)
         let stateChanged = widgetState.map { $0 != next } ?? true
@@ -979,6 +1013,7 @@ private final class ClashTelemetry: @unchecked Sendable {
     func delay(outbound: String, url: URL, timeoutMS: Int) async throws -> Int? {
         guard var address = proxyAddress(outbound, suffix: "/delay") else { return nil }
         address.queryItems = [URLQueryItem(name: "url", value: url.absoluteString),
+                              URLQueryItem(name: "expected", value: "204"),
                               URLQueryItem(name: "timeout", value: String(timeoutMS))]
         address.percentEncodedQuery = address.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let endpoint = address.url else { return nil }
@@ -997,6 +1032,17 @@ private final class ClashTelemetry: @unchecked Sendable {
             let message = result?.message ?? "HTTP \(status)"
             throw FlyxMeshError.unavailable("节点延迟测试失败 · \(message)")
         }
+        // The controller returns a nonzero delay even when the expected
+        // status failed. Its per-URL history carries the actual verdict.
+        guard let stateURL = proxyAddress(outbound)?.url else { return nil }
+        let (state, reply) = try await session.data(for: makeRequest(stateURL))
+        struct ProbeState: Decodable {
+            struct Result: Decodable { let alive: Bool }
+            let extra: [String: Result]
+        }
+        guard (reply as? HTTPURLResponse)?.statusCode == 200,
+              let verdict = try? JSONDecoder().decode(ProbeState.self, from: state).extra[url.absoluteString] else { return nil }
+        guard verdict.alive, delay > 0 else { throw FlyxMeshError.unavailable("测速地址未返回 HTTP 204。") }
         return delay
     }
 

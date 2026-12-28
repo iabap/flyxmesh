@@ -18,6 +18,8 @@ import android.service.quicksettings.TileService
 import android.widget.RemoteViews
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import io.flyxmesh.android.core.CountryFlag
 import io.flyxmesh.android.core.RoutingMode
 import kotlinx.coroutines.CoroutineScope
@@ -28,9 +30,18 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
+private fun screenIntent(context: Context, screen: Screen) = Intent(context, MainActivity::class.java).apply {
+    action = Intent.ACTION_VIEW
+    data = "flyxmesh://${screen.route}".toUri()
+}
+
 class VpnPermissionActivity : ComponentActivity() {
     private val prepareVpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == RESULT_OK) requestNotificationsOrConnect() else finish()
+        if (it.resultCode == RESULT_OK) requestNotificationsOrConnect()
+        else {
+            FlyxState.reportVpnPreparationFailure("未获得 VPN 授权，连接未启动。")
+            finish()
+        }
     }
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         connect()
@@ -44,14 +55,24 @@ class VpnPermissionActivity : ComponentActivity() {
             finish()
             return
         }
-        val consent = VpnService.prepare(this)
-        if (consent != null) prepareVpn.launch(consent) else requestNotificationsOrConnect()
+        if (!FlyxState.config.value.canStartRuntime) {
+            startActivity(screenIntent(this, Screen.OVERVIEW))
+            finish()
+            return
+        }
+        try {
+            val consent = VpnService.prepare(this)
+            if (consent != null) prepareVpn.launch(consent) else requestNotificationsOrConnect()
+        } catch (_: RuntimeException) {
+            FlyxState.reportVpnPreparationFailure("系统无法打开 VPN 授权，请检查设备的 VPN 设置。")
+            finish()
+        }
     }
 
     private fun requestNotificationsOrConnect() {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
             !getPreferences(MODE_PRIVATE).getBoolean("notifications_requested", false)) {
-            getPreferences(MODE_PRIVATE).edit().putBoolean("notifications_requested", true).apply()
+            getPreferences(MODE_PRIVATE).edit { putBoolean("notifications_requested", true) }
             notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else connect()
     }
@@ -97,32 +118,40 @@ class FlyxQuickTileService : TileService() {
         qsTile?.apply {
             label = "FlyxMesh"
             state = if (snapshot.state == TunnelState.STOPPED) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
-            contentDescription = listOfNotNull(snapshot.state.label, snapshot.activeNodeName).joinToString(" · ")
+            val config = FlyxState.config.value
+            val setup = snapshot.state == TunnelState.STOPPED && !config.canStartRuntime
+            val prompt = if (config.needsInitialSetup) "添加线路" else "检查节点"
+            contentDescription = if (setup) "打开 FlyxMesh $prompt" else listOfNotNull(snapshot.state.label, snapshot.activeNodeName).joinToString(" · ")
             if (Build.VERSION.SDK_INT >= 29) {
-                subtitle = snapshot.activeNodeName?.let(CountryFlag::labeledName)
+                subtitle = if (setup) prompt else snapshot.activeNodeName?.let(CountryFlag::labeledName)
                     ?.takeIf { snapshot.state == TunnelState.RUNNING } ?: snapshot.state.label
             }
             updateTile()
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun toggle() {
         val current = FlyxState.readSnapshot()
         if (current.state != TunnelState.STOPPED) {
             render(current.copy(state = TunnelState.STOPPED))
             FlyxVpnService.stop(this)
-        } else if (VpnService.prepare(this) == null) {
+        } else if (FlyxState.config.value.canStartRuntime && VpnService.prepare(this) == null) {
             // VPN consent is already granted: start the foreground VPN service directly without
             // launching a transparent activity (which OEM ROMs often block in the background).
             render(current.copy(state = TunnelState.STARTING))
             FlyxVpnService.connect(this)
         } else {
-            val activity = Intent(this, VpnPermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val target = if (!FlyxState.config.value.canStartRuntime) screenIntent(this, Screen.OVERVIEW)
+                else Intent(this, VpnPermissionActivity::class.java)
+            val activity = target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (Build.VERSION.SDK_INT >= 34) {
                 startActivityAndCollapse(PendingIntent.getActivity(this, 41, activity,
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-            } else startActivityAndCollapse(activity)
+            } else {
+                // The PendingIntent overload is only available from Android 14.
+                @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated")
+                startActivityAndCollapse(activity)
+            }
         }
     }
 }
@@ -132,22 +161,56 @@ class FlyxStatusWidgetProvider : AppWidgetProvider() {
         val snapshot = FlyxState.readSnapshot()
         val config = FlyxState.config.value
         val connected = snapshot.state == TunnelState.RUNNING
+        val setup = snapshot.state == TunnelState.STOPPED && !config.canStartRuntime
         val node = snapshot.activeNodeName.takeIf { snapshot.state != TunnelState.STOPPED } ?: config.displayedNode()
+        val remaining = config.activeFeed?.meta?.remainingBytes
+        val speed = when {
+            setup && config.needsInitialSetup -> context.getString(R.string.widget_setup_hint)
+            setup -> context.getString(R.string.widget_switch_hint)
+            connected && snapshot.samples.isEmpty() -> context.getString(R.string.widget_collecting)
+            connected -> "↓ ${byteCount(snapshot.speed.download)}/s     ↑ ${byteCount(snapshot.speed.upload)}/s"
+            remaining == 0L -> "流量已用尽"
+            remaining != null -> "剩余 ${byteCount(remaining)}"
+            else -> config.activeFeed?.name ?: "手动节点"
+        }
+        fun open(screen: Screen, code: Int): PendingIntent {
+            val intent = screenIntent(context, screen)
+            return PendingIntent.getActivity(context, code, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
         val views = RemoteViews(context.packageName, R.layout.status_widget).apply {
             setTextViewText(R.id.widget_status, snapshot.state.label)
             setInt(R.id.widget_status, "setBackgroundResource", if (connected) R.drawable.widget_active else R.drawable.widget_pill)
-            setTextViewText(R.id.widget_node, node?.let(CountryFlag::labeledName) ?: "未选择节点")
-            setTextViewText(R.id.widget_speed, "↑ ${byteCount(snapshot.speed.upload)}/s     ↓ ${byteCount(snapshot.speed.download)}/s")
-            setTextViewText(R.id.widget_toggle, if (snapshot.state == TunnelState.STOPPED) "连接" else "断开")
-            val toggleIntent = Intent(context, FlyxStatusWidgetProvider::class.java).setAction(ACTION_TOGGLE)
-            setOnClickPendingIntent(R.id.widget_toggle, PendingIntent.getBroadcast(context, 31, toggleIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-            setOnClickPendingIntent(R.id.widget_title, PendingIntent.getActivity(context, 32,
-                Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            setTextColor(R.id.widget_status, context.getColor(if (connected) R.color.flyx_success else R.color.flyx_accent))
+            val label = when (node) {
+                "DIRECT" -> "直连"
+                "REJECT", "REJECT-DROP" -> "拒绝"
+                null -> context.getString(R.string.widget_no_node)
+                else -> CountryFlag.labeledName(node)
+            }
+            setTextViewText(R.id.widget_node, label)
+            setContentDescription(R.id.widget_node, "$label · 查看节点")
+            setTextViewText(R.id.widget_speed, speed)
+            setContentDescription(R.id.widget_speed, "$speed · ${if (connected || setup) "查看概览" else "管理订阅"}")
+            val overview = open(Screen.OVERVIEW, 32)
+            setTextViewText(R.id.widget_toggle, when {
+                setup -> context.getString(R.string.widget_setup)
+                snapshot.state == TunnelState.STOPPED -> "连接"
+                else -> "断开"
+            })
+            val toggle = if (setup) overview else PendingIntent.getBroadcast(context, 31,
+                Intent(context, FlyxStatusWidgetProvider::class.java).setAction(ACTION_TOGGLE),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            setOnClickPendingIntent(R.id.widget_toggle, toggle)
+            setOnClickPendingIntent(R.id.widget_title, overview)
+            setOnClickPendingIntent(R.id.widget_status, overview)
+            setOnClickPendingIntent(R.id.widget_node, open(Screen.NODES, 36))
+            setOnClickPendingIntent(R.id.widget_speed, if (connected || setup) overview else open(Screen.SUBSCRIPTIONS, 37))
             val controls = mapOf(RoutingMode.RULE to R.id.widget_rule, RoutingMode.GLOBAL to R.id.widget_global,
                 RoutingMode.DIRECT to R.id.widget_direct)
             for ((mode, view) in controls) {
                 setInt(view, "setBackgroundResource", if (config.mode == mode) R.drawable.widget_pill else android.R.color.transparent)
+                setTextColor(view, context.getColor(if (config.mode == mode) R.color.flyx_accent else R.color.flyx_muted))
+                setContentDescription(view, if (config.mode == mode) "${mode.title}，已选中" else "切换到${mode.title}")
                 val change = Intent(context, FlyxStatusWidgetProvider::class.java).setAction(ACTION_MODE).putExtra(EXTRA_MODE, mode.name)
                 setOnClickPendingIntent(view, PendingIntent.getBroadcast(context, 33 + mode.ordinal, change,
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
@@ -177,6 +240,8 @@ class FlyxStatusWidgetProvider : AppWidgetProvider() {
             ACTION_TOGGLE -> {
                 if (FlyxState.readSnapshot().state != TunnelState.STOPPED) {
                     FlyxVpnService.stop(context)
+                } else if (!FlyxState.config.value.canStartRuntime) {
+                    context.startActivity(screenIntent(context, Screen.OVERVIEW).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 } else if (VpnService.prepare(context) == null) {
                     FlyxVpnService.connect(context)
                 } else {

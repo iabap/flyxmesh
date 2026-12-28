@@ -3,25 +3,25 @@ package io.flyxmesh.android
 import android.app.Application
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
-import android.content.Context
 import android.content.Intent
 import android.service.quicksettings.TileService
 import android.util.AtomicFile
+import androidx.core.content.edit
 import io.flyxmesh.android.core.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 
 @Serializable
 enum class TunnelState(val label: String) {
     STOPPED("未连接"), STARTING("连接中"), RUNNING("已连接")
 }
-
-@Serializable
-data class TrafficSample(val upload: Long, val download: Long)
 
 @Serializable
 data class TunnelSnapshot(
@@ -39,17 +39,17 @@ data class TunnelSnapshot(
     val samples: List<TrafficSample> = emptyList(),
     val lastError: String? = null,
     val transport: String? = null,
-    val activeFeedSyncedAt: Double? = null
+    val activeFeedSyncedAt: Double? = null,
+    val localSocksPort: Int? = null
 ) {
     val speed get() = samples.lastOrNull() ?: TrafficSample(0, 0)
     fun matchesRunningConfig(config: AppConfig) =
-        state == TunnelState.RUNNING && engine == config.engine && mode == config.mode && activeFeedID == config.activeFeedID
+        state == TunnelState.RUNNING && engine == config.engine && mode == config.mode &&
+            activeFeedID == config.activeFeedID && activeFeedSyncedAt == config.activeFeed?.syncedAt
 
     fun fresh(now: Long = System.currentTimeMillis()) = if (state != TunnelState.STOPPED &&
-        (now - updatedAt !in 0..45_000)) copy(state = TunnelState.STOPPED, localProxyPort = null, samples = emptyList()) else this
+        (now - updatedAt !in 0..45_000)) copy(state = TunnelState.STOPPED, localProxyPort = null, localSocksPort = null, samples = emptyList()) else this
 }
-
-data class LogEntry(val whenMillis: Long, val level: String, val message: String)
 
 class FlyxApplication : Application() {
     override fun onCreate() {
@@ -61,23 +61,31 @@ class FlyxApplication : Application() {
 
 object FlyxState {
     const val ACTION_STATUS = "io.flyxmesh.android.STATUS_CHANGED"
-    private lateinit var context: Context
+    private lateinit var context: Application
     private lateinit var configFile: AtomicFile
     private lateinit var snapshotFile: AtomicFile
+    private lateinit var documents: SubscriptionDocuments
     private val mutableConfig = MutableStateFlow(AppConfig())
+    private val mutableFavorites = MutableStateFlow<Set<String>>(emptySet())
     private val mutableStatus = MutableStateFlow(TunnelSnapshot())
+    private val trafficSession = TrafficSession()
+    private val mutableLastUsage = MutableStateFlow<SessionUsage?>(null)
     private val mutableConnections = MutableStateFlow<List<ConnectionRecord>>(emptyList())
     private val mutableLogs = MutableStateFlow<List<LogEntry>>(emptyList())
     val config = mutableConfig.asStateFlow()
+    val favorites = mutableFavorites.asStateFlow()
     val status = mutableStatus.asStateFlow()
+    val lastUsage = mutableLastUsage.asStateFlow()
     val connections = mutableConnections.asStateFlow()
     val logs = mutableLogs.asStateFlow()
 
     @Synchronized
-    fun initialize(application: Context) {
-        context = application.applicationContext
+    fun initialize(application: Application) {
+        context = application
+        documents = SubscriptionDocuments(File(context.filesDir, "subscriptions"))
         configFile = AtomicFile(File(context.filesDir, "config.json"))
         snapshotFile = AtomicFile(File(context.filesDir, "tunnel.json"))
+        mutableFavorites.value = preferences.getStringSet("favorites", emptySet()).orEmpty().toSet()
         mutableConfig.value = try {
             flyxJson.decodeFromString<AppConfig>(configFile.readFully().decodeToString()).migrated().enforceFlavor()
         } catch (_: FileNotFoundException) {
@@ -89,47 +97,128 @@ object FlyxState {
         mutableStatus.value = readSnapshot()
     }
 
+    private val preferences get() = context.getSharedPreferences("node_preferences", Application.MODE_PRIVATE)
+
+    internal var nodeDisplay: String
+        get() = preferences.getString("node_display", null).orEmpty()
+        set(value) = preferences.edit { putString("node_display", value) }
+
+    private fun saveFavorites(keys: Set<String>) {
+        if (keys == mutableFavorites.value) return
+        preferences.edit { putStringSet("favorites", keys) }
+        mutableFavorites.value = keys
+    }
+
+    @Synchronized
+    fun toggleFavorite(node: ProxyProfile) {
+        val config = mutableConfig.value
+        if (node.feed != config.activeFeedID.orEmpty() || node !in config.profiles) return
+        val key = node.favoriteKey(config.engine)
+        val keys = mutableFavorites.value
+        saveFavorites(if (key in keys) keys - key else keys + key)
+    }
+
+    @Synchronized
+    fun removeFavorites(removed: List<ProxyProfile>) {
+        val keys = removed.flatMap { node -> ProxyEngine.entries.map { node.favoriteKey(it) } }
+        saveFavorites(mutableFavorites.value - keys.toSet())
+    }
+
     @Synchronized
     fun update(transform: (AppConfig) -> AppConfig): AppConfig {
-        val next = transform(mutableConfig.value).enforceFlavor()
-        if (next != mutableConfig.value) {
-            configFile.write(flyxJson.encodeToString(next))
+        val current = mutableConfig.value
+        val next = transform(current).enforceFlavor().reusingNodesFrom(current)
+        if (next != current) {
+            saveConfig(next)
             mutableConfig.value = next
+            if (mutableStatus.value.state == TunnelState.STOPPED) refreshWidgets()
         }
         return next
     }
 
+    // AtomicFile.finishWrite can log a failed rename and return normally.
+    // For config.json we must know that the new document references are
+    // durable before discarding the previous revision.
+    private fun saveConfig(next: AppConfig) {
+        val bytes = flyxJson.encodeToString(next).encodeToByteArray()
+        val staging = File(context.filesDir, "config.json.stage")
+        try {
+            staging.outputStream().use { stream ->
+                stream.write(bytes)
+                stream.fd.sync()
+            }
+            Files.move(staging.toPath(), configFile.baseFile.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: IOException) {
+            staging.delete()
+            error("无法保存配置，请检查可用空间")
+        }
+    }
+
     @Synchronized
-    fun apply(imported: SubscriptionImport): AppConfig {
+    fun saveLocalImport(plan: LocalImportPlan, activate: Boolean): Boolean {
         val previous = mutableConfig.value
-        val failure = imported.refreshFailure(previous)
-        val next = update {
-            val candidate = imported.apply(it)
-            if (failure == null && candidate.activeFeedID == imported.feed.id && candidate.activeProfiles.isNotEmpty()) {
-                candidate.validateRuntime(imported.bodies[SubscriptionFormat.SINGBOX])
+        val next = plan.applying(previous, activate)
+        val imported = plan.subscription
+        val reload = next.activeFeedID == imported?.feed?.id && plan.compatible > 0
+        if (reload) next.validateRuntime(imported?.bodies?.get(SubscriptionFormat.SINGBOX))
+        var created: File? = null
+        try {
+            if (imported != null) {
+                // Previewed offline feeds have a fresh UUID. Persist their
+                // document before publishing any reference to it.
+                val directory = File(context.filesDir, "subscriptions/${imported.feed.id}")
+                require(!directory.exists() && directory.mkdirs()) { "无法创建订阅目录" }
+                created = directory
+                for ((format, body) in imported.bodies) {
+                    val file = AtomicFile(File(directory, format.key))
+                    file.write(body)
+                    check(file.readFully().decodeToString() == body) { "无法保存离线配置" }
+                }
             }
-            candidate
+            update { next }
+        } catch (failure: Exception) {
+            if (previous === mutableConfig.value) created?.deleteRecursively()
+            throw failure
         }
-        if (failure != null) error(failure)
-        val feedDir = File(context.filesDir, "subscriptions/${imported.feed.id}")
-        if (imported.feed.id.matches(Regex("[a-zA-Z0-9_-]{1,128}")) && (feedDir.isDirectory || feedDir.mkdirs())) {
-            for ((format, body) in imported.bodies) {
-                runCatching { AtomicFile(File(feedDir, format.key)).write(body) }
-                    .onFailure { log("warn", "无法缓存 ${format.label} 订阅") }
-            }
-        }
-        return next
-    }
-
-    fun subscriptionBody(id: String?, format: SubscriptionFormat): String? {
-        if (id == null || !id.matches(Regex("[a-zA-Z0-9_-]{1,128}"))) return null
-        return runCatching { AtomicFile(File(context.filesDir, "subscriptions/$id/${format.key}")).readFully().decodeToString() }.getOrNull()
+        return reload
     }
 
     @Synchronized
-    fun removeFeed(id: String) {
-        update { it.removeFeed(id) }
+    fun apply(imported: SubscriptionImport, expected: SubscriptionFeed?, activateFirst: Boolean): AppConfig {
+        val previous = mutableConfig.value
+        val consistent = if (expected != null) imported.feed.id == expected.id && previous.canSync(expected)
+            else previous.feeds.none { it.id == imported.feed.id || it.url == imported.feed.url }
+        require(consistent) { "订阅已变化，请重新同步" }
+        imported.refreshFailure(previous) { format ->
+            expected != null && documents.contains(expected, format)
+        }?.let { error(it) }
+        var replacements: Map<String, String> = emptyMap()
+        val activate = activateFirst && mutableStatus.value.state == TunnelState.STOPPED
+        val next = documents.publish(imported) { staged ->
+            val candidate = staged.apply(previous, activateOnFirstImport = activate) { ids -> replacements = ids }
+            if (candidate.activeFeedID == staged.feed.id && candidate.activeProfiles.isNotEmpty()) {
+                candidate.validateRuntime(staged.bodies[SubscriptionFormat.SINGBOX])
+            }
+            update { candidate }
+        }
+        // A periodic refresh can run without an Activity or a ViewModel.
+        saveFavorites(remapNodeFavorites(mutableFavorites.value, imported.feed.id, replacements))
+        return next
+    }
+
+    fun subscriptionBody(feed: SubscriptionFeed?, format: SubscriptionFormat): String? {
+        if (feed == null) return null
+        return runCatching { AtomicFile(documents.file(feed, format)).readFully().decodeToString() }.getOrNull()
+    }
+
+    @Synchronized
+    fun removeFeed(feed: SubscriptionFeed): Boolean {
+        val wasActive = mutableConfig.value.activeFeedID == feed.id
+        update { it.removeFeed(feed) }
+        val id = feed.id
         if (id.matches(Regex("[a-zA-Z0-9_-]{1,128}"))) File(context.filesDir, "subscriptions/$id").deleteRecursively()
+        return wasActive
     }
 
     @Synchronized
@@ -140,7 +229,7 @@ object FlyxState {
         // FlyxVpnService runs in the same process as the app, TileService, and widget receiver.
         // If no VPN service session is active in this process, any non-stopped file snapshot is stale.
         if (loaded.state != TunnelState.STOPPED && !FlyxVpnService.isActive) {
-            val stopped = loaded.copy(state = TunnelState.STOPPED, localProxyPort = null, samples = emptyList(),
+            val stopped = loaded.copy(state = TunnelState.STOPPED, localProxyPort = null, localSocksPort = null, samples = emptyList(),
                 updatedAt = System.currentTimeMillis())
             mutableStatus.value = stopped
             runCatching { snapshotFile.write(flyxJson.encodeToString(stopped)) }
@@ -151,26 +240,55 @@ object FlyxState {
 
     @Synchronized
     fun publish(snapshot: TunnelSnapshot) {
+        if (snapshot.state == TunnelState.RUNNING) {
+            trafficSession.running(snapshot.startedAt, snapshot.totals, snapshot.samples.lastOrNull()?.measuredAt)
+        } else {
+            trafficSession.finish()
+        }
+        mutableLastUsage.value = trafficSession.last
         val changed = mutableStatus.value.state != snapshot.state ||
             mutableStatus.value.activeNodeName != snapshot.activeNodeName ||
             mutableStatus.value.localProxyPort != snapshot.localProxyPort
         mutableStatus.value = snapshot
         runCatching { snapshotFile.write(flyxJson.encodeToString(snapshot)) }
             .onFailure { log("warn", "无法保存隧道状态") }
-        val widget = ComponentName(context, FlyxStatusWidgetProvider::class.java)
-        if (AppWidgetManager.getInstance(context).getAppWidgetIds(widget).isNotEmpty()) {
-            context.sendBroadcast(Intent(ACTION_STATUS).setComponent(widget))
-        }
+        refreshWidgets()
         if (changed) {
             TileService.requestListeningState(context, ComponentName(context, FlyxQuickTileService::class.java))
         }
+    }
+
+    @Synchronized
+    fun clearLastUsage(expected: SessionUsage) {
+        if (mutableStatus.value.state != TunnelState.STOPPED) return
+        trafficSession.clear(expected)
+        mutableLastUsage.value = trafficSession.last
+    }
+
+    @Synchronized
+    fun reportVpnPreparationFailure(message: String) {
+        // An older permission dialog can return after a tile or another window has connected.
+        if (FlyxVpnService.isActive || mutableStatus.value.state != TunnelState.STOPPED) return
+        val safe = LogPrivacy.redact(message).take(300)
+        publish(TunnelSnapshot(engine = config.value.engine, mode = config.value.mode, lastError = safe))
+        log("warn", safe)
+    }
+
+    private fun refreshWidgets() {
+        // A widget failure cannot roll back an already committed configuration.
+        runCatching {
+            val widget = ComponentName(context, FlyxStatusWidgetProvider::class.java)
+            if (AppWidgetManager.getInstance(context).getAppWidgetIds(widget).isNotEmpty()) {
+                context.sendBroadcast(Intent(ACTION_STATUS).setComponent(widget))
+            }
+        }.onFailure { log("warn", "无法更新桌面小组件") }
     }
 
     fun setConnections(records: List<ConnectionRecord>) { mutableConnections.value = records }
 
     @Synchronized
     fun log(level: String, text: String) {
-        val safe = text.replace(Regex("(?i)(https?://[^\\s?]+)\\?[^\\s]+"), "$1?…")
+        val safe = LogPrivacy.redact(text)
         mutableLogs.value = (mutableLogs.value + LogEntry(System.currentTimeMillis(), level, safe.take(400))).takeLast(300)
     }
 
@@ -192,7 +310,7 @@ object FlyxState {
 fun AppConfig.withCachedClashRouting(): AppConfig {
     val feed = activeFeed ?: return this
     if (feed.clashRouting != null || sourceNodes.none { it.source == "clash" }) return this
-    val body = FlyxState.subscriptionBody(feed.id, SubscriptionFormat.CLASH) ?: return this
+    val body = FlyxState.subscriptionBody(feed, SubscriptionFormat.CLASH) ?: return this
     val routing = ClashYAMLParser.parse(body).clashRouting
     return copy(feeds = feeds.map { if (it.id == feed.id) it.copy(clashRouting = routing) else it })
 }
@@ -200,14 +318,13 @@ fun AppConfig.withCachedClashRouting(): AppConfig {
 // Compile before replacing a running session. This does not bind ports or
 // start a core, so invalid subscriptions cannot stop a working VPN.
 fun AppConfig.validateRuntime(singboxBody: String? = null) {
-    require(mode == RoutingMode.DIRECT || activeProfiles.isNotEmpty() ||
-        activeGroups.any { it.type == GroupKind.DIRECT || "DIRECT" in it.members }) { "请先添加此内核支持的节点" }
+    require(canStartRuntime) { "请先添加此内核支持的节点" }
     when (engine) {
         ProxyEngine.HTTPS -> RuleEngine(this)
         ProxyEngine.MIHOMO -> MihomoConfigCompiler.compile(withCachedClashRouting(), controllerPort = 9090, secret = "check")
         ProxyEngine.SINGBOX -> {
             val original = if (activeProfiles.any { it.source == "singbox" }) {
-                singboxBody ?: FlyxState.subscriptionBody(activeFeedID, SubscriptionFormat.SINGBOX)
+                singboxBody ?: FlyxState.subscriptionBody(activeFeed, SubscriptionFormat.SINGBOX)
             } else null
             SingboxConfigCompiler.compile(this, 9090, "check", subscriptionJson = original)
         }
@@ -220,7 +337,7 @@ fun AppConfig.enforceFlavor() = if (!BuildConfig.HAS_FLYX_CORE && engine != Prox
 } else this
 
 fun byteCount(value: Long): String {
-    val scale = listOf("B", "KB", "MB", "GB", "TB")
+    val scale = listOf("B", "KB", "MB", "GB", "TB", "PB", "EB")
     var number = value.toDouble()
     var index = 0
     while (number >= 1024 && index < scale.lastIndex) { number /= 1024; index++ }

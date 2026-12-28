@@ -27,8 +27,11 @@ class FlyxVpnService : VpnService() {
     private var appliedGeneration = 0L
     private var runtime: EngineSession? = null
     private var applied: AppConfig? = null
-    private var totals = TrafficTotals()
-    private var measuredAt = 0L
+        set(value) {
+            field = value
+            if (value != null) runtime?.let { liveSession = LiveProbe(it, value) }
+        }
+    private lateinit var traffic: TrafficHistory
     private var failedTelemetry = 0
     private var fallbackPending = false
     private val autoFailover = Executors.newSingleThreadExecutor()
@@ -67,9 +70,12 @@ class FlyxVpnService : VpnService() {
                 val previous = applied
                 if (runtimeKey(previous) == runtimeKey(config)) {
                     applied = config
+                    if (FlyxState.status.value.lastError != null) {
+                        publishIfCurrent(ticket, FlyxState.status.value.copy(lastError = null))
+                    }
                 } else if (previous != null && reloadHttpsRouting(previous, config)) {
                     applied = config
-                    tick(ticket)
+                    tick(ticket, routingUpdated = true)
                 } else {
                     replaceRuntime(ticket, config)
                 }
@@ -90,7 +96,7 @@ class FlyxVpnService : VpnService() {
                         if (config.interruptOnSwitch) runCatching { session.closeConnections() }
                         applied = config
                         FlyxState.log("info", "$group → ${member ?: "自动"}")
-                        tick(ticket)
+                        tick(ticket, routingUpdated = true)
                     } else replaceRuntime(ticket, config)
                 }
             }
@@ -110,7 +116,7 @@ class FlyxVpnService : VpnService() {
     private fun reloadHttpsRouting(previous: AppConfig, config: AppConfig): Boolean {
         if (previous.engine != ProxyEngine.HTTPS || config.engine != ProxyEngine.HTTPS ||
             previous.settings != config.settings ||
-            previous.perAppMode != config.perAppMode || previous.perAppPackages != config.perAppPackages) return false
+            PerAppSelection(config).changesRouting(PerAppSelection(previous))) return false
         val changed = previous.mode != config.mode || previous.activeProfile != config.activeProfile ||
             previous.activeFeedID != config.activeFeedID
         return runCatching { runtime?.reloadRouting(config, config.interruptOnSwitch && changed) == true }
@@ -141,8 +147,7 @@ class FlyxVpnService : VpnService() {
         if (!current(ticket)) return
         try {
             require(prepare(this) == null) { "请先授权 FlyxMesh 建立 VPN" }
-            require(config.mode == RoutingMode.DIRECT || config.activeProfiles.isNotEmpty() ||
-                config.activeGroups.any { it.type == GroupKind.DIRECT || "DIRECT" in it.members }) { "请先添加此内核支持的节点" }
+            require(config.canStartRuntime) { "请先添加此内核支持的节点" }
             val session = FlavorCoreBridge.start(this, config)
             if (!current(ticket)) {
                 session.close()
@@ -150,13 +155,13 @@ class FlyxVpnService : VpnService() {
             }
             runtime = session
             applied = config
-            liveSession = session
             appliedGeneration = ticket
-            totals = TrafficTotals()
-            measuredAt = android.os.SystemClock.elapsedRealtime()
+            traffic = TrafficHistory(android.os.SystemClock.elapsedRealtime())
+            lastFailoverCheck = android.os.SystemClock.elapsedRealtime()
             failedTelemetry = 0
             val running = snapshot(config, TunnelState.RUNNING).copy(
-                localProxyPort = session.port, startedAt = System.currentTimeMillis(), transport = session.transport)
+                localProxyPort = session.port, localSocksPort = session.localSocksPort,
+                startedAt = System.currentTimeMillis(), transport = session.transport)
             publishIfCurrent(ticket, running, emptyList())
             FlyxState.log("info", "${config.engine.title} · ${session.transport} · 已连接")
             scheduleTick(ticket)
@@ -193,7 +198,7 @@ class FlyxVpnService : VpnService() {
         }, 1, TimeUnit.SECONDS)
     }
 
-    private fun tick(ticket: Long) {
+    private fun tick(ticket: Long, routingUpdated: Boolean = false) {
         val session = runtime ?: return
         if (!current(ticket) || appliedGeneration != ticket) return
         val config = applied ?: return
@@ -207,12 +212,7 @@ class FlyxVpnService : VpnService() {
             }
         } else failedTelemetry = 0
         val timestamp = android.os.SystemClock.elapsedRealtime()
-        val currentTotals = telemetry?.totals ?: totals
-        val elapsed = (timestamp - measuredAt).coerceAtLeast(1)
-        val sample = TrafficSample((currentTotals.uploadedBytes - totals.uploadedBytes).coerceAtLeast(0) * 1000 / elapsed,
-            (currentTotals.downloadedBytes - totals.downloadedBytes).coerceAtLeast(0) * 1000 / elapsed)
-        totals = currentTotals
-        measuredAt = timestamp
+        traffic.record(telemetry?.totals, timestamp, System.currentTimeMillis())
         val members = telemetry?.members ?: previous.policyMembers
         val enabledFeedRules = config.enabledFeedRules()
         val connections = telemetry?.connections?.map { record ->
@@ -229,42 +229,66 @@ class FlyxVpnService : VpnService() {
         publishIfCurrent(ticket, previous.copy(
             state = TunnelState.RUNNING, updatedAt = System.currentTimeMillis(), mode = config.mode, engine = config.engine,
             activeNodeName = config.displayedNode(members), activeNodeID = config.activeProfile?.id,
-            activeFeedSyncedAt = config.activeFeed?.syncedAt,
-            policyMembers = members, totals = currentTotals, samples = (previous.samples + sample).takeLast(60)
+            activeFeedID = config.activeFeedID, activeFeedSyncedAt = config.activeFeed?.syncedAt,
+            lastError = if (routingUpdated) null else previous.lastError,
+            policyMembers = members, totals = traffic.totals, samples = traffic.samples
         ), connections)
         val latest = FlyxState.config.value
+        if (routingUpdated) lastFailoverCheck = timestamp
         if (latest.autoFailover && timestamp - lastFailoverCheck >= 60_000 && runtimeKey(latest) == runtimeKey(config)) {
             lastFailoverCheck = timestamp
-            checkFailover(ticket, latest, session.port)
+            checkFailover(ticket, latest, session)
         }
     }
 
     private var lastFailoverCheck = android.os.SystemClock.elapsedRealtime()
 
-    private fun checkFailover(ticket: Long, config: AppConfig, localPort: Int) {
-        if (fallbackPending || config.mode == RoutingMode.DIRECT || config.activeGroups.isNotEmpty()) return
-        val active = config.activeProfile ?: return
-        val candidates = config.activeProfiles.filterNot { it.id == active.id }.take(8)
-        if (candidates.isEmpty()) return
-        fallbackPending = true
-        autoFailover.execute {
-            val next = runCatching {
-                if (runCatching { Diagnostics.probe(config.testURL, localPort).reachable }.getOrDefault(false)) return@runCatching null
-                if (runCatching { Diagnostics.probe(config.testURL, localPort).reachable }.getOrDefault(false)) return@runCatching null
-                val tests = candidates.map { node -> failoverPool.submit<Int?> {
-                    runCatching { FlavorCoreBridge.delay(config, node, config.testURL) }.getOrNull()?.takeIf { it > 0 }
-                } }
-                candidates.zip(tests).mapNotNull { (node, result) -> result.get()?.let { node to it } }.minByOrNull { it.second }?.first
-            }.getOrNull()
-            executor.execute {
-                fallbackPending = false
-                if (next != null && current(ticket) && FlyxState.config.value.activeProfile?.id == active.id &&
-                    FlyxState.config.value.autoFailover && runtimeKey(FlyxState.config.value) == runtimeKey(config)) {
-                    val updated = FlyxState.update { it.copy(active = next.id) }
-                    FlyxState.log("info", "自动故障转移 → ${next.name}")
-                    replaceRuntime(ticket, updated)
+    private fun checkFailover(ticket: Long, config: AppConfig, session: EngineSession) {
+        if (fallbackPending) return
+        val plan = FailoverPlan(config)
+        if (!plan.enabled) return
+        fun valid() = current(ticket) && FlyxState.config.value === config
+        synchronized(transition) {
+            if (!valid()) return
+            fallbackPending = true
+            autoFailover.execute {
+                val winner = runCatching {
+                    plan.select(failoverPool, ::valid) { node ->
+                        session.takeIf { config.engine == ProxyEngine.MIHOMO }?.delay(node, config.testURL)
+                            ?: FlavorCoreBridge.delay(config, node, config.testURL)
+                    }
+                }.getOrNull()
+                executor.execute {
+                    fallbackPending = false
+                    if (winner != null && valid()) applyFailover(ticket, plan, winner)
                 }
             }
+        }
+    }
+
+    private fun applyFailover(ticket: Long, plan: FailoverPlan, winner: ProxyProfile) {
+        val previous = applied ?: return
+        try {
+            val source = FlyxState.config.value
+            val next = plan.updateIfCurrent(source, winner) ?: return
+            next.validateRuntime()
+            synchronized(transition) {
+                if (!current(ticket)) return
+                // A manual selection can arrive while the runtime is being validated.
+                val saved = FlyxState.update { if (it === source) next else it }
+                if (saved !== next) return
+            }
+            if (reloadHttpsRouting(previous, next)) {
+                applied = next
+                tick(ticket, routingUpdated = true)
+            } else {
+                replaceRuntime(ticket, next)
+            }
+            if (applied == next && FlyxState.status.value.state == TunnelState.RUNNING) {
+                FlyxState.log("info", "当前节点连续两次探测失败，已切换至备用节点")
+            }
+        } catch (_: Exception) {
+            FlyxState.log("warn", "备用节点探测成功，但无法应用新配置")
         }
     }
 
@@ -299,7 +323,7 @@ class FlyxVpnService : VpnService() {
 
     private fun closeRuntime() {
         val previous = runtime
-        if (liveSession === previous) liveSession = null
+        if (liveSession?.session === previous) liveSession = null
         runtime = null
         applied = null
         runCatching { previous?.close() }.onFailure { FlyxState.log("warn", "关闭代理内核时发生错误") }
@@ -337,8 +361,10 @@ class FlyxVpnService : VpnService() {
 
     private fun notification(snapshot: TunnelSnapshot): Notification {
         val title = "FlyxMesh · ${snapshot.state.label}"
-        val text = listOfNotNull(snapshot.activeNodeName?.let(CountryFlag::labeledName),
-            "↑ ${byteCount(snapshot.speed.upload)}/s   ↓ ${byteCount(snapshot.speed.download)}/s").joinToString("  ·  ")
+        val rate = snapshot.samples.lastOrNull()?.let {
+            "↑ ${byteCount(it.upload)}/s   ↓ ${byteCount(it.download)}/s"
+        } ?: getString(R.string.widget_collecting).takeIf { snapshot.state == TunnelState.RUNNING }
+        val text = listOfNotNull(snapshot.activeNodeName?.let(CountryFlag::labeledName), rate).joinToString("  ·  ")
         val open = PendingIntent.getActivity(this, 11, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 12, Intent(this, FlyxVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.flyx_mark)
@@ -404,21 +430,24 @@ class FlyxVpnService : VpnService() {
         private const val EXTRA_GROUP = "group"
         private const val EXTRA_MEMBER = "member"
         private val executor = Executors.newSingleThreadScheduledExecutor()
-        @Volatile private var liveSession: EngineSession? = null
+        private class LiveProbe(val session: EngineSession, val config: AppConfig)
+        @Volatile private var liveSession: LiveProbe? = null
         @Volatile var isActive: Boolean = false
             private set
 
-        fun liveDelay(profile: ProxyProfile, url: String): Int? =
-            if (FlyxState.status.value.state == TunnelState.RUNNING) runCatching { liveSession?.delay(profile, url) }.getOrNull()
-            else null
+        fun liveDelay(config: AppConfig, profile: ProxyProfile, url: String): Int? {
+            val live = liveSession ?: return null
+            if (config.engine != ProxyEngine.MIHOMO || FlyxState.status.value.state != TunnelState.RUNNING ||
+                !config.sameProbeSource(live.config) || live.config.nodesByID[profile.id] != profile) return null
+            val result = live.session.delay(profile, url)
+            return result?.takeIf { liveSession === live && FlyxState.status.value.state == TunnelState.RUNNING }
+        }
 
         fun connect(context: Context) {
             try {
                 context.startForegroundService(Intent(context, FlyxVpnService::class.java).setAction(ACTION_START))
             } catch (error: RuntimeException) {
-                val message = redactError(error.localizedMessage ?: "无法启动 VPN")
-                FlyxState.publish(TunnelSnapshot(lastError = message))
-                FlyxState.log("error", message)
+                FlyxState.reportVpnPreparationFailure(error.localizedMessage ?: "无法启动 VPN")
             }
         }
 
@@ -445,9 +474,10 @@ class FlyxVpnService : VpnService() {
                 value.clashRouting.takeIf { _ -> it.engine == ProxyEngine.MIHOMO }) }
             listOf(it.engine, it.mode, it.activeProfile, it.activeProfiles, feed, it.groupSelections, it.xrayGroups,
                 it.settings.httpPort, it.settings.socksPort, it.settings.proxyBypass, it.customRules,
-                it.activeGroups, it.disabledFeedRuleSignatures, it.ruleFallback, it.perAppMode, it.perAppPackages, it.delayTestURL)
+                it.activeGroups, it.disabledFeedRuleSignatures, it.ruleFallback, it.perAppMode,
+                it.perAppPackages.takeUnless { _ -> it.perAppMode == PerAppMode.OFF }, it.delayTestURL)
         }
 
-        private fun redactError(message: String) = message.replace(Regex("(?i)(https?://[^\\s?]+)\\?[^\\s]+"), "$1?…").take(300)
+        private fun redactError(message: String) = LogPrivacy.redact(message).take(300)
     }
 }

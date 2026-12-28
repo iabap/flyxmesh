@@ -1,380 +1,212 @@
 package io.flyxmesh.android
 
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.items
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.drawable.toBitmap
 import io.flyxmesh.android.core.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.text.DateFormat
-import java.util.Date
 
 @Composable
-internal fun MoreScreen(config: AppConfig, model: FlyxViewModel, detail: (Detail) -> Unit, modifier: Modifier) {
+private fun ThemeSample(theme: ThemePreference) {
+    Canvas(Modifier.size(36.dp, 26.dp)) {
+        val dark = Color(0xFF1D2531)
+        val light = Color(0xFFF7F9FF)
+        val left = if (theme == ThemePreference.DARK) dark else light
+        val right = if (theme == ThemePreference.LIGHT) light else dark
+        val radius = CornerRadius(5.dp.toPx())
+        val split = Brush.linearGradient(
+            0f to left, 0.499f to left, 0.501f to right, 1f to right,
+            start = Offset.Zero, end = Offset(size.width, size.height * .55f)
+        )
+        drawRoundRect(split, cornerRadius = radius)
+        drawRoundRect(Color(0xFF899BB7), cornerRadius = radius, style = Stroke(1.dp.toPx()))
+        fun bar(color: Color, x: Int, y: Int, w: Int, h: Int) {
+            drawRoundRect(color, Offset(x.dp.toPx(), y.dp.toPx()), Size(w.dp.toPx(), h.dp.toPx()),
+                cornerRadius = CornerRadius(2.dp.toPx()))
+        }
+        bar(Color(0xFF4C75CE), 5, 5, 6, 16)
+        bar(Color(0xFF7D92AF), 15, 8, 16, 3)
+        bar(Color(0xFF92A6C0), 15, 15, 12, 3)
+    }
+}
+
+private fun normalizeSettings(text: String) = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
+    .lowercase().replace("-", "")
+
+private enum class SettingTopic(terms: String) {
+    RULES("分流规则 路由 自定义规则 订阅规则 拦截 rule fenliuguize luyou"),
+    LOGS("运行日志 日志级别 脱敏记录 排查摘要 诊断 报告 debug log yunxingrizhi"),
+    ENGINE("连接与内核 切换代理内核 引擎 HTTPS Mihomo Clash sing-box Xray engine core dailineihe qiehuanneihe"),
+    NETWORK("连接设置 本地代理与绕过列表 本地端口 监听端口 直连 局域网 白名单 排除 例外 HTTP SOCKS5 127.0.0.1 7890 7891 port bypass bendidaili raoguo jiantingduankou duankou"),
+    PER_APP("连接设置 分应用代理 应用程序 包名 允许名单 排除名单 分流 应用白名单 VPN per app fenyingyongdaili"),
+    FAILOVER("代理设置 自动故障转移 自动切换 可用性 备用节点 测速 延迟 failover fallback zidongguzhangzhuanyi zidongqiehuan"),
+    INTERRUPT("代理设置 切换时断开旧连接 节点切换 中断 断开连接 interrupt qiehuan duankailianjie"),
+    THEME("外观主题 深色 暗色 浅色 夜间 跟随系统 颜色 皮肤 显示 theme dark light system waiguanzhuti anse shense qianse"),
+    BACKUP("配置备份与迁移 导入备份 导出备份 恢复配置 脱敏 凭据 订阅 维护 backup restore json peizhibeifen qianyi daoru daochu"),
+    DELAY("延迟测试地址 节点测速 测速网址 测速地址 204 测试链接 URL ping latency test cesudizhi yanchiceshi"),
+    ABOUT("关于 FlyxMesh 客户端更新 版本与内核 代理内核版本 下载 升级 安装 应用更新 检查更新 安装包 校验 发布页 APK SHA-256 version update guanyu banben gengxin shengji xiazai anzhuang");
+
+    private val keywords = normalizeSettings(terms)
+
+    companion object {
+        fun matching(text: String): Set<SettingTopic> {
+            val words = normalizeSettings(text).split(Regex("\\s+")).filter(String::isNotBlank)
+            return entries.filterTo(mutableSetOf()) { topic ->
+                (BuildConfig.HAS_FLYX_CORE || topic != ENGINE) && words.all { it in topic.keywords }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.settingsGroup(topics: Set<SettingTopic>, vararg choices: SettingTopic, title: String? = null,
+                                         content: @Composable ColumnScope.(SettingTopic) -> Unit) {
+    val visible = choices.filter { it in topics }
+    if (visible.isEmpty()) return
+    item(key = choices.first().name) {
+        Panel {
+            if (title != null) PanelHeader(title)
+            visible.forEachIndexed { index, topic ->
+                key(topic) {
+                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    content(topic)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MoreScreen(config: AppConfig, model: FlyxViewModel, detail: (Detail) -> Unit, modifier: Modifier,
+                        openBackup: () -> Unit) {
     var editNetwork by rememberSaveable { mutableStateOf(false) }
+    var editDelay by rememberSaveable { mutableStateOf(false) }
+    var finding by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val matches = remember(query) { SettingTopic.matching(query) }
+    val focus = LocalFocusManager.current
+    val request = remember { FocusRequester() }
+    var focusSearch by remember { mutableStateOf(false) }
+    fun closeSearch() {
+        focus.clearFocus()
+        query = ""
+        finding = false
+        focusSearch = false
+    }
+    BackHandler(finding) { closeSearch() }
+    Page(modifier) {
+        item(key = "settings-header") {
+            PageTitle("更多") {
+                if (finding) TextButton(::closeSearch) { Text("取消") }
+                else IconButton({ finding = true; focusSearch = true }) { Icon(Icons.Default.Search, "搜索设置") }
+            }
+        }
+        if (finding) item(key = "settings-search") {
+            SearchField(query, { query = it.take(128) }, "搜索设置", modifier = Modifier.focusRequester(request))
+            LaunchedEffect(focusSearch) {
+                if (focusSearch) {
+                    request.requestFocus()
+                    focusSearch = false
+                }
+            }
+        }
+        if (matches.isEmpty()) item(key = "no-settings") {
+            Panel {
+                PanelHeader("没有匹配的设置")
+                Muted("试试“端口”“故障转移”或“主题”。")
+                TextButton({ query = ""; focusSearch = true }) { Text("清空搜索") }
+            }
+        }
+        settingsGroup(matches, SettingTopic.RULES, SettingTopic.LOGS) {
+            if (it == SettingTopic.RULES) {
+                SettingRow("分流规则", "自定义 ${config.customRules.count { it.enabled }} 条已启用", { detail(Detail.RULES) },
+                    icon = R.drawable.settings_rules, extraDetail = "订阅 ${config.activeFeed?.rules?.size ?: 0} 条")
+            } else {
+                SettingRow("运行日志", onClick = { detail(Detail.LOGS) }, icon = R.drawable.settings_logs)
+            }
+        }
+        settingsGroup(matches, SettingTopic.ENGINE, SettingTopic.NETWORK, SettingTopic.PER_APP,
+            title = if (BuildConfig.HAS_FLYX_CORE) "连接与内核" else "连接设置") {
+            when (it) {
+                SettingTopic.ENGINE ->
+                    Segments("代理内核", ProxyEngine.entries, config.engine, ProxyEngine::title, onSelect = model::chooseEngine)
+                SettingTopic.NETWORK ->
+                    SettingRow("本地代理与绕过列表", "HTTP\u00a0${config.settings.httpPort}", { editNetwork = true },
+                        extraDetail = "SOCKS5\u00a0${config.settings.socksPort}")
+                else -> {
+                    val scope = if (config.perAppPackages.isEmpty()) config.perAppMode.title
+                        else config.perAppMode.title + " · 已选 " + config.perAppPackages.size
+                    SettingRow("分应用代理", scope, { detail(Detail.PER_APP) })
+                }
+            }
+        }
+        settingsGroup(matches, SettingTopic.FAILOVER, SettingTopic.INTERRUPT, title = "代理设置") {
+            if (it == SettingTopic.FAILOVER) FailoverSetting(config, model)
+            else ToggleSetting("切换时断开旧连接", config.interruptOnSwitch, onChange = model::setInterruptOnSwitch)
+        }
+        settingsGroup(matches, SettingTopic.THEME, title = "外观主题") {
+            Segments("外观主题", ThemePreference.entries, config.theme, ThemePreference::title,
+                preview = { ThemeSample(it) }) { theme ->
+                model.update(reload = false) { it.copy(theme = theme) }
+            }
+        }
+        settingsGroup(matches, SettingTopic.BACKUP, SettingTopic.DELAY) {
+            if (it == SettingTopic.BACKUP) {
+                SettingRow("配置备份与迁移", onClick = { focus.clearFocus(); openBackup() }, icon = R.drawable.settings_backup)
+            } else {
+                SettingRow("延迟测试地址", onClick = { focus.clearFocus(); editDelay = true }, icon = R.drawable.settings_delay)
+            }
+        }
+        if (SettingTopic.ABOUT in matches) item(key = "about") { VersionPanel(config, model) }
+    }
+    if (editNetwork) LocalProxySettings(config, model) { editNetwork = false }
+    if (editDelay) DelaySettings(config.delayTestURL, model) { editDelay = false }
+}
+
+@Composable
+private fun VersionPanel(config: AppConfig, model: FlyxViewModel) {
     val versions by model.versions.collectAsState()
     val updateState by model.updateState.collectAsState()
-    val context = LocalContext.current
-    Page(modifier) {
-        item { PageTitle("更多") }
-        item {
-            Panel {
-                PanelHeader("外观")
-                Segments(ThemePreference.entries, config.theme, ThemePreference::title) { theme ->
-                    model.update(reload = false) { it.copy(theme = theme) }
-                }
-            }
-        }
-        item {
-            Panel {
-                PanelHeader("代理设置")
-                SettingRow("本地代理端口和绕过列表", "HTTP ${config.settings.httpPort}  ·  SOCKS ${config.settings.socksPort}", { editNetwork = true })
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingRow("自动故障转移", "测试备用节点并在当前节点不可用时切换") {
-                    Switch(config.autoFailover, { checked -> model.update(reload = false) { it.copy(autoFailover = checked) } })
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingRow("切换节点自动打断旧长连接") {
-                    Switch(config.interruptOnSwitch, model::setInterruptOnSwitch)
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingRow("分应用代理", config.perAppMode.title, { detail(Detail.PER_APP) })
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingRow("自定义规则", "${config.customRules.count { it.enabled }} 条已启用", { detail(Detail.RULES) })
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                SettingRow("实时日志", onClick = { detail(Detail.LOGS) })
-            }
-        }
-        item {
-            Panel {
-                PanelHeader("版本与内核") {
-                    TextButton({ model.checkUpdates(silent = false) },
-                        enabled = updateState.phase != UpdatePhase.CHECKING && updateState.phase != UpdatePhase.DOWNLOADING && updateState.phase != UpdatePhase.VERIFYING) {
-                        Text(if (updateState.phase == UpdatePhase.CHECKING) "检查中…" else "检查更新")
-                    }
-                }
-                SettingRow("FlyxMesh v${BuildConfig.VERSION_NAME}", if (BuildConfig.HAS_FLYX_CORE) "Android · 全内核" else "Android · HTTPS 版")
-                val info = updateState.info
-                when (updateState.phase) {
-                    UpdatePhase.UP_TO_DATE -> Muted("已是最新版本")
-                    UpdatePhase.ERROR -> updateState.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    UpdatePhase.AVAILABLE, UpdatePhase.DOWNLOADING, UpdatePhase.VERIFYING, UpdatePhase.READY -> if (info != null) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Text("最新版本 ${info.version}" + if (info.size > 0) " · ${byteCount(info.size)}" else "", fontWeight = FontWeight.SemiBold)
-                        if (info.notes.isNotBlank()) Muted(info.notes.take(280), maxLines = 6)
-                        if (updateState.phase == UpdatePhase.DOWNLOADING || updateState.phase == UpdatePhase.VERIFYING) {
-                            if (updateState.phase == UpdatePhase.DOWNLOADING && updateState.totalBytes > 0) {
-                                LinearProgressIndicator(
-                                    progress = { (updateState.downloadedBytes.toFloat() / updateState.totalBytes.toFloat()).coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Muted("正在下载 ${byteCount(updateState.downloadedBytes)} / ${byteCount(updateState.totalBytes)}")
-                            } else {
-                                LinearProgressIndicator(Modifier.fillMaxWidth())
-                                Muted(if (updateState.phase == UpdatePhase.VERIFYING) "正在校验 SHA-256…" else "正在准备下载…")
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (updateState.phase == UpdatePhase.READY) {
-                                Button(model::installDownloadedApk) { Text("立即安装") }
-                            } else if (updateState.phase == UpdatePhase.AVAILABLE && info.downloadUrl != null) {
-                                Button(model::downloadAndInstallUpdate) { Text("下载并安装") }
-                            }
-                            TextButton({ AppUpdater.openReleasePage(context, info.releaseUrl) }) { Text("打开发布页") }
-                        }
-                    }
-                    else -> Unit
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                versions.forEach { (engine, version) -> SettingRow(engine.title, version) }
-            }
-        }
-    }
-    if (editNetwork) {
-        var http by rememberSaveable { mutableStateOf(config.settings.httpPort.toString()) }
-        var socks by rememberSaveable { mutableStateOf(config.settings.socksPort.toString()) }
-        var bypass by rememberSaveable { mutableStateOf(config.settings.proxyBypass) }
-        var error by rememberSaveable { mutableStateOf<String?>(null) }
-        AlertDialog(onDismissRequest = { editNetwork = false }, title = { Text("本地代理") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Field(http, { http = it }, "HTTP / Mixed 端口", keyboard = KeyboardType.Number)
-                    Field(socks, { socks = it }, "SOCKS 端口", keyboard = KeyboardType.Number)
-                    Field(bypass, { bypass = it }, "绕过列表（每行一个）", lines = 3)
-                    Muted("例如 *.example.com、192.168.1.0/24")
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            confirmButton = { Button({
-                val ports = http.toIntOrNull() to socks.toIntOrNull()
-                if (ports.first !in 1..65535 || ports.second !in 1..65535 || ports.first == ports.second) {
-                    error = "端口必须介于 1–65535 且不能相同"
-                } else if (bypass.length > 4096 || RuleEngine.bypassEntries(bypass).any {
-                    it != "<local>" && !it.matches(Regex("[A-Za-z0-9.*?_:/\\[\\]-]+"))
-                }) error = "绕过列表包含无效的地址"
-                else {
-                    model.update { it.copy(settings = it.settings.copy(httpPort = requireNotNull(ports.first),
-                        socksPort = requireNotNull(ports.second), proxyBypass = RuleEngine.bypassEntries(bypass).joinToString(";"))) }
-                    editNetwork = false
-                }
-            }) { Text("保存") } }, dismissButton = { TextButton({ editNetwork = false }) { Text("取消") } })
-    }
-}
-
-private data class InstalledApp(val packageName: String, val label: String, val system: Boolean)
-
-@Suppress("DEPRECATION")
-@Composable
-internal fun PerAppScreen(config: AppConfig, model: FlyxViewModel, back: () -> Unit, modifier: Modifier) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var systemApps by rememberSaveable { mutableStateOf(false) }
-    val context = LocalContext.current
-    val packageManager = context.packageManager
-    val packages by produceState<List<InstalledApp>?>(null, packageManager) {
-        value = withContext(Dispatchers.IO) {
-            val applications = if (Build.VERSION.SDK_INT >= 33) {
-                packageManager.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
-            } else packageManager.getInstalledApplications(0)
-            applications.filterNot { it.packageName == context.packageName }.map {
-                InstalledApp(it.packageName, it.loadLabel(packageManager).toString(), it.flags and ApplicationInfo.FLAG_SYSTEM != 0)
-            }.sortedWith(compareBy({ it.label.lowercase() }, { it.packageName }))
-        }
-    }
-    val selected = config.perAppPackages.toSet()
-    val list = packages.orEmpty().filter { (systemApps || !it.system || it.packageName in selected) &&
-        (it.label.contains(query, true) || it.packageName.contains(query, true)) }
-    Page(modifier) {
-        item { PageTitle("分应用代理", back) }
-        item {
-            Panel {
-                PanelHeader("代理模式") { Badge("已选 ${selected.size}") }
-                Picker(config.perAppMode.title, PerAppMode.entries, { mode ->
-                    model.update { it.copy(perAppMode = mode) }
-                }, PerAppMode::title)
-                Muted(when (config.perAppMode) {
-                    PerAppMode.OFF -> "为所有支持的应用启用 VPN"
-                    PerAppMode.EXCLUDE -> "所选应用直接使用系统网络"
-                    PerAppMode.INCLUDE -> "仅将所选应用加入 VPN"
-                })
-                Field(query, { query = it }, "搜索应用名称或包名")
-                SettingRow("显示系统应用") { Switch(systemApps, { systemApps = it }) }
-                if (config.perAppMode == PerAppMode.INCLUDE && selected.isEmpty()) {
-                    Text("请至少选择一个应用后再连接", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
-        if (packages == null) item { Panel { Text("正在读取应用…") } }
-        else if (list.isEmpty()) item { Panel { Text("没有匹配的应用") } }
-        items(list, key = { it.packageName }) { app ->
-            val icon by produceState<ImageBitmap?>(null, app.packageName) {
-                value = withContext(Dispatchers.IO) {
-                    runCatching { packageManager.getApplicationIcon(app.packageName).toBitmap(64, 64).asImageBitmap() }.getOrNull()
-                }
-            }
-            fun toggle(checked: Boolean) {
-                model.update { next -> next.copy(perAppPackages = if (checked) (next.perAppPackages + app.packageName).distinct()
-                    else next.perAppPackages - app.packageName) }
-            }
-            Panel {
-                Row {
-                    val image = icon
-                    if (image != null) Image(image, null, Modifier.padding(end = 10.dp, top = 5.dp).size(36.dp))
-                    SettingRow(app.label, app.packageName, { toggle(app.packageName !in selected) }) {
-                        Checkbox(app.packageName in selected, ::toggle)
-                    }
-                }
-            }
-        }
+    Panel {
+        AppUpdateContent(model, updateState, summary = false)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        CoreVersionList(versions, config.engine)
     }
 }
 
 @Composable
-internal fun RulesScreen(config: AppConfig, model: FlyxViewModel, back: () -> Unit, modifier: Modifier,
-                         focus: ConnectionRule? = null) {
-    var editing by remember(focus) {
-        mutableStateOf(focus?.let { reference ->
-            config.customRules.firstOrNull { it.id == reference.customID && reference.matches(it.type, it.value) }
-        })
-    }
-    var deleting by remember { mutableStateOf<CustomRule?>(null) }
-    val rules = config.customRules
-    val feedRules = config.activeFeed?.rules.orEmpty()
-    val disabled = config.disabledFeedRuleSignatures
-    val overrides = rules.filter { it.enabled }.groupBy { ruleSignature(it.type, it.value) }
-    val targets = config.activeGroups.map { it.name } + config.activeProfiles.map { it.name }.takeIf { config.activeFeed != null }.orEmpty()
-    fun fallbackTitle(item: RuleFallback) = when (item) {
-        RuleFallback.FEED -> "跟随订阅"; RuleFallback.DIRECT -> "直连"; RuleFallback.PROXY -> "代理"
-    }
-    Page(modifier) {
-        item {
-            PageTitle("自定义规则", back) {
-                FilledTonalIconButton({ editing = CustomRule(type = RuleType.DOMAIN_SUFFIX, value = "", action = RuleAction.PROXY, enabled = true) }) {
-                    Icon(Icons.Default.Add, "添加规则")
-                }
-            }
-        }
-        if (focus?.feedID != null) {
-            item {
-                Panel {
-                    PanelHeader("订阅中的匹配规则")
-                    config.feeds.firstOrNull { it.id == focus.feedID }?.rules
-                        ?.filter { focus.matches(it.type, it.value) }.orEmpty().forEach { rule ->
-                        SettingRow(rule.value, listOfNotNull(rule.type.label, rule.target ?: rule.action.title).joinToString(" · "))
-                    }
-                }
-            }
-        }
-        item {
-            Panel {
-                PanelHeader("默认动作") {
-                    Picker(fallbackTitle(config.ruleFallback), RuleFallback.entries, { value ->
-                        model.update { it.copy(ruleFallback = value) }
-                    }, ::fallbackTitle)
-                }
-                Muted("规则模式按列表顺序匹配。自定义规则优先于订阅规则。")
-            }
-        }
-        if (rules.isEmpty()) item { Panel { Muted("暂无自定义规则") } }
-        items(rules, key = { it.id }) { rule ->
-            var menu by remember { mutableStateOf(false) }
-            Panel {
-                SettingRow(rule.value, listOfNotNull(rule.type.label, rule.action.title, rule.target).joinToString(" · ")) {
-                    Switch(rule.enabled, { enabled ->
-                        model.update { config -> config.copy(customRules = config.customRules.map {
-                            if (it.id == rule.id) it.copy(enabled = enabled) else it
-                        }) }
-                    })
-                    Box {
-                        IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "规则操作") }
-                        DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem(text = { Text("编辑") }, onClick = { menu = false; editing = rule })
-                            DropdownMenuItem(text = { Text("上移") }, enabled = rules.indexOf(rule) > 0, onClick = {
-                                menu = false
-                                model.update { config ->
-                                    val ordered = config.customRules.toMutableList()
-                                    val index = ordered.indexOfFirst { it.id == rule.id }
-                                    if (index > 0) ordered.add(index - 1, ordered.removeAt(index))
-                                    config.copy(customRules = ordered)
-                                }
-                            })
-                            DropdownMenuItem(text = { Text("删除") }, onClick = { menu = false; deleting = rule })
-                        }
-                    }
-                }
-            }
-        }
-        if (feedRules.isNotEmpty()) item { PanelHeader("订阅规则") }
-        items(feedRules) { rule ->
-            val signature = rule.signature()
-            val isDisabled = signature in disabled
-            val override = overrides[signature]?.firstOrNull()
-            Panel {
-                SettingRow(rule.value, listOf(rule.type.label, rule.target ?: rule.action.title).joinToString(" · "))
-                if (isDisabled) Badge("已停用", MaterialTheme.colorScheme.error)
-                if (override != null) Badge("已被自定义规则覆写", MaterialTheme.colorScheme.secondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton({ model.setFeedRuleDisabled(rule, !isDisabled) }) { Text(if (isDisabled) "恢复" else "停用") }
-                    TextButton({
-                        editing = override ?: rules.firstOrNull { ruleSignature(it.type, it.value) == signature }?.copy(enabled = true)
-                            ?: CustomRule(type = rule.type, value = rule.value, action = rule.action, enabled = true, target = rule.target)
-                    }) { Text("覆写") }
-                }
+internal fun FailoverSetting(config: AppConfig, model: FlyxViewModel) {
+    val plan = remember(config) { FailoverPlan(config) }
+    val state by FlyxState.status.collectAsState()
+    val phase by remember(config) {
+        derivedStateOf {
+            when {
+                !config.autoFailover -> ""
+                !plan.enabled -> "已暂停"
+                state.state != TunnelState.RUNNING -> "待连接"
+                state.matchesRunningConfig(config) && state.lastError == null -> "监测中"
+                else -> "等待配置生效"
             }
         }
     }
-    editing?.let { rule -> RuleEditor(rule, targets.distinct(), config.engine, { editing = null }) { saved ->
-        model.update { config ->
-            val updated = if (rule.id.isBlank()) config.customRules + saved.copy(id = ProxyProfile.newID())
-                else config.customRules.map { if (it.id == rule.id) saved else it }
-            config.copy(customRules = updated)
-        }
-        editing = null
-    } }
-    deleting?.let { rule ->
-        AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除规则？") }, text = { Text(rule.value) },
-            confirmButton = { TextButton({
-                model.update { it.copy(customRules = it.customRules.filterNot { entry -> entry.id == rule.id }) }
-                deleting = null
-            }) { Text("删除") } }, dismissButton = { TextButton({ deleting = null }) { Text("取消") } })
-    }
-}
-
-@Composable
-private fun RuleEditor(rule: CustomRule, targets: List<String>, engine: ProxyEngine, dismiss: () -> Unit, save: (CustomRule) -> Unit) {
-    var type by rememberSaveable { mutableStateOf(rule.type) }
-    var value by rememberSaveable { mutableStateOf(rule.value) }
-    var action by rememberSaveable { mutableStateOf(rule.action) }
-    var target by rememberSaveable { mutableStateOf(rule.target) }
-    var error by rememberSaveable { mutableStateOf<String?>(null) }
-    val supported = RuleType.entries.filter { it != RuleType.PROCESS_NAME || rule.type == RuleType.PROCESS_NAME }
-    AlertDialog(onDismissRequest = dismiss, title = { Text(if (rule.id.isBlank()) "添加规则" else "编辑规则") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Picker(type.label, supported, { type = it }, RuleType::label)
-                Field(value, { value = it }, "规则值")
-                Segments(RuleAction.entries, action, RuleAction::title) { action = it }
-                if (action == RuleAction.PROXY) {
-                    Muted("目标策略组/出口")
-                    Picker(target ?: "默认主代理", listOf(null) + targets, { target = it }) { it ?: "默认主代理" }
-                    if (target != null && target !in targets) Muted("当前来源没有此目标，运行时使用默认主代理。")
-                    if (engine == ProxyEngine.HTTPS) Muted("HTTPS 内核支持指定 HTTPS 出口，策略组目标使用默认主代理。")
-                }
-                if (type == RuleType.PROCESS_NAME) Muted("此规则来自桌面备份，Android 按分应用代理设置处理应用流量。")
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = { Button({
-            runCatching { rule.copy(type = type, value = value, action = action, target = target).normalized() }
-                .onSuccess(save).onFailure { error = it.localizedMessage }
-        }) { Text("保存") } }, dismissButton = { TextButton(dismiss) { Text("取消") } })
-}
-
-@Composable
-internal fun LogsScreen(back: () -> Unit, modifier: Modifier) {
-    val logs by FlyxState.logs.collectAsState()
-    var level by rememberSaveable { mutableStateOf("全部") }
-    var search by rememberSaveable { mutableStateOf("") }
-    val context = LocalContext.current
-    val visible = logs.filter { (level == "全部" || it.level.equals(level, true)) && it.message.contains(search, true) }.asReversed()
-    fun line(item: LogEntry) = "${DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(item.whenMillis))}  ${item.level.uppercase()}  ${item.message}"
-    Page(modifier) {
-        item {
-            PageTitle("实时日志", back) { TextButton(FlyxState::clearLogs, enabled = logs.isNotEmpty()) { Text("清空") } }
-        }
-        item {
-            Panel {
-                Field(search, { search = it }, "搜索日志")
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Picker(level, listOf("全部", "INFO", "WARN", "ERROR", "DEBUG"), { level = it }) { it }
-                    TextButton({ context.copyText("FlyxMesh 日志", visible.joinToString("\n", transform = ::line)) },
-                        enabled = visible.isNotEmpty()) { Text("复制") }
-                }
-            }
-        }
-        if (visible.isEmpty()) item { Panel { Muted("暂无日志") } }
-        items(visible) { item ->
-            Panel {
-                Text(line(item), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium, color = if (item.level == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-            }
-        }
+    val detail = if (phase.isEmpty()) plan.description else "$phase · ${plan.description}"
+    ToggleSetting("自动故障转移", config.autoFailover, detail) { checked ->
+        model.update(reload = false) { it.copy(autoFailover = checked) }
     }
 }

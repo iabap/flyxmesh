@@ -4,6 +4,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNames
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.ExperimentalSerializationApi
 import java.net.InetAddress
 import java.security.MessageDigest
@@ -37,8 +39,8 @@ enum class PerAppMode(val title: String) {
 }
 
 @Serializable
-enum class RuleFallback {
-    @SerialName("") FEED, @SerialName("proxy") PROXY, @SerialName("direct") DIRECT
+enum class RuleFallback(val title: String) {
+    @SerialName("") FEED("跟随订阅"), @SerialName("proxy") PROXY("代理"), @SerialName("direct") DIRECT("直连")
 }
 
 @Serializable
@@ -73,17 +75,24 @@ data class ProxyProfile(
         return copy(host = host, sni = sni, upstreamIP = pin, name = name.trim().ifBlank { host }, protocolName = type)
     }
 
+    val standalone by lazy {
+        runCatching {
+            val raw = profileData(this)
+            raw == null || listOf("detour", "dialer-proxy").all { it !in raw || raw.string(it)?.isBlank() == true }
+        }.getOrDefault(false)
+    }
+
     fun compatible(engine: ProxyEngine): Boolean {
         val type = protocolName.lowercase().ifBlank { "https" }
         return when (engine) {
-            ProxyEngine.HTTPS -> type == "https"
+            ProxyEngine.HTTPS -> type == "https" && standalone
             ProxyEngine.MIHOMO -> source == "clash" || type in simpleProtocols ||
                 (type in setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "hysteria2", "anytls", "snell", "tuic") &&
                     (outboundJSON != null || rawURI != null))
             ProxyEngine.SINGBOX -> type in simpleProtocols ||
                 (type in setOf("vless", "vmess", "trojan", "ss", "shadowsocks", "shadowtls", "hysteria", "hysteria2",
                     "anytls", "tuic", "ssh", "naive") && (outboundJSON != null || rawURI != null))
-            ProxyEngine.XRAY -> (type in simpleProtocols || type in setOf("vless", "vmess", "trojan", "ss", "shadowsocks")) &&
+            ProxyEngine.XRAY -> (type in simpleProtocols || type in setOf("vless", "vmess", "trojan", "ss", "shadowsocks")) && standalone &&
                 runCatching { XrayConfigCompiler.outboundJSON(this) }.isSuccess
         }
     }
@@ -107,6 +116,9 @@ data class SubscriptionMeta(
         val up = (uploadBytes ?: 0).coerceAtLeast(0)
         return up + (downloadBytes ?: 0).coerceIn(0, Long.MAX_VALUE - up)
     }
+    val hasUsage get() = uploadBytes != null || downloadBytes != null
+    val remainingBytes: Long? get() = totalBytes?.takeIf { it > 0 && hasUsage }?.let { (it - used).coerceAtLeast(0) }
+    val expiryMillis: Long? get() = expireTime?.takeIf { it in 1..253402300799L }?.times(1000)
 }
 
 @Serializable
@@ -129,7 +141,7 @@ data class PolicyGroup(
 )
 
 @Serializable
-data class SubscriptionNodeChanges(val added: List<String>, val removed: List<String>)
+data class SubscriptionNodeChanges(val added: List<String> = emptyList(), val removed: List<String> = emptyList())
 
 @Serializable
 data class SubscriptionFeed(
@@ -151,10 +163,12 @@ data class SubscriptionFeed(
     @SerialName("sync_node_changes") val syncNodeChanges: SubscriptionNodeChanges? = null,
     @SerialName("clash_routing") val clashRouting: ClashRouting? = null,
     @SerialName("exclude_keywords") val excludeKeywords: List<String> = emptyList(),
-    @SerialName("disabled_feed_rules") val disabledFeedRules: List<String> = emptyList()
+    @SerialName("disabled_feed_rules") val disabledFeedRules: List<String> = emptyList(),
+    @SerialName("body_revision") val bodyRevision: String? = null
 )
 
 object NodeExclusions {
+    val preset = listOf("流量", "到期", "官网", "重置")
     internal val builtins = setOf("DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS")
 
     fun normalize(keywords: List<String>): List<String> =
@@ -213,14 +227,65 @@ data class AppConfig(
     @SerialName("disabled_feed_rules") val disabledFeedRules: List<String> = emptyList()
 ) {
     val activeFeed get() = feeds.firstOrNull { it.id == activeFeedID }
-    val sourceNodes get() = profiles.filter { it.feed == activeFeedID.orEmpty() }
-    val activeProfiles get() = profilesFor(engine)
-    val activeProfile get() = activeProfileFor(engine)
-    val activeGroups get() = groupsFor(engine)
-    val primaryGroup get() = primaryGroupIn(activeGroups, activeFeed)
-    val testURL get() = delayTestURL.ifBlank { DEFAULT_DELAY_URL }
-    private val activeExcludedNames by lazy { activeFeed?.let(::excludedNodeNames).orEmpty() }
-    val disabledFeedRuleSignatures by lazy { (disabledFeedRules + activeFeed?.disabledFeedRules.orEmpty()).toSet() }
+    val needsInitialSetup get() = mode != RoutingMode.DIRECT && profiles.isEmpty() && feeds.isEmpty()
+    @kotlinx.serialization.Transient
+    private var catalog = ActiveNodeCatalog(engine, profiles, activeFeedID, activeFeed)
+
+    /** Attach to a fresh copy so even previously published configs remain immutable. */
+    fun reusingNodesFrom(source: AppConfig): AppConfig {
+        if (catalog === source.catalog || profiles !== source.profiles || engine != source.engine ||
+            activeFeedID != source.activeFeedID) return this
+        if (!sameActiveFeed(source)) return this
+        return copy().also { it.catalog = source.catalog }
+    }
+
+    /** A failed sync updates the notice, while the last usable source stays live. */
+    fun sameActiveFeed(source: AppConfig): Boolean {
+        if (activeFeedID != source.activeFeedID) return false
+        val feed = activeFeed
+        val old = source.activeFeed
+        return feed === old || feed?.copy(attemptedAt = null, syncError = null) ==
+            old?.copy(attemptedAt = null, syncError = null)
+    }
+
+    val sourceNodes get() = catalog.sourceNodes
+    val activeProfiles get() = catalog.activeProfiles
+    val nodeLabels get() = catalog.nodeLabels
+    val nodeSearchIndex get() = catalog.nodeSearchIndex
+    val nodesByID get() = catalog.nodesByID
+    val nodesByName get() = catalog.nodesByName
+    val activeProfile by lazy { activeProfileFor(engine) }
+    val activeGroups get() = catalog.activeGroups
+    val canStartRuntime by lazy {
+        mode == RoutingMode.DIRECT || activeProfiles.isNotEmpty() ||
+            activeGroups.any { it.type == GroupKind.DIRECT || "DIRECT" in it.members }
+    }
+
+    /** Use the same source, format priority and exclusions as the node picker. */
+    fun matchingEngines(): Map<ProxyEngine, Int> =
+        ProxyEngine.entries.filterNot { it == engine }.associateWith { profilesFor(it).size }.filterValues { it > 0 }
+
+    val hasRelayNodes get() = catalog.hasRelayNodes
+    val primaryGroup get() = catalog.primaryGroup
+    val groupsByName get() = catalog.groupsByName
+    val delayTarget by lazy { runCatching { DelayTarget.parse(delayTestURL) }.getOrNull() }
+    val testURL get() = delayTarget?.url ?: DEFAULT_DELAY_URL
+    val disabledFeedRuleSignatures by lazy { disabledSignaturesFor(activeFeed) }
+    fun disabledSignaturesFor(feed: SubscriptionFeed?): Set<String> =
+        (disabledFeedRules + feed?.disabledFeedRules.orEmpty()).mapTo(mutableSetOf(), ::canonicalRuleKey)
+
+    fun withFeedRuleDisabled(feedID: String, rule: FeedRule, disabled: Boolean): AppConfig {
+        require(activeFeedID == feedID && activeFeed?.rules?.contains(rule) == true) { "订阅规则已变更，请重新选择" }
+        val key = rule.signature()
+        val remaining = disabledFeedRules.filterNot { canonicalRuleKey(it) == key }
+        val global = remaining.size < disabledFeedRules.size
+        return copy(disabledFeedRules = remaining, feeds = feeds.map { feed ->
+            if (feed.id != feedID && !global) return@map feed
+            val other = feed.disabledFeedRules.filterNot { canonicalRuleKey(it) == key }
+            // Migrate a legacy exclusion without enabling it on the other sources.
+            feed.copy(disabledFeedRules = if (feed.id != feedID || disabled) other + key else other)
+        })
+    }
     private val activeEnabledRules by lazy {
         val rules = activeFeed?.rules.orEmpty()
         val disabled = disabledFeedRuleSignatures
@@ -230,17 +295,9 @@ data class AppConfig(
     fun enabledFeedRules(): List<FeedRule> = activeEnabledRules
 
     fun filteredNodeCount(feed: SubscriptionFeed): Int =
-        if (feed == activeFeed) activeExcludedNames.size else excludedNodeNames(feed).size
+        if (feed == activeFeed) catalog.activeExcludedNames.size else excludedNodeNames(feed).size
 
-    internal fun excludedNodeNames(feed: SubscriptionFeed): Set<String> {
-        val matchers = feed.excludeKeywords.map(String::trim).filter(String::isNotEmpty)
-            .mapNotNull { runCatching { NodeExclusions.matcher(it) }.getOrNull() }
-        if (matchers.isEmpty()) return emptySet()
-        val protected = (feed.groups + feed.clashGroups.orEmpty()).mapTo(mutableSetOf()) { it.name }
-        return profiles.asSequence().filter { it.feed == feed.id }.map { it.name }.distinct()
-            .filter { name -> name !in protected && name.uppercase() !in NodeExclusions.builtins && matchers.any { it(name) } }
-            .toSet()
-    }
+    internal fun excludedNodeNames(feed: SubscriptionFeed) = catalog.excludedNodeNames(feed)
 
     fun activeFeedHasEngineFormat(): Boolean {
         val feed = activeFeed ?: return true
@@ -254,40 +311,17 @@ data class AppConfig(
         }
     }
 
-    fun profilesFor(engine: ProxyEngine): List<ProxyProfile> {
-        val candidates = sourceNodes.filter { it.name !in activeExcludedNames && it.compatible(engine) }
-        if (activeFeedID == null) return candidates
-        fun rank(profile: ProxyProfile) = engine.sources.indexOf(profile.source).let { if (it < 0) engine.sources.size else it }
-        val best = candidates.minOfOrNull(::rank)
-        return candidates.filter { rank(it) == best }
-    }
+    fun profilesFor(engine: ProxyEngine) = catalog.profilesFor(engine)
 
     fun activeProfileFor(engine: ProxyEngine): ProxyProfile? {
         val candidates = profilesFor(engine)
+        val exact = if (engine == this.engine) nodesByID[active] else candidates.find { it.id == active }
+        if (exact != null) return exact
         val selected = sourceNodes.find { it.id == active }
-        return candidates.find { it.id == active } ?: candidates.find { it.name == selected?.name } ?: candidates.firstOrNull()
+        return candidates.find { it.name == selected?.name } ?: candidates.firstOrNull()
     }
 
-    fun groupsFor(engine: ProxyEngine): List<PolicyGroup> {
-        val feed = activeFeed ?: return emptyList()
-        val groups = when (engine) {
-            ProxyEngine.HTTPS -> emptyList()
-            ProxyEngine.MIHOMO -> feed.clashGroups ?: feed.groups.takeIf { feed.kind in setOf("clash", "singbox") }.orEmpty()
-            ProxyEngine.SINGBOX -> if (feed.kind == "flyx" && sourceNodes.none { it.source == "singbox" }) {
-                feed.clashGroups ?: feed.groups
-            } else feed.groups
-            ProxyEngine.XRAY -> feed.clashGroups ?: feed.groups
-        }
-        if (activeExcludedNames.isEmpty()) return groups
-        val available = profilesFor(engine).map { it.name }.toSet() + groups.map { it.name } + NodeExclusions.builtins
-        return groups.map { group ->
-            val members = group.members.filterNot { it in activeExcludedNames }
-            if (members.size == group.members.size) group else {
-                val remaining = members.filter { it in available }.ifEmpty { listOf("DIRECT") }
-                group.copy(members = remaining, current = group.current?.takeIf { it in remaining })
-            }
-        }
-    }
+    fun groupsFor(engine: ProxyEngine) = catalog.groupsFor(engine)
 
     fun activateFeed(id: String?): AppConfig {
         if (id != null && feeds.none { it.id == id }) return this
@@ -298,7 +332,20 @@ data class AppConfig(
         return next.migrated()
     }
 
+    val hasNoSources: Boolean get() = activeFeedID == null && profiles.isEmpty() && feeds.isEmpty()
+
+    fun canSync(feed: SubscriptionFeed): Boolean = feed.id.isNotBlank() && !feed.url.isNullOrBlank() && feeds.any {
+        it.id == feed.id && it.url == feed.url && it.kind == feed.kind && it.syncedAt == feed.syncedAt &&
+            it.bodyRevision == feed.bodyRevision
+    }
+
+    fun removeFeed(feed: SubscriptionFeed): AppConfig {
+        require(feed in feeds) { "订阅已变化，请核对后再删除" }
+        return removeFeed(feed.id)
+    }
+
     fun removeFeed(id: String): AppConfig {
+        require(id.isNotBlank() && feeds.any { it.id == id }) { "未找到要删除的订阅" }
         val next = if (activeFeedID == id) activateFeed(null) else this
         return next.copy(feeds = feeds.filterNot { it.id == id }, profiles = profiles.filterNot { it.feed == id },
             sourceSelections = next.sourceSelections - id)
@@ -311,11 +358,39 @@ data class AppConfig(
         val selected = next.activeProfile?.id ?: next.sourceNodes.find { it.id == next.active }?.id.orEmpty()
         // Desktop backups predate per-source selections. Consume their pins
         // once when the source has loaded, never on every UI or route lookup.
-        if (xrayGroups.isEmpty() || id == null) return next.copy(active = selected)
+        if (xrayGroups.isEmpty() || id == null) return next.copy(active = selected).reusingNodesFrom(next)
         val groups = next.groupsFor(ProxyEngine.XRAY)
-        if (groups.isEmpty()) return next.copy(active = selected)
+        if (groups.isEmpty()) return next.copy(active = selected).reusingNodesFrom(next)
         val imported = xrayGroups.filter { (name, member) -> groups.any { it.name == name && member in it.members } }
         return next.copy(active = selected, groupSelections = imported + groupSelections, xrayGroups = emptyMap())
+            .reusingNodesFrom(next)
+    }
+
+    private fun hasSameNodes(source: AppConfig): Boolean =
+        activeFeedID == source.activeFeedID && engine == source.engine && mode == source.mode &&
+            activeProfiles == source.activeProfiles
+
+    fun sameProbeSource(source: AppConfig): Boolean = this === source ||
+        activeFeedID == source.activeFeedID && engine == source.engine &&
+            (groupSelections == source.groupSelections || !source.hasRelayNodes) &&
+            (catalog === source.catalog || profiles === source.profiles && sameActiveFeed(source) ||
+                activeProfiles == source.activeProfiles && activeGroups == source.activeGroups)
+
+    fun withNodeSelection(source: AppConfig, node: ProxyProfile): AppConfig {
+        require(hasSameNodes(source) && node in activeProfiles &&
+            (mode == RoutingMode.GLOBAL || activeGroups.isEmpty())) {
+            "当前配置已变化，请重新选择节点"
+        }
+        return copy(active = node.id)
+    }
+
+    fun withGroupSelection(source: AppConfig, group: PolicyGroup, member: String?): AppConfig {
+        require(hasSameNodes(source) && group in activeGroups) {
+            "来源或策略组已变化，请重新选择"
+        }
+        require(group.type != GroupKind.DIRECT &&
+            (if (member == null) group.type != GroupKind.SELECTOR else member in group.members)) { "策略组成员不可用" }
+        return copy(groupSelections = if (member == null) groupSelections - group.name else groupSelections + (group.name to member))
     }
 
     fun selectedMember(group: PolicyGroup, live: Map<String, String> = emptyMap()): String? =
@@ -324,12 +399,11 @@ data class AppConfig(
             ?: group.members.firstOrNull().takeIf { group.type == GroupKind.SELECTOR }
 
     fun resolvedMember(group: PolicyGroup, live: Map<String, String> = emptyMap()): String? {
-        val groups = activeGroups.associateBy { it.name }
         val visited = mutableSetOf<String>()
         var current = group
         while (visited.add(current.name)) {
             val member = selectedMember(current, live)?.takeIf { it.isNotEmpty() } ?: return null
-            current = groups[member] ?: return member
+            current = groupsByName[member] ?: return member
         }
         return null
     }
@@ -363,6 +437,21 @@ data class DomainTraceResult(
     data class Rule(val label: String, val layer: String, val action: RuleAction, val target: String?, val estimated: Boolean = false)
     data class Route(val chain: List<String>, val warning: String? = null)
     data class Handshake(val latencyMs: Long, val status: Int? = null, val error: String? = null, val viaLocalProxy: Boolean = false)
+
+    // The panel reads these six fields. Do not serialize the original URL, DNS answers or selected policy.
+    fun routingSummary(): String? {
+        val host = canonicalHost(domain)
+        val match = rule ?: return null
+        if (!validHost(host) || '_' in host) return null
+        return buildJsonObject {
+            put("type", "flyx-routing-v1")
+            put("domain", host)
+            put("engine", engine.name.lowercase())
+            put("mode", mode.name.lowercase())
+            put("action", match.action.name.lowercase())
+            put("estimated", match.estimated)
+        }.toString()
+    }
 }
 
 fun primaryGroupIn(groups: List<PolicyGroup>, feed: SubscriptionFeed?): PolicyGroup? {

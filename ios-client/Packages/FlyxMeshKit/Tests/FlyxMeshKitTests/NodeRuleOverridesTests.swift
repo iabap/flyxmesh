@@ -71,6 +71,9 @@ final class NodeRuleOverridesTests: XCTestCase {
             imported.apply(to: &config)
             let previous = config
             try imported.validateCandidate(config)
+            let blocked = try NodeFilterPreview(config: config, feedID: imported.feed.id, input: ["Relay"])
+            XCTAssertEqual(blocked.hiddenExamples, ["Relay"])
+            XCTAssertTrue(blocked.blocked?.contains("中转") == true)
             XCTAssertThrowsError(try config.setExcludeKeywords(["Relay"], forFeedID: imported.feed.id))
             XCTAssertEqual(config, previous)
             config.feeds[0].excludeKeywords = ["Relay"]
@@ -151,6 +154,26 @@ final class NodeRuleOverridesTests: XCTestCase {
         XCTAssertEqual(restored.customRules[0].target, "Alternate")
         XCTAssertNil(restored.customRules[1].target)
         XCTAssertEqual(FeedRule.signature(type: .ipCIDR, value: "2001:DB8::1/32"), "IP-CIDR,2001:db8::/32")
+    }
+
+    func testFilterPreviewCountsUniqueNamesAndRestoresWithoutSaving() throws {
+        let feed = SubscriptionFeed(id: "a", name: "Demo", excludeKeywords: ["Tokyo"])
+        let nodes = ["London", "Tokyo", "Tokyo", "DIRECT"].map {
+            ProxyProfile(name: $0, host: "example.test", port: 443, feed: "a")
+        }
+        let config = AppConfig(active: nodes[0].id, activeFeedID: "a", profiles: nodes +
+            [ProxyProfile(name: "London Other", host: "other.test", port: 443, feed: "b")], feeds: [feed])
+        let preview = try NodeFilterPreview(config: config, feedID: "a", input: [" /LON/ ", "/LON/"])
+        XCTAssertEqual(preview.total, 2)
+        XCTAssertEqual(preview.selected, "London")
+        XCTAssertEqual(preview.keywords, ["/LON/"])
+        XCTAssertEqual(preview.hiddenExamples, ["London"])
+        XCTAssertEqual(preview.restoredExamples, ["Tokyo"])
+        XCTAssertNil(preview.blocked)
+        XCTAssertEqual(try NodeFilterPreview(config: config, feedID: "a", input: []).restored, 1)
+        XCTAssertThrowsError(try NodeFilterPreview(config: config, feedID: "a", input: ["/[/"]))
+        XCTAssertThrowsError(try NodeFilterPreview(config: config, feedID: "b", input: []))
+        XCTAssertEqual(config.activeFeed?.excludeKeywords, ["Tokyo"])
     }
 
     func testFilteringKeepsRawNodesAndProtectsBuiltinsAndGroupsAcrossSync() throws {

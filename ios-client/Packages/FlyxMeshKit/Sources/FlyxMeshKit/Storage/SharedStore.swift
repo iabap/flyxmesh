@@ -1,8 +1,17 @@
 import Foundation
+import os
 
 public struct SharedStore: Sendable {
     public static let appGroup = "group.io.flyxmesh.ios"
     public let directory: URL
+    private var configCache: OSAllocatedUnfairLock<ConfigurationDocument?>?
+
+    /// Opt into retaining a single configuration across reads and writes.
+    public func cachingConfiguration() -> Self {
+        var copy = self
+        copy.configCache = .init(initialState: nil)
+        return copy
+    }
 
     public init(directory: URL? = nil, appGroup: String? = nil) throws {
         let files = FileManager.default
@@ -59,34 +68,85 @@ public struct SharedStore: Sendable {
     }
 
     @discardableResult
-    public func saveConfig(_ config: AppConfig, preservingMode: Bool = false) throws -> AppConfig {
+    public func saveConfig(_ config: AppConfig, preservingMode: Bool = false,
+                           ifUnchanged expected: AppConfig? = nil,
+                           download: SubscriptionImport? = nil) throws -> AppConfig {
         try SharedStateLock.withLock(in: directory) {
             var next = config
-            if preservingMode, let current = try load(AppConfig.self, from: "config.json") {
-                next.mode = current.mode
+            if var expected {
+                // A widget or the tunnel may write while the app is reviewing a change.
+                expected.migrateActiveSource()
+                guard try loadConfig() == expected else {
+                    throw FlyxMeshError.invalid("本机配置已变化，请重新核对后再试。")
+                }
+            } else if preservingMode, let mode = try savedMode() {
+                next.mode = mode
             }
-            try save(next, as: "config.json")
+            if let download { return try publish(download, in: next) }
+            try writeConfiguration(next)
             return next
+        }
+    }
+
+    /// Merge the notice into the latest app-group snapshot. Widgets and the
+    /// tunnel can change the mode or the active node during a network request.
+    public func recordSyncFailure(for source: SubscriptionFeed, message: String, now: Date = Date()) throws -> AppConfig? {
+        try SharedStateLock.withLock(in: directory) {
+            var current = try loadConfig()
+            guard current.canSync(source),
+                  let index = current.feeds.firstIndex(where: { $0.id == source.id }) else { return nil }
+            current.feeds[index].attemptedAt = now
+            current.feeds[index].syncError = LogStore.redact(message)
+            try writeConfiguration(current)
+            return current
         }
     }
 
     public func loadOrCreateConfig() throws -> AppConfig {
         try SharedStateLock.withLock(in: directory) {
-            if let current = try load(AppConfig.self, from: "config.json") {
-                var migrated = current
-                migrated.migrateActiveSource()
-                if migrated != current { try save(migrated, as: "config.json") }
+            if let document = try readConfiguration(), let migrated = document.migrated {
+                if migrated != document.source { try writeConfiguration(migrated) }
                 return migrated
             }
             let initial = AppConfig()
-            try save(initial, as: "config.json")
+            try writeConfiguration(initial)
             return initial
         }
     }
     public func loadConfig() throws -> AppConfig {
-        var config = try load(AppConfig.self, from: "config.json") ?? AppConfig()
-        config.migrateActiveSource()
-        return config
+        try readConfiguration()?.migrated ?? AppConfig()
+    }
+
+    private var configURL: URL { directory.appendingPathComponent("config.json") }
+
+    // Always read the shared file. Widgets and the provider can replace it
+    // with an equally long document before the Darwin notification arrives.
+    private func savedMode() throws -> RoutingMode? {
+        guard let bytes = try read(configURL) else { return nil }
+        if let cached = configCache?.withLock({ $0 }), cached.bytes == bytes { return cached.source.mode }
+        return try JSONDecoder().decode(AppConfig.self, from: bytes).mode
+    }
+
+    private func readConfiguration() throws -> ConfigurationDocument? {
+        guard let bytes = try read(configURL) else {
+            configCache?.withLock { $0 = nil }
+            return nil
+        }
+        if let cached = configCache?.withLock({ $0 }), cached.migrated != nil, cached.bytes == bytes {
+            return cached
+        }
+        let document = try ConfigurationDocument(decoding: bytes)
+        configCache?.withLock { $0 = document }
+        return document
+    }
+
+    private func writeConfiguration(_ config: AppConfig) throws {
+        guard let configCache else { return try save(config, as: "config.json") }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let document = try ConfigurationDocument(saving: config, previous: configCache.withLock { $0 }, encoder: encoder)
+        try write(document.bytes, to: configURL)
+        configCache.withLock { $0 = document }
     }
 
     public func saveSnapshot(_ snapshot: TunnelSnapshot) throws {
@@ -157,6 +217,43 @@ public struct SharedStore: Sendable {
         throw FlyxMeshError.unavailable("未收到本次配置的确认，请检查 VPN 是否仍在运行，并确认主应用与隧道扩展使用同一 App Group。")
     }
 
+    // Called under SharedStateLock. A single atomic config write makes all
+    // downloaded formats visible together to the app, widgets and tunnel.
+    private func publish(_ download: SubscriptionImport, in config: AppConfig) throws -> AppConfig {
+        let id = download.feed.id
+        guard let index = config.feeds.firstIndex(where: { $0.id == id }),
+              config.feeds[index].url == download.feed.url, download.feed.url != nil, !download.bodies.isEmpty else {
+            throw FlyxMeshError.invalid("订阅已变化，请重新同步。")
+        }
+        let revision = UUID()
+        let root = try feedDirectory(id)
+        let stage = snapshot(in: root, revision: revision)
+        let files = FileManager.default
+        try files.createDirectory(at: stage, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var next = config
+        next.feeds[index].bodyRevision = revision
+        do {
+            for (format, bytes) in download.bodies {
+                guard bytes.count <= format.limit else { throw FlyxMeshError.invalid("订阅文件过大。") }
+                let url = try bodyFile(feedID: id, format: format, revision: revision)
+                try write(bytes, to: url)
+            }
+            try writeConfiguration(next)
+        } catch {
+            try? remove(stage)
+            throw error
+        }
+
+        // Clean up pre-versioning documents and abandoned staging directories
+        // only after the new revision has been published.
+        for format in SubscriptionFormat.allCases { try? removeFeedBody(feedID: id, format: format) }
+        for name in (try? files.contentsOfDirectory(atPath: root.path)) ?? [] {
+            guard name.hasPrefix("rev-"), let old = UUID(uuidString: String(name.dropFirst(4))), old != revision else { continue }
+            try? remove(root.appendingPathComponent(name))
+        }
+        return next
+    }
+
     public func saveFeedBody(_ data: Data, feedID: String, format: SubscriptionFormat) throws {
         guard data.count <= format.limit else { throw FlyxMeshError.invalid("Feed body exceeds the size limit") }
         let file = try bodyFile(feedID: feedID, format: format)
@@ -166,11 +263,25 @@ public struct SharedStore: Sendable {
     }
 
     public func loadFeedBody(feedID: String, format: SubscriptionFormat) throws -> Data? {
-        try read(bodyFile(feedID: feedID, format: format))
+        let revision = try loadConfig().feeds.first { $0.id == feedID }?.bodyRevision
+        return try read(bodyFile(feedID: feedID, format: format, revision: revision))
+    }
+
+    public func loadFeedBody(for feed: SubscriptionFeed, format: SubscriptionFormat) throws -> Data? {
+        try read(bodyFile(feedID: feed.id, format: format, revision: feed.bodyRevision))
     }
 
     public func hasFeedBody(feedID: String, format: SubscriptionFormat) -> Bool {
-        guard let file = try? bodyFile(feedID: feedID, format: format),
+        let revision = try? loadConfig().feeds.first { $0.id == feedID }?.bodyRevision
+        return hasFeedBody(feedID: feedID, format: format, revision: revision)
+    }
+
+    public func hasFeedBody(for feed: SubscriptionFeed, format: SubscriptionFormat) -> Bool {
+        hasFeedBody(feedID: feed.id, format: format, revision: feed.bodyRevision)
+    }
+
+    private func hasFeedBody(feedID: String, format: SubscriptionFormat, revision: UUID?) -> Bool {
+        guard let file = try? bodyFile(feedID: feedID, format: format, revision: revision),
               let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               values.isRegularFile == true else { return false }
         return (values.fileSize ?? 0) > 0
@@ -198,7 +309,11 @@ public struct SharedStore: Sendable {
         return directory.appendingPathComponent("feeds", isDirectory: true).appendingPathComponent(id, isDirectory: true)
     }
 
-    private func bodyFile(feedID: String, format: SubscriptionFormat) throws -> URL {
+    private func snapshot(in root: URL, revision: UUID) -> URL {
+        root.appendingPathComponent("rev-" + revision.uuidString, isDirectory: true)
+    }
+
+    private func bodyFile(feedID: String, format: SubscriptionFormat, revision: UUID? = nil) throws -> URL {
         let name: String
         switch format {
         case .pxlocal: name = "pxlocal.json"
@@ -206,7 +321,9 @@ public struct SharedStore: Sendable {
         case .clash: name = "clash.yaml"
         case .base64: name = "base64.txt"
         }
-        return try feedDirectory(feedID).appendingPathComponent(name)
+        let root = try feedDirectory(feedID)
+        let folder = revision.map { snapshot(in: root, revision: $0) } ?? root
+        return folder.appendingPathComponent(name)
     }
 
     private func save<T: Encodable>(_ value: T, as name: String) throws {

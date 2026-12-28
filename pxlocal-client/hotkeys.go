@@ -96,13 +96,16 @@ func (s *HotkeySettings) normalize() error {
 	return nil
 }
 
-func (a *app) storeHotkeys(next HotkeySettings) error {
+func (a *app) storeHotkeys(next HotkeySettings, previous *HotkeySettings) error {
 	if err := next.normalize(); err != nil {
 		return err
 	}
 	a.hotkeyMu.Lock()
 	defer a.hotkeyMu.Unlock()
 	cfg, _ := a.routing()
+	if previous != nil && *previous != cfg.Settings.Hotkeys {
+		return errors.New("快捷键已变化，请还原后重新编辑")
+	}
 	if err := a.reloadHotkeys(next, true); err != nil {
 		return err
 	}

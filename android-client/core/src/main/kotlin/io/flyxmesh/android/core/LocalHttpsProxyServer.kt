@@ -181,7 +181,7 @@ class LocalHttpsProxyServer(
             val config = current.config
             val activeProfile = current.activeProfile
             val (action, rule) = current.rules.decision(request.host, resolved)
-            val selected = if (config.mode == RoutingMode.RULE && config.activeFeed != null && rule.target != activeProfile?.name) {
+            val selected = if (action == RuleAction.PROXY && config.mode == RoutingMode.RULE && rule.target != activeProfile?.name) {
                 current.ruleProfiles[rule.target] ?: activeProfile
             } else activeProfile
             tracking = Tracking(request.host, request.port, action, if (action == RuleAction.PROXY) selected?.name ?: action.title else action.title, rule)

@@ -258,6 +258,56 @@ public enum SingboxConfigCompiler {
         try jsonData(outbound(for: profile, tag: profile.name))
     }
 
+    /// Materialize just the selected relay chain. An unresolved member or a
+    /// cycle must fail closed instead of sending a probe to the exit directly.
+    public static func diagnosticOutbounds(for profile: ProxyProfile, catalog: ActiveNodeCatalog,
+                                           liveMembers: [String: String] = [:]) throws -> Data {
+        let config = catalog.config
+        guard config.engine == .singbox, catalog.node(id: profile.id) == profile else {
+            throw FlyxMeshError.invalid("节点已变化，请重新检测。")
+        }
+        if !profile.isStandalone, let feed = config.activeFeed { try config.validateRelayFilters(in: feed) }
+        var outbounds: [[String: Any]] = []
+        var seen = Set<String>()
+        var current = profile
+        while true {
+            guard seen.insert(current.id).inserted, outbounds.count < 32 else {
+                throw FlyxMeshError.invalid("中转链路循环或过长。")
+            }
+            let tag = outbounds.isEmpty ? "proxy" : "hop-\(outbounds.count)"
+            var row = try outbound(for: current, tag: tag)
+            guard let reference = row["detour"] ?? row["dialer-proxy"] else {
+                outbounds.append(row)
+                break
+            }
+            guard var name = reference as? String, !name.trimmed.isEmpty else {
+                throw FlyxMeshError.invalid("节点的中转设置无效。")
+            }
+            var groups = Set<String>()
+            while let group = catalog.groupsByName[name] {
+                if group.type == .direct { name = "DIRECT"; break }
+                guard groups.insert(name).inserted else { throw FlyxMeshError.invalid("中转策略组存在循环。") }
+                guard let member = config.selectedMember(in: group, liveMembers: liveMembers) else {
+                    throw FlyxMeshError.invalid("请先为中转策略组选择可用节点。")
+                }
+                name = member
+            }
+            let next = "hop-\(outbounds.count + 1)"
+            row["dialer-proxy"] = nil
+            row["detour"] = next
+            outbounds.append(row)
+            if let relay = catalog.member(named: name) {
+                current = relay
+            } else if ["DIRECT", "COMPATIBLE", "PASS"].contains(name), outbounds.count < 32 {
+                outbounds.append(["tag": next, "type": "direct"])
+                break
+            } else {
+                throw FlyxMeshError.invalid("找不到可用的中转节点，请检查订阅和节点过滤设置。")
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: outbounds)
+    }
+
     private static func outbound(for input: ProxyProfile, tag: String) throws -> [String: Any] {
         let profile = try input.normalized()
         let parsed: [String: Any]?

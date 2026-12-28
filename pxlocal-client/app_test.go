@@ -21,6 +21,105 @@ func setTestElevation(t *testing.T, elevated bool) {
 	t.Cleanup(func() { processElevated = previous })
 }
 
+func TestRuntimeSessionStart(t *testing.T) {
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "pxlocal.json")}
+	run := &proxyRuntime{}
+	before := time.Now().Unix()
+	a.commitRuntime(run, nil)
+	if started := a.statusLockedSnapshot().StartedAt; started < before || started > time.Now().Unix() {
+		t.Fatalf("invalid session start %d", started)
+	}
+	a.runSince = time.Now().Add(-time.Hour)
+	start := a.runSince
+	if err := a.action("theme", actionInput{Theme: "dark"}); err != nil {
+		t.Fatal(err)
+	}
+	if a.runSince != start || a.statusLockedSnapshot().StartedAt != start.Unix() {
+		t.Fatal("a UI preference reset the runtime start")
+	}
+	a.detachRuntime()
+	if a.statusLockedSnapshot().StartedAt != 0 {
+		t.Fatal("detached runtime reported a session")
+	}
+	a.commitRuntime(nil, nil)
+	if a.statusLockedSnapshot().StartedAt != 0 || !a.runSince.IsZero() {
+		t.Fatal("stopped runtime reported a session")
+	}
+}
+
+func TestSidebarPreferenceStaysLocalAndPreservesTheRunningRoute(t *testing.T) {
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
+	a.cfg.Theme, a.cfg.NodeList = "dark", true
+	run := &proxyRuntime{}
+	a.commitRuntime(run, nil)
+	a.failoverProbeCancel = func() { t.Error("sidebar change cancelled a probe") }
+	revision, site, start := a.revision, a.siteRevision, a.runSince
+	for _, value := range []string{"rail", "full", "auto", "rail"} {
+		payload, _ := json.Marshal(actionInput{Sidebar: value})
+		res := desktopControlRequest(a, http.MethodPost, "/api/sidebar", string(payload))
+		if res.Code != http.StatusOK {
+			t.Fatal(res.Body.String())
+		}
+		want := value
+		if want == "auto" {
+			want = ""
+		}
+		saved, err := loadConfig(a.path)
+		if err != nil || saved.Sidebar != want || saved.Theme != "dark" || !saved.NodeList {
+			t.Fatalf("sidebar %q failed to persist alongside theme and list settings: %v", value, err)
+		}
+		if a.statusLockedSnapshot().Sidebar != want || a.run != run || a.runSince != start || a.revision != revision || a.siteRevision != site {
+			t.Fatal("sidebar preference did not propagate in place")
+		}
+	}
+	for _, value := range []string{"", "off", "horizontal"} {
+		if err := a.action("sidebar", actionInput{Sidebar: value}); err == nil || a.cfg.Sidebar != "rail" {
+			t.Errorf("accepted invalid sidebar layout %q", value)
+		}
+	}
+	if encoded, err := json.Marshal(a.exportBackup(true).Data); err != nil || strings.Contains(string(encoded), `"sidebar"`) {
+		t.Fatalf("sidebar layout must stay on this device: %v", err)
+	}
+	a.path = t.TempDir()
+	if err := a.action("sidebar", actionInput{Sidebar: "full"}); err == nil || a.cfg.Sidebar != "rail" {
+		t.Fatal("published a preference before writing it")
+	}
+}
+
+func TestAppearanceChangesKeepNetworkRevisionAndSupportSystem(t *testing.T) {
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
+	a.cfg.NodeList = true
+	a.failoverProbeCancel = func() { t.Error("appearance change cancelled a probe") }
+	revision, site := a.revision, a.siteRevision
+	for _, option := range []string{"dark", "system", "light", "system"} {
+		req, _ := json.Marshal(actionInput{Theme: option})
+		res := desktopControlRequest(a, http.MethodPost, "/api/theme", string(req))
+		if res.Code != http.StatusOK {
+			t.Fatal(res.Body.String())
+		}
+		want := option
+		if want == "system" {
+			want = ""
+		}
+		c, err := loadConfig(a.path)
+		if err != nil || c.Theme != want || !c.NodeList || a.cfg.Theme != want || a.revision != revision || a.siteRevision != site {
+			t.Fatalf("theme %q changed another preference or invalidated a route: %v", option, err)
+		}
+		var snapshot map[string]any
+		s := desktopControlRequest(a, http.MethodGet, "/api/status", "")
+		if json.Unmarshal(s.Body.Bytes(), &snapshot) != nil || snapshot["theme"] != want {
+			t.Errorf("other window cannot observe %q: %s", option, s.Body)
+		}
+	}
+	if err := a.action("theme", actionInput{Theme: "other"}); err == nil {
+		t.Fatal("accepted an unknown appearance")
+	}
+	a.path = t.TempDir()
+	if err := a.action("theme", actionInput{Theme: "dark"}); err == nil || a.cfg.Theme != "" {
+		t.Fatal("appearance changed despite failed persistence")
+	}
+}
+
 func TestTUNSettings(t *testing.T) {
 	setTestElevation(t, false)
 	cfg := defaults()
@@ -67,6 +166,39 @@ func TestTUNSettings(t *testing.T) {
 	a.run = &mihomoRuntime{tunActive: effectiveTUN(a.cfg)}
 	if snapshot := a.statusLockedSnapshot(); !snapshot.Elevated || !snapshot.TUNActive {
 		t.Fatalf("saved TUN was not restored on a supported core: %+v", snapshot)
+	}
+}
+
+func TestIntegrationOnlyChangesTheRequestedOption(t *testing.T) {
+	setTestElevation(t, true)
+	cfg := defaults()
+	cfg.Engine = "mihomo"
+	cfg.Settings = Settings{SystemProxy: true, ProxyBypass: "fresh.example.test", Hotkeys: HotkeySettings{ToggleWindow: "Ctrl+Alt+F3"}}
+	a := &app{cfg: cfg, path: filepath.Join(t.TempDir(), "pxlocal.json")}
+	previous := false
+	enable := actionInput{Name: "tun", Engine: cfg.Engine, Enabled: true, PreviousSystemProxy: &previous}
+	if err := a.action("integration", enable); err == nil || a.cfg.Settings != cfg.Settings {
+		t.Fatalf("stale system proxy value was accepted: %v", err)
+	}
+	previous = true
+	enable.Engine = "singbox"
+	if err := a.action("integration", enable); err == nil || a.cfg.Settings != cfg.Settings {
+		t.Fatalf("stale core was accepted: %v", err)
+	}
+	enable.Engine = cfg.Engine
+	expected := cfg.Settings
+	expected.TUN, expected.SystemProxy = true, false
+	if err := a.action("integration", enable); err != nil || a.cfg.Settings != expected {
+		t.Fatalf("TUN changed unrelated preferences: %+v, %v", a.cfg.Settings, err)
+	}
+	setTestElevation(t, false)
+	a.cfg.Engine = "https"
+	expected.TUN = false
+	if err := a.action("integration", actionInput{Name: "tun"}); err != nil || a.cfg.Settings != expected {
+		t.Fatalf("could not clear inactive preference: %+v, %v", a.cfg.Settings, err)
+	}
+	if err := a.action("integration", actionInput{Name: "unknown"}); err == nil || a.cfg.Settings != expected {
+		t.Fatalf("unsupported option: %v", err)
 	}
 }
 
@@ -330,7 +462,7 @@ func TestStartKeepsConfiguredPortsAfterConflict(t *testing.T) {
 		if !errors.As(err, &conflict) || conflict.port != port || conflict.network != network {
 			t.Fatalf("expected %s port %d conflict, got %v", network, port, err)
 		}
-		if snapshot := a.statusLockedSnapshot(); snapshot.Running || !snapshot.PortConflict {
+		if snapshot := a.statusLockedSnapshot(); snapshot.Running || !snapshot.PortConflict || snapshot.ConflictPort != port {
 			t.Fatalf("expected a stopped proxy with a port conflict, got %+v", snapshot)
 		}
 		saved, err := loadConfig(a.path)
@@ -347,6 +479,21 @@ func TestStartKeepsConfiguredPortsAfterConflict(t *testing.T) {
 	}
 	if !listenerReady(t.Context(), cfg.HTTPPort) || !listenerReady(t.Context(), cfg.SOCKSPort) {
 		t.Fatalf("configured ports %d/%d not listening", cfg.HTTPPort, cfg.SOCKSPort)
+	}
+}
+
+func TestStaleConnectionActionsCannotReplaceARecoveredEngine(t *testing.T) {
+	cfg := defaults()
+	cfg.Engine = "mihomo"
+	a := &app{cfg: cfg, revision: 16}
+	stale := uint64(15)
+	for _, action := range []string{"run", "fallback", "engine", "mode"} {
+		if err := a.action(action, actionInput{PreviousRevision: &stale, Running: true, Engine: "https", Mode: "direct"}); err == nil {
+			t.Fatalf("accepted stale %s", action)
+		}
+		if a.cfg.Engine != cfg.Engine || a.cfg.Mode != cfg.Mode || a.revision != 16 || a.run != nil || a.fault != nil {
+			t.Fatalf("stale %s changed the recovered session", action)
+		}
 	}
 }
 

@@ -38,7 +38,10 @@ struct RelayFilter {
 
 extension AppConfig {
     func validateRelayFilters(in feed: SubscriptionFeed) throws {
-        let excluded = excludedNodeNames(in: feed)
+        try validateRelayFilters(in: feed, excluded: excludedNodeNames(in: feed))
+    }
+
+    func validateRelayFilters(in feed: SubscriptionFeed, excluded: Set<String>) throws {
         guard !excluded.isEmpty else { return }
         let nodes = profiles.filter { $0.feed == feed.id && $0.outboundJSON != nil }
         for (source, entries) in Dictionary(grouping: nodes, by: \.source) {

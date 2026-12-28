@@ -3,6 +3,7 @@ package io.flyxmesh.android.core
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import java.net.URI
 import java.time.OffsetDateTime
 import java.time.Instant
 
@@ -16,7 +17,8 @@ object BackupService {
         @SerialName("auto_sync") val autoSync: Boolean = true,
         @SerialName("exclude_keywords") val excludeKeywords: List<String> = emptyList(),
         @SerialName("disabled_feed_rules") val disabledFeedRules: List<String> = emptyList(),
-        val id: String? = null
+        val id: String? = null,
+        @SerialName("use_subscription_dns") val useSubscriptionDNS: Boolean = false
     )
 
     @Serializable
@@ -52,42 +54,68 @@ object BackupService {
         val data: Data
     )
 
-    fun export(config: AppConfig, includeSecrets: Boolean = false): String {
+    private val compactID = Regex("[0-9a-f]{32}")
+    private val mobileID = Regex("(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+    private fun offlineID(value: String) = when {
+        value.matches(compactID) -> value
+        value.matches(mobileID) -> value.lowercase().replace("-", "")
+        else -> null
+    }
+
+    fun export(config: AppConfig, includeSecrets: Boolean = false): String =
+        exportBytes(config, includeSecrets).decodeToString()
+
+    fun exportBytes(config: AppConfig, includeSecrets: Boolean = false): ByteArray {
         val manual = config.profiles.filter { it.feed.isEmpty() }
         val data = Data(config.engine.name.lowercase(), config.mode, config.theme.name.lowercase().takeUnless { it == "system" }.orEmpty(),
-            config.delayTestURL.takeIf(String::isNotBlank), config.autoFailover.takeIf { it },
+            config.delayTestURL.takeIf { it.isNotBlank() && (includeSecrets || config.delayTarget?.hasQuery == false && '#' !in it) }, config.autoFailover.takeIf { it },
             config.settings.httpPort, config.settings.socksPort, config.settings.allowLAN, config.customRules,
             if (config.ruleFallback == RuleFallback.FEED) "" else config.ruleFallback.name.lowercase(),
             config.settings.proxyBypass, config.settings.hotkeys, config.xrayGroups.ifEmpty { null },
             manual.filter { it.protocolName in setOf("", "https") }.takeIf { includeSecrets && it.isNotEmpty() },
             manual.filterNot { it.protocolName in setOf("", "https") }.takeIf { includeSecrets && it.isNotEmpty() },
-            config.feeds.mapNotNull { feed -> feed.url?.let {
-                Feed(feed.name, it, if (feed.kind == "flyx") "flyx" else "mihomo", feed.autoSync, feed.excludeKeywords,
-                    feed.disabledFeedRules)
-            } }
-                .takeIf { includeSecrets && it.isNotEmpty() },
+            if (includeSecrets) config.feeds.mapNotNull { feed ->
+                if (!feed.url.isNullOrBlank()) Feed(feed.name, feed.url, if (feed.kind == "flyx") "flyx" else "mihomo",
+                    feed.autoSync, feed.excludeKeywords, feed.disabledFeedRules)
+                else if (feed.excludeKeywords.isNotEmpty() || feed.disabledFeedRules.isNotEmpty()) {
+                    offlineID(feed.id)?.let { id ->
+                        Feed(name = feed.name, id = id, kind = feed.kind, autoSync = false,
+                            excludeKeywords = feed.excludeKeywords, disabledFeedRules = feed.disabledFeedRules)
+                    }
+                } else null
+            }.ifEmpty { null } else null,
             config.perAppMode, config.perAppPackages.takeIf { includeSecrets }.orEmpty(),
             config.takeIf { includeSecrets }, config.interruptOnSwitch, config.disabledFeedRules)
         val safeData = if (includeSecrets) data else data.copy(perAppMode = PerAppMode.OFF)
-        return flyxJson.encodeToString(Envelope(FORMAT, 1, Instant.now().toString(), includeSecrets, safeData))
+        val bytes = flyxJson.encodeToString(Envelope(FORMAT, 1, Instant.now().toString(), includeSecrets, safeData)).encodeToByteArray()
+        require(bytes.size <= LIMIT) { "备份超过 8 MiB" }
+        return bytes
     }
 
     fun import(document: String, current: AppConfig = AppConfig(), onSkippedOffline: (Int) -> Unit = {}): AppConfig {
+        val plan = preview(document, current)
+        onSkippedOffline(plan.skippedOffline)
+        return plan.applyTo(current)
+    }
+
+    fun preview(document: String, current: AppConfig, adjust: (AppConfig) -> AppConfig = { it }): BackupPlan {
         require(document.toByteArray().size <= LIMIT) { "备份超过 8 MiB" }
         val root = objectJson(document)
         if ("format" !in root) {
             require(root.keys.any { it in setOf("settings", "active", "feeds", "profiles", "groupSelections") }) { "无法识别备份" }
-            return validate(flyxJson.decodeFromJsonElement<AppConfig>(normalizeRawConfig(root)))
+            val restored = validate(flyxJson.decodeFromJsonElement<AppConfig>(normalizeRawConfig(root)))
+            return BackupPlan(current, restored, adjust, includesSecrets = true, replacesAll = true, legacy = true)
         }
         val body = root.obj("data") ?: error("备份缺少配置")
         val mapped = normalizedRulesField(body, "custom_rules")
         val envelope = flyxJson.decodeFromJsonElement<Envelope>(JsonObject(root + ("data" to mapped)))
         require(envelope.format == FORMAT && envelope.version == 1) { "不支持的备份版本" }
-        envelope.exportedAt?.let(OffsetDateTime::parse)
+        val exportedAt = envelope.exportedAt?.let { OffsetDateTime.parse(it).toInstant() }
         val data = envelope.data
         require(envelope.includesSecrets || (data.profiles.isNullOrEmpty() && data.iosProfiles.isNullOrEmpty() &&
             data.feeds.isNullOrEmpty() && data.androidConfig == null)) { "脱敏备份包含节点或订阅" }
-        validatePorts(data.httpPort, data.socksPort)
+        validateProxyPorts(data.httpPort, data.socksPort)
         val importedRules = data.customRules
         val manual = data.profiles.orEmpty() + data.iosProfiles.orEmpty()
         require(manual.all { it.id.isNotEmpty() && it.feed.isEmpty() } && manual.map { it.id }.distinct().size == manual.size &&
@@ -97,15 +125,31 @@ object BackupService {
             require(oldProfiles[node.id]?.feed.isNullOrEmpty() || data.androidConfig != null) { "手动节点 ID 与订阅节点冲突" }
             node.id to node.copy(source = "manual")
         }
-        val feeds = current.feeds.toMutableList()
-        var skippedOffline = 0
+        // A full Android snapshot replaces local feeds. A retired/invalid local URL must not block recovery.
+        val feeds = if (data.androidConfig != null) mutableListOf() else current.feeds.toMutableList()
+        val existing = mutableMapOf<URI, Int>()
+        val offline = mutableMapOf<String, Int>()
+        feeds.forEachIndexed { index, entry ->
+            if (entry.url.isNullOrBlank()) offlineID(entry.id)?.let { offline[it] = index }
+            else {
+                val uri = subscriptionURI(entry.url)
+                val link = if (entry.kind == "flyx") flyxURI(uri, "pxlocal") else uri
+                existing.putIfAbsent(URI(link.toASCIIString()), index)
+            }
+        }
+        val updated = mutableSetOf<Int>()
+        val skipped = mutableSetOf<String>()
         for (feed in data.feeds.orEmpty()) {
-            if (feed.url == null) {
-                require(feed.id?.matches(Regex("[0-9a-f]{32}")) == true &&
-                    (feed.excludeKeywords.isNotEmpty() || feed.disabledFeedRules.isNotEmpty())) { "无效的离线订阅设置" }
-                val index = feeds.indexOfFirst { it.url == null && it.id == feed.id }
-                if (index == -1) skippedOffline++
-                else feeds[index] = feeds[index].copy(excludeKeywords = feed.excludeKeywords, disabledFeedRules = feed.disabledFeedRules)
+            if (feed.url.isNullOrEmpty()) {
+                val key = feed.id?.let(::offlineID)
+                require(key != null && (feed.excludeKeywords.isNotEmpty() || feed.disabledFeedRules.isNotEmpty() ||
+                    feed.useSubscriptionDNS)) { "无效的离线订阅设置" }
+                val index = offline[key]
+                if (index == null) skipped += key
+                else if (feed.excludeKeywords.isNotEmpty() || feed.disabledFeedRules.isNotEmpty()) {
+                    updated += index
+                    feeds[index] = feeds[index].copy(excludeKeywords = feed.excludeKeywords, disabledFeedRules = feed.disabledFeedRules)
+                }
                 continue
             }
             var url = subscriptionURI(feed.url)
@@ -117,21 +161,30 @@ object BackupService {
             }
             if (kind == "flyx") url = flyxURI(url, "pxlocal")
             val link = url.toASCIIString()
-            val index = feeds.indexOfFirst { it.url == link }
-            if (index < 0) feeds += SubscriptionFeed(stableID("subscription\u0000$link"), feed.name.ifBlank { url.host }, link, kind,
-                autoSync = feed.autoSync, excludeKeywords = feed.excludeKeywords, disabledFeedRules = feed.disabledFeedRules)
-            else feeds[index] = feeds[index].copy(name = feed.name.ifBlank { feeds[index].name }, autoSync = feed.autoSync,
-                excludeKeywords = feed.excludeKeywords, disabledFeedRules = feed.disabledFeedRules)
+            val index = existing.putIfAbsent(URI(link), feeds.size)
+            if (index == null) {
+                feeds += SubscriptionFeed(stableID("subscription\u0000$link"), feed.name.ifBlank { url.host }, link, kind,
+                    autoSync = feed.autoSync, excludeKeywords = feed.excludeKeywords, disabledFeedRules = feed.disabledFeedRules)
+            } else {
+                if (index < current.feeds.size) updated += index
+                feeds[index] = feeds[index].copy(name = feed.name.ifBlank { feeds[index].name }, autoSync = feed.autoSync,
+                    excludeKeywords = feed.excludeKeywords, disabledFeedRules = feed.disabledFeedRules)
+            }
         }
         val base = data.androidConfig ?: current.copy(profiles = (oldProfiles + incoming).values.toList(), feeds = feeds,
             perAppMode = data.perAppMode, perAppPackages = data.perAppPackages)
-        return validate(base.copy(engine = ProxyEngine.entries.find { it.name.equals(data.engine, true) } ?: ProxyEngine.HTTPS,
+        val restored = validate(base.copy(engine = ProxyEngine.entries.find { it.name.equals(data.engine, true) } ?: ProxyEngine.HTTPS,
             mode = data.mode, theme = ThemePreference.entries.find { it.name.equals(data.theme, true) } ?: ThemePreference.SYSTEM,
             delayTestURL = data.delayTestURL.orEmpty(), autoFailover = data.autoFailover ?: false, customRules = importedRules,
             interruptOnSwitch = data.interruptOnSwitch, disabledFeedRules = data.disabledFeedRules,
             settings = ProxySettings(data.httpPort, data.socksPort, data.allowLAN, data.proxyBypass, data.hotkeys.orEmpty()),
             ruleFallback = when (data.ruleFallback) { "direct" -> RuleFallback.DIRECT; "proxy" -> RuleFallback.PROXY; "", "auto" -> RuleFallback.FEED
-                else -> error("无效的默认路由动作") }, xrayGroups = data.xrayGroups.orEmpty())).also { onSkippedOffline(skippedOffline) }
+                else -> error("无效的默认路由动作") }, xrayGroups = data.xrayGroups.orEmpty()))
+        val replace = data.androidConfig != null
+        return BackupPlan(current, restored, adjust, envelope.includesSecrets, exportedAt, replacesAll = replace,
+            skippedOffline = if (replace) 0 else skipped.size, feedsUpdated = if (replace) 0 else updated.size,
+            manualUpdated = if (replace) 0 else incoming.keys.count { it in oldProfiles },
+            hasDesktopDNS = data.feeds.orEmpty().any { it.useSubscriptionDNS })
     }
 
     private fun normalizedRulesField(root: JsonObject, key: String): JsonObject {
@@ -182,14 +235,15 @@ object BackupService {
 
     fun validate(config: AppConfig): AppConfig {
         require(config.version in 1..2) { "不支持的配置版本" }
-        validatePorts(config.settings.httpPort, config.settings.socksPort)
+        validateProxyPorts(config.settings.httpPort, config.settings.socksPort)
         val feeds = config.feeds.map { feed ->
             require(feed.id.isNotBlank() && feed.name.isNotBlank()) { "无效的订阅" }
-            feed.url?.let(::subscriptionURI)
+            val link = feed.url?.takeIf { it.isNotBlank() }
+            link?.let(::subscriptionURI)
             validateGroupGraph(feed.groups)
             feed.clashGroups?.let(::validateGroupGraph)
             feed.clashRouting?.sanitizedProviders()
-            feed.copy(rules = feed.rules.map { it.copy(value = normalizeRule(it.type, it.value)) },
+            feed.copy(url = link, rules = feed.rules.map { it.copy(value = normalizeRule(it.type, it.value)) },
                 excludeKeywords = NodeExclusions.normalize(feed.excludeKeywords))
         }
         require(feeds.distinctBy { it.id }.size == feeds.size) { "订阅 ID 重复" }
@@ -200,9 +254,7 @@ object BackupService {
             input.normalized().let { if (it.id.isBlank()) it.copy(id = ProxyProfile.newID()) else it }
         }
         require(nodes.distinctBy { it.id }.size == nodes.size) { "节点 ID 重复" }
-        val bypass = RuleEngine.bypassEntries(config.settings.proxyBypass)
-        require(config.settings.proxyBypass.toByteArray().size <= 4096 &&
-            bypass.all { it == "<local>" || it.matches(Regex("[A-Za-z0-9.*?_:/\\[\\]-]+")) }) { "无效的代理绕过列表" }
+        val bypass = normalizeProxyBypass(config.settings.proxyBypass)
         val rules = config.customRules.map(CustomRule::normalized)
         val ruleIDs = mutableSetOf<String>()
         val normalizedRules = rules.map { rule ->
@@ -212,26 +264,10 @@ object BackupService {
         require(packages.size <= 10000 && packages.all { it.matches(Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*")) }) { "无效的应用包名" }
         return config.copy(feeds = feeds, profiles = nodes, customRules = normalizedRules, perAppPackages = packages,
             delayTestURL = normalizeDelayURL(config.delayTestURL),
-            settings = config.settings.copy(proxyBypass = bypass.joinToString(";"))).migrated().also { validated ->
+            settings = config.settings.copy(proxyBypass = bypass)).migrated().also { validated ->
                 validated.feeds.forEach(validated::validateRelayFilters)
             }
     }
 
-    fun normalizeDelayURL(value: String): String {
-        if (value.isBlank()) return ""
-        require(value.length <= 2048) { "测速地址过长" }
-        val uri = subscriptionURI(value)
-        val host = canonicalHost(uri.host)
-        val ip = literalAddress(host)
-        val reserved = listOf("192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24",
-            "203.0.113.0/24", "240.0.0.0/4", "100::/64", "2001:db8::/32", "2002::/16")
-        require(!RuleEngine.isLocal(host) && validHost(host) && '_' !in host &&
-            if (ip != null) reserved.none { IPPrefix.parse(it)?.contains(ip) == true }
-            else host.substringAfterLast('.').firstOrNull() in 'a'..'z') { "测速地址必须是公开地址" }
-        return uri.toASCIIString()
-    }
-
-    private fun validatePorts(http: Int, socks: Int) {
-        require(http in 1..65535 && socks in 1..65535 && http != socks) { "代理端口无效或重复" }
-    }
+    fun normalizeDelayURL(value: String): String = DelayTarget.parse(value).value
 }

@@ -14,6 +14,7 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
         public let activeFeedSyncedAt: Date?
         public let policyMembers: [String: String]?
         public let localProxyPort: UInt16?
+        public let localSOCKSPort: UInt16?
         public let startedAt: Date?
         public let lastError: String?
     }
@@ -30,7 +31,8 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
         ConnectionStatus(state: state, engine: engine, mode: mode, activeNodeID: activeNodeID,
                          activeNodeName: activeNodeName, activeFeedID: activeFeedID,
                          activeFeedSyncedAt: activeFeedSyncedAt, policyMembers: policyMembers,
-                         localProxyPort: localProxyPort, startedAt: startedAt, lastError: lastError)
+                         localProxyPort: localProxyPort, localSOCKSPort: localSOCKSPort,
+                         startedAt: startedAt, lastError: lastError)
     }
 
     public var state: State
@@ -42,8 +44,11 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
     public var activeFeedSyncedAt: Date?
     public var policyMembers: [String: String]?
     public var localProxyPort: UInt16?
+    public var localSOCKSPort: UInt16?
     public var startedAt: Date?
     public var updatedAt: Date
+    // Configuration changes also advance updatedAt. Only a successful counter read advances this date.
+    public var trafficMeasuredAt: Date?
     public var totals: TrafficMeter.Totals
     public var samples: [TrafficSample]
     public var lastError: String?
@@ -64,6 +69,12 @@ public struct TunnelSnapshot: Codable, Equatable, Sendable {
         self.totals = totals
         self.samples = samples
         self.lastError = lastError
+    }
+
+    public mutating func clearTraffic() {
+        trafficMeasuredAt = nil
+        totals = .init()
+        samples = []
     }
 }
 
@@ -128,7 +139,7 @@ public enum TunnelIPC {
 
     public struct Request: Codable, Equatable, Sendable {
         public enum Command: String, Codable, Sendable {
-            case status, reloadConfig, switchNode, setMode, recentConnections, logs, testDelay
+            case status, reloadConfig, switchNode, setMode, recentConnections, logs, clearLogs, testDelay
         }
 
         public var id: UUID
@@ -139,9 +150,11 @@ public enum TunnelIPC {
         public var nodeName: String?
         public var testURL: String?
         public var timeoutMS: Int?
+        public var probeToken: String?
+        public var logCutoff: Date?
 
         public init(id: UUID = UUID(), command: Command, nodeID: String? = nil, mode: RoutingMode? = nil, limit: Int? = nil,
-                    nodeName: String? = nil, testURL: String? = nil, timeoutMS: Int? = nil) {
+                    nodeName: String? = nil, testURL: String? = nil, timeoutMS: Int? = nil, logCutoff: Date? = nil) {
             self.id = id
             self.command = command
             self.nodeID = nodeID
@@ -150,6 +163,7 @@ public enum TunnelIPC {
             self.nodeName = nodeName
             self.testURL = testURL
             self.timeoutMS = timeoutMS
+            self.logCutoff = logCutoff
         }
 
         public func validate() throws {
@@ -157,11 +171,10 @@ public enum TunnelIPC {
                 throw FlyxMeshError.invalid("switchNode requires a node ID")
             }
             if command == .setMode, mode == nil { throw FlyxMeshError.invalid("setMode requires a routing mode") }
+            if command == .clearLogs, logCutoff == nil { throw FlyxMeshError.invalid("clearLogs requires a cutoff date") }
             if command == .testDelay {
                 guard nodeID?.trimmed.isEmpty == false || nodeName?.trimmed.isEmpty == false,
-                      let testURL, let address = URLComponents(string: testURL), testURL.utf8.count <= 2048,
-                      ["http", "https"].contains(address.scheme?.lowercased() ?? ""), address.host?.isEmpty == false,
-                      address.user == nil, address.password == nil,
+                      let testURL, !testURL.trimmed.isEmpty, (try? DelayTarget(testURL)) != nil,
                       let timeoutMS, (1...60_000).contains(timeoutMS) else {
                     throw FlyxMeshError.invalid("testDelay requires a node, HTTP(S) URL and valid timeout")
                 }

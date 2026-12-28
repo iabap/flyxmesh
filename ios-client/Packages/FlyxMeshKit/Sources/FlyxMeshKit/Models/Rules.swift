@@ -125,7 +125,7 @@ func validHost(_ host: String) -> Bool {
     }
 }
 
-private func normalizedRuleValue(_ value: String, type: RuleType) throws -> String {
+func normalizedRuleValue(_ value: String, type: RuleType) throws -> String {
     let raw = value.trimmed
     let error = FlyxMeshError.invalid("Invalid \(type.label) rule value")
     guard !raw.isEmpty else { throw error }

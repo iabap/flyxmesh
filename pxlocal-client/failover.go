@@ -8,6 +8,8 @@ import (
 
 var failoverInterval = 30 * time.Second
 
+const failoverCandidateLimit = 6
+
 type failoverNode struct {
 	id, name string
 	https    Profile
@@ -63,21 +65,28 @@ func (a *app) failoverNodes(cfg Config) (failoverNode, []failoverNode) {
 			node := failoverNode{id: n.ID, name: n.Name, xray: n}
 			if n.ID == active.ID {
 				current = node
-			} else {
+			} else if len(candidates) < failoverCandidateLimit {
 				candidates = append(candidates, node)
+			}
+			if current.id != "" && len(candidates) == failoverCandidateLimit {
+				break
 			}
 		}
 	} else {
 		sourceID := cfg.sourceID()
+		filter := cfg.profileFilter(sourceID)
 		for _, p := range cfg.Profiles {
-			if p.Feed != sourceID || cfg.profileExcluded(p) {
+			if p.Feed != sourceID || filter.matches(p.Name) {
 				continue
 			}
 			node := failoverNode{id: p.ID, name: p.Name, https: p}
 			if p.ID == cfg.Active {
 				current = node
-			} else {
+			} else if len(candidates) < failoverCandidateLimit {
 				candidates = append(candidates, node)
+			}
+			if current.id != "" && len(candidates) == failoverCandidateLimit {
+				break
 			}
 		}
 	}
@@ -93,8 +102,7 @@ type failoverState struct {
 func (a *app) checkFailover(parent context.Context, probe failoverProbe, state *failoverState) {
 	a.mu.Lock()
 	cfg, revision := a.cfg, a.revision
-	// The single-outlet failover switch is hidden when Xray has groups.
-	// Probing XrayActive then can probe a different path from the chosen
+	// When Xray has groups, probing XrayActive can test a different path from the chosen
 	// group, and selecting a backup would overwrite the user's selector.
 	xray, _ := a.run.(*xrayRuntime)
 	if a.closing || a.switching || a.run == nil || !cfg.AutoFailover || cfg.Mode == "direct" ||
@@ -117,7 +125,7 @@ func (a *app) checkFailover(parent context.Context, probe failoverProbe, state *
 		*state = failoverState{revision: revision}
 	}
 	current, candidates := a.failoverNodes(cfg)
-	if ctx.Err() != nil || current.id == "" || probe(ctx, cfg, current) == nil {
+	if ctx.Err() != nil || current.id == "" || len(candidates) == 0 || probe(ctx, cfg, current) == nil {
 		state.failures = 0
 		return
 	}
@@ -129,7 +137,7 @@ func (a *app) checkFailover(parent context.Context, probe failoverProbe, state *
 		return
 	}
 	state.failures = 0
-	for _, node := range candidates[:min(6, len(candidates))] {
+	for _, node := range candidates {
 		if ctx.Err() != nil {
 			return
 		}

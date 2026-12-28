@@ -227,3 +227,37 @@ func TestFailoverLimitsCandidatesAndThrottlesWarning(t *testing.T) {
 		t.Fatalf("unexpected probe or warning count: %d, %v", calls, a.logs.list())
 	}
 }
+
+func TestFailoverSkipsSingleNodeAndIgnoresFilteredBackups(t *testing.T) {
+	a := newFailoverFixture(t)
+	t.Cleanup(func() { _ = a.shutdown() })
+	a.cfg.Feeds[0].ExcludeKeywords = []string{"/备用[一二]/"}
+	state := failoverState{revision: a.revision, failures: 1}
+	a.checkFailover(t.Context(), func(context.Context, Config, failoverNode) error {
+		t.Fatal("the only visible node should not be probed")
+		return nil
+	}, &state)
+	if state.failures != 0 || len(a.logs.list()) != 0 {
+		t.Fatalf("ineligible source retained a failure or warning: %+v", state)
+	}
+
+	a.cfg.Feeds[0].ExcludeKeywords = []string{"备用一"}
+	active, backups := a.failoverNodes(a.cfg)
+	if active.id != "primary" || len(backups) != 1 || backups[0].id != "same" {
+		t.Fatal("expected only the visible backup from the current source")
+	}
+}
+
+func TestFailoverAlwaysFindsLatePrimary(t *testing.T) {
+	a := newFailoverFixture(t)
+	t.Cleanup(func() { _ = a.shutdown() })
+	for range 12 {
+		a.cfg.Profiles = append(a.cfg.Profiles, Profile{ID: uniqueID(), Feed: "subscription"})
+	}
+	last := a.cfg.Profiles[len(a.cfg.Profiles)-1]
+	a.cfg.Active = last.ID
+	current, candidates := a.failoverNodes(a.cfg)
+	if current.id != last.ID || len(candidates) != failoverCandidateLimit || candidates[0].id != "primary" {
+		t.Fatal("candidate cap must not hide a later primary or reorder backups")
+	}
+}

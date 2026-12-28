@@ -126,6 +126,8 @@ type Config struct {
 	DelayTestURL      string                 `json:"delay_test_url,omitempty"`
 	AutoFailover      bool                   `json:"auto_failover,omitempty"`
 	Theme             string                 `json:"theme,omitempty"`
+	Sidebar           string                 `json:"sidebar,omitempty"`
+	NodeList          bool                   `json:"node_list,omitempty"`
 	HTTPPort          int                    `json:"http_port"`
 	SOCKSPort         int                    `json:"socks_port"`
 	AllowLAN          bool                   `json:"allow_lan,omitempty"`
@@ -354,6 +356,11 @@ func loadConfig(path string) (Config, error) {
 	if err = readJSON(f, &c); err != nil {
 		return c, err
 	}
+	// Older versions persisted the original sync error, possibly including
+	// a signed request. Mask that historical text before exposing the state.
+	for i := range c.Feeds {
+		c.Feeds[i].SyncError = redactDetail(c.Feeds[i].SyncError)
+	}
 	if c.CustomRules == nil && c.LegacyRules != nil {
 		c.CustomRules, c.RuleFallback = migrateLegacyRuleText(*c.LegacyRules)
 		c.LegacyRules = nil
@@ -430,16 +437,18 @@ func (c *Config) replaceHTTPSNodes(id string, nodes []Profile) {
 	if id == c.ActiveFeedID {
 		state.ActiveNode = c.Active
 	}
-	old := make(map[string]Profile)
+	old := make(map[string]int)
 	kept := make([]Profile, 0, len(c.Profiles)+len(nodes))
-	for _, p := range c.Profiles {
+	for i, p := range c.Profiles {
 		if p.Feed == id {
-			old[p.ID] = p
+			old[p.ID] = i
 		} else {
 			kept = append(kept, p)
 		}
 	}
-	seen := make(map[string]bool)
+	start := len(kept)
+	seen := make(map[string]bool, len(nodes))
+	exact := 0
 	for _, p := range nodes {
 		hash := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%s\x00%s", id, p.Host, p.Port, p.SNI, p.Username)))
 		p.ID = hex.EncodeToString(hash[:16])
@@ -447,25 +456,15 @@ func (c *Config) replaceHTTPSNodes(id string, nodes []Profile) {
 			continue
 		}
 		seen[p.ID] = true
-		p.Source, p.Feed = "flyx", id
-		p.IP = old[p.ID].IP
-		if _, exists := old[p.ID]; !exists {
-			var match string
-			for id, previous := range old {
-				if p.Name == previous.Name && p.Host == previous.Host && p.Port == previous.Port && p.SNI == previous.SNI {
-					if match != "" {
-						match = ""
-						break
-					}
-					match = id
-				}
-			}
-			p.IP = old[match].IP
-			if match != "" && state.ActiveNode == match {
-				state.ActiveNode = p.ID
-			}
+		p.Source, p.Feed, p.IP = "flyx", id, ""
+		if index, ok := old[p.ID]; ok {
+			exact++
+			p.IP = c.Profiles[index].IP
 		}
 		kept = append(kept, p)
+	}
+	if exact < len(old) && exact < len(kept)-start {
+		state.inheritHTTPSNodes(c.Profiles, old, kept[start:], seen)
 	}
 	c.Profiles = kept
 	c.SourceStates[id] = state

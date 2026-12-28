@@ -2,6 +2,61 @@ import XCTest
 @testable import FlyxMeshKit
 
 final class ConnectionHistoryTests: XCTestCase {
+    func testOnlyWebOriginsAreSuggestedForDiagnosticInput() {
+        var record = ConnectionRecord(host: "EXAMPLE.org.", port: 443,
+            decision: .init(action: .proxy, matchedRuleDescription: "MATCH", layer: .fallback))
+        XCTAssertEqual(record.webTraceTarget, "https://example.org")
+        record.host = "2001:db8::1"
+        record.port = 8080
+        XCTAssertEqual(record.webTraceTarget, "http://[2001:db8::1]:8080")
+        record.port = 8443
+        XCTAssertEqual(record.webTraceTarget, "https://[2001:db8::1]:8443")
+        record.port = 80
+        record.network = "udp"
+        XCTAssertNil(record.webTraceTarget)
+        record.network = "tcp"
+        record.host = "name@host.example/private"
+        XCTAssertNil(record.webTraceTarget)
+        record.host = "valid.example"
+        record.port = 22
+        XCTAssertNil(record.webTraceTarget)
+    }
+
+    func testRoutingSummaryMatchesPanelAndExcludesTraceDetails() throws {
+        var trace = DomainTraceResult(domain: "EXAMPLE.ORG.", url: URL(string: "https://example.org/private?token=key"),
+                                      engine: .singbox, mode: .rule)
+        XCTAssertNil(trace.routingSummary)
+        trace.dns.addresses = ["203.0.113.3"]
+        trace.rule = .init(status: .warning, label: "private rule", action: .proxy, target: "private node", estimated: true)
+        trace.route.chain = ["private chain"]
+        let raw = try XCTUnwrap(trace.routingSummary)
+        let json = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? NSDictionary
+        XCTAssertEqual(json, ["type": "flyx-routing-v1", "domain": "example.org", "engine": "singbox",
+                             "mode": "rule", "action": "proxy", "estimated": true] as NSDictionary)
+        var invalid = DomainTraceResult(domain: "user@bad.example", url: nil, engine: .https, mode: .global)
+        invalid.rule.action = .direct
+        XCTAssertNil(invalid.routingSummary)
+    }
+
+    func testConnectionTermsCanSpanFieldsWithoutMatchingInferredPolicy() {
+        var record = ConnectionRecord(host: "img.taobao.com.", port: 443,
+            decision: RouteDecision(action: .direct, matchedRuleDescription: "本地分流", layer: .custom,
+                                    ruleType: .domainSuffix, ruleValue: "taobao.com"),
+            observedRule: "策略组", chain: ["东京", "Prime"])
+        record.network = "tcp"
+        record.destinationIP = "203.0.113.16"
+        XCTAssertTrue(ConnectionSearch(" 淘宝　TCP\t443 直连 113.16 domain-suffix ").matches(record))
+        XCTAssertTrue(record.matchesDestination("策略组 东京 prime"))
+        XCTAssertFalse(record.matchesDestination("淘宝 udp"))
+        record.inferred = true
+        XCTAssertFalse(record.matchesDestination("本地分流"))
+        XCTAssertFalse(record.matchesDestination("直连"))
+        record.observedAction = .reject
+        XCTAssertTrue(record.matchesDestination("淘宝 拦截"))
+        XCTAssertTrue(record.matchesDestination("拒绝 REJECT"))
+        XCTAssertTrue(record.matchesDestination("　 \n"))
+    }
+
     func testActualActionAndAddressSearch() {
         var record = ConnectionRecord(host: "h5.m.taobao.com", port: 443,
             decision: RouteDecision(action: .direct, matchedRuleDescription: "local", layer: .feed))

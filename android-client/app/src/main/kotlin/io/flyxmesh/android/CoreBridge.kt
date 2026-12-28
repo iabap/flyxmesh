@@ -15,6 +15,7 @@ import java.net.URLEncoder
 
 interface EngineSession : Closeable {
     val port: Int
+    val localSocksPort: Int? get() = null
     val transport: String
     fun telemetry(): EngineTelemetry = EngineTelemetry()
     fun switch(group: String, member: String?): Boolean = false
@@ -41,9 +42,8 @@ object NativeHttpsCore {
         LocalHttpsProxyServer(config, port) { FlyxState.log("warn", it) }.start()
 
     fun <T> diagnostic(config: AppConfig, profile: ProxyProfile, block: (Int) -> T): T {
-        val selection = config.copy(engine = ProxyEngine.HTTPS, mode = RoutingMode.GLOBAL, activeFeedID = null, active = profile.id,
-            profiles = listOf(profile.copy(feed = "")), feeds = emptyList(), groupSelections = emptyMap())
-        return start(selection, 0).use { block(it.port) }
+        require(profile.compatible(ProxyEngine.HTTPS)) { "此节点需要通过对应的代理内核检测" }
+        return start(config.httpsDiagnostic(profile), 0).use { block(it.port) }
     }
 
     fun startTunnel(service: FlyxVpnService, config: AppConfig): EngineSession {
@@ -169,7 +169,14 @@ internal class ClashClient(
 
     fun delay(profile: ProxyProfile, url: String): Int? {
         val tag = compiled.proxyTags[profile.id] ?: return null
-        return request("GET", "/proxies/${encode(tag)}/delay?url=${encode(url)}&timeout=4500", readTimeout = 6000).int("delay")
+        val path = "/proxies/${encode(tag)}"
+        val value = request("GET", "$path/delay?url=${encode(url)}&timeout=4500&expected=204", readTimeout = 6000)
+            .int("delay") ?: return null
+        // Mihomo reports elapsed time on a status mismatch, with the verdict
+        // stored separately per URL. Never forward the URL map to the UI.
+        val state = request("GET", path).obj("extra")?.obj(url) ?: return null
+        check(value > 0 && state.bool("alive")) { "测速地址未返回 HTTP 204" }
+        return value
     }
 
     fun closeConnections() { request("DELETE", "/connections") }

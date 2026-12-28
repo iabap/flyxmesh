@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const defaultDelayURL = "https://www.gstatic.com/generate_204"
@@ -25,7 +26,9 @@ func normalizeDelayURL(raw string) (string, error) {
 		return "", nil
 	}
 	target, err := customSiteTarget(raw)
-	if err != nil || !strings.Contains(raw, "://") || strings.Contains(raw, "\\") {
+	if err != nil || len(target.url) > 2048 || !strings.Contains(raw, "://") || strings.Contains(raw, "\\") ||
+		strings.IndexFunc(raw, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }) >= 0 ||
+		strings.HasSuffix(target.name, ".lan") || target.name == "home.arpa" || strings.HasSuffix(target.name, ".home.arpa") {
 		return "", errors.New("测速地址须为不含凭据的公网 HTTP 或 HTTPS 网址")
 	}
 	return target.url, nil

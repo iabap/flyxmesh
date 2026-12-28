@@ -11,37 +11,44 @@
 </head>
 <body class="is-booting">
   <aside class="sidebar" aria-label="FlyxMesh">
-    <a class="sidebar-status-card" href="/" data-tab="overview" aria-label="代理状态与概览">
+    <a class="sidebar-status-card" href="/" data-tab="overview" title="返回概览">
+      <span class="brand"><img src="/brand.svg" alt="" width="34" height="34">FlyxMesh</span>
       <span class="status" id="status" role="status"><i aria-hidden="true"></i><span>正在连接</span></span>
       <span class="sidebar-status-meta" id="sidebar-meta">正在读取…</span>
     </a>
     <nav role="tablist" aria-label="主导航" aria-orientation="vertical">
       <button type="button" id="tab-overview" role="tab" aria-selected="true" aria-controls="overview" data-tab="overview">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>概览与连接
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg><span class="nav-full">概览与连接</span><span class="nav-short" aria-hidden="true">概览</span>
       </button>
       <button type="button" id="tab-profiles" role="tab" aria-selected="false" aria-controls="profiles" data-tab="profiles" tabindex="-1">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1"/><path d="M12 8v4m-7 4v-4h14v4"/><rect x="2" y="16" width="6" height="5" rx="1"/><rect x="16" y="16" width="6" height="5" rx="1"/></svg>代理节点
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1"/><path d="M12 8v4m-7 4v-4h14v4"/><rect x="2" y="16" width="6" height="5" rx="1"/><rect x="16" y="16" width="6" height="5" rx="1"/></svg><span class="nav-full">代理节点</span><span class="nav-short" aria-hidden="true">节点</span>
         <span class="nav-count" id="nav-nodes" aria-hidden="true">0</span>
       </button>
       <button type="button" id="tab-site-probes" role="tab" aria-selected="false" aria-controls="site-probes" data-tab="site-probes" tabindex="-1">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h5l2-4 3 8 3-4h5"/></svg>连通检测
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h5l2-4 3 8 3-4h5"/></svg><span class="nav-full">连通检测</span><span class="nav-short" aria-hidden="true">检测</span>
       </button>
       <button type="button" id="tab-subscriptions" role="tab" aria-selected="false" aria-controls="subscriptions" data-tab="subscriptions" tabindex="-1">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h4"/></svg>订阅与导入
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h4"/></svg><span class="nav-full">订阅与导入</span><span class="nav-short" aria-hidden="true">订阅</span>
         <span class="nav-count" id="nav-feeds" aria-hidden="true">0</span>
       </button>
       <button type="button" id="tab-rules" role="tab" aria-selected="false" aria-controls="rules" data-tab="rules" tabindex="-1">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>分流规则
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg><span class="nav-full">分流规则</span><span class="nav-short" aria-hidden="true">规则</span>
       </button>
       <button type="button" id="tab-logs" role="tab" aria-selected="false" aria-controls="logs" data-tab="logs" tabindex="-1">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>运行日志
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg><span class="nav-full">运行日志</span><span class="nav-short" aria-hidden="true">日志</span>
       </button>
       <button type="button" id="tab-settings" role="tab" aria-selected="false" aria-controls="settings" data-tab="settings" tabindex="-1">
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>设置与更新
-        <span class="nav-count update-badge" id="nav-update-badge" hidden>新</span>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span class="nav-full">设置与更新</span><span class="nav-short" aria-hidden="true">设置</span>
+        <span class="nav-count update-badge" id="nav-update-badge" hidden title="有可用更新">新</span>
       </button>
     </nav>
-    <div class="sidebar-controls">
+    <button id="compact-options" type="button" aria-expanded="false" aria-controls="sidebar-controls" title="内核、分流与连接控制">
+      <span>连接控制</span>
+      <span class="rail-engine" aria-hidden="true">HTTPS</span>
+      <span class="rail-mode" aria-hidden="true">规则</span>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <div class="sidebar-controls" id="sidebar-controls">
       <div id="engine-label" class="control-label">代理内核</div>
       <div class="segments engine-switch" role="group" aria-label="代理内核">
         <button type="button" data-engine="https" aria-pressed="false" title="内置 HTTPS">HTTPS</button><button type="button" data-engine="mihomo" aria-pressed="false">Mihomo</button>
@@ -65,206 +72,383 @@
         </button>
       </div>
     </div>
+    <button type="button" id="rail-toggle" class="quiet" data-proxy-toggle disabled>
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9m-5-6a8 8 0 1 0 10 0"/></svg><span>启动代理</span>
+    </button>
   </aside>
   <main>
     <div id="fault-box" class="warning" hidden>
-      <span id="fault" role="alert"></span>
-      <button id="retry-proxy" type="button" hidden>重试启动</button>
-      <button id="fallback" type="button" hidden>切回内置 HTTPS 并启动</button>
-    </div>
-    <div id="update-banner" class="surface update-banner" role="status" hidden>
-      <div class="update-banner-main">
-        <strong id="update-banner-title"></strong>
-        <span id="update-banner-desc" class="small"></span>
-        <div id="update-banner-progress" class="update-progress" hidden>
-          <progress value="0" max="1"></progress>
-          <span class="small" id="update-banner-progress-text"></span>
+      <div class="fault-summary">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4v-1"/></svg>
+        <div>
+          <strong id="fault-title" tabindex="-1">连接异常</strong>
+          <p id="fault" role="alert"></p>
         </div>
       </div>
-      <div class="actions">
-        <button type="button" id="update-banner-install" class="primary" data-action="install-update" hidden>立即更新并重启</button>
-        <button type="button" id="update-banner-open" class="quiet" data-action="open-release" data-id="flyxmesh">查看发布页</button>
-        <button type="button" id="update-banner-dismiss" class="quiet">稍后</button>
+      <div id="fault-actions" class="actions" hidden>
+        <button id="fault-remedy" type="button" hidden></button>
+        <button id="retry-proxy" type="button" hidden>重试启动</button>
+        <button id="fallback" type="button" hidden>切回内置 HTTPS 并启动</button>
+        <button id="fault-logs" type="button" class="quiet">查看日志</button>
+      </div>
+    </div>
+    <div id="update-slot">
+      <div id="update-banner" class="surface update-banner" role="group" aria-labelledby="update-banner-title" hidden>
+        <div class="update-heading">
+          <span class="update-symbol" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+          </span>
+          <div class="update-banner-main" role="status" aria-atomic="true">
+            <strong id="update-banner-title" tabindex="-1"></strong>
+            <span id="update-banner-desc" class="small"></span>
+          </div>
+        </div>
+        <div class="actions">
+          <button type="button" id="update-banner-install" class="primary" hidden>更新并重启</button>
+          <button type="button" id="update-banner-cancel" hidden>取消下载</button>
+          <button type="button" id="update-banner-open" class="quiet" data-action="open-release" data-id="flyxmesh">查看发布页</button>
+          <button type="button" id="update-banner-dismiss" class="quiet">稍后</button>
+        </div>
+        <div id="update-banner-progress" class="update-progress" hidden>
+          <progress aria-label="更新进度" aria-describedby="update-banner-progress-text"></progress>
+          <span class="small" id="update-banner-progress-text"></span>
+        </div>
+        <details id="update-release-notes" hidden>
+          <summary>更新说明</summary>
+          <div class="update-notes"></div>
+        </details>
       </div>
     </div>
     <section id="overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
       <header class="section-head">
         <h1>概览与连接</h1>
+        <button type="button" id="overview-diagnostics"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>连通检测</button>
       </header>
       <div class="workspace">
-        <section class="surface connection" aria-labelledby="active-node">
-          <div class="connection-top">
-            <p class="small">当前节点</p>
-            <span id="overview-state" class="status" role="status"><i aria-hidden="true"></i><span>正在读取…</span></span>
-          </div>
-          <div class="connection-current">
-            <div class="connection-node">
-              <h2 id="active-node">正在读取节点…</h2>
-              <div class="connection-detail">
-                <span id="active-detail" class="small" hidden></span>
-                <span id="current-latency" class="latency" data-speed="idle" hidden></span>
-                <button id="test-current" class="quiet" type="button" disabled aria-label="测试当前节点延迟"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0H4Zm8-4 4-5"/><circle cx="12" cy="14" r="1"/></svg><span>测速</span></button>
+        <div class="workspace-column">
+          <section class="surface setup-panel" id="first-connection" aria-labelledby="setup-title" hidden>
+            <h2 id="setup-title">添加第一条线路</h2>
+            <p class="small">导入配置后，选择节点即可启动代理。</p>
+            <button type="button" data-action="add-subscription">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 13 4-4m-2-3 2-2a4 4 0 0 1 6 6l-3 3a4 4 0 0 1-6 0m1 5-2 2a4 4 0 0 1-6-6l3-3a4 4 0 0 1 6 0"/></svg>
+              <span>导入在线订阅<small>使用订阅链接，支持自动同步</small></span>
+            </button>
+            <button type="button" id="setup-offline" aria-haspopup="dialog">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V5h7l2 2h9v12H3V8Zm9 2v6m-3-3 3 3 3-3"/></svg>
+              <span>离线导入<small>从本地文件或配置文本添加</small></span>
+            </button>
+            <button type="button" id="setup-manual" aria-haspopup="dialog">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span>手动添加 HTTPS 节点<small>填写单个服务器的地址与端口</small></span>
+            </button>
+          </section>
+          <section class="surface connection" aria-labelledby="active-node">
+            <div class="connection-top">
+              <span id="overview-state" class="status" role="status"><i aria-hidden="true"></i><span>正在读取…</span></span>
+              <span id="session-duration" role="timer" aria-label="本地代理运行时长" hidden></span>
+            </div>
+            <div class="connection-current">
+              <div class="connection-node">
+                <h2 id="active-node">正在读取节点…</h2>
+                <div class="connection-detail">
+                  <span id="active-detail" class="small" hidden></span>
+                  <span id="current-latency" class="latency" data-speed="idle" hidden></span>
+                  <button id="test-current" class="quiet" type="button" disabled aria-label="测速 · 当前节点延迟"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0H4Zm8-4 4-5"/><circle cx="12" cy="14" r="1"/></svg><span>测速</span></button>
+                </div>
+              </div>
+              <div class="connection-actions">
+                <button type="button" id="overview-toggle" class="primary" data-proxy-toggle disabled>
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9m-5-6a8 8 0 1 0 10 0"/></svg><span>启动代理</span>
+                </button>
+                <button type="button" class="quiet" id="open-nodes" data-action="profiles">切换节点</button>
               </div>
             </div>
-            <div class="connection-actions">
-              <button type="button" id="overview-toggle" class="primary" data-proxy-toggle disabled>
-                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9m-5-6a8 8 0 1 0 10 0"/></svg><span>启动代理</span>
-              </button>
-              <button type="button" class="quiet" data-action="profiles">切换节点</button>
+            <div class="engine-guide" id="engine-guide" hidden>
+              <p id="engine-reason"></p>
+              <div role="group" aria-label="调整当前来源" hidden>
+                <button type="button" id="engine-filter" hidden>检查过滤</button>
+                <button type="button" data-alternative="https" hidden></button>
+                <button type="button" data-alternative="mihomo" hidden></button>
+                <button type="button" data-alternative="singbox" hidden></button>
+                <button type="button" data-alternative="xray" hidden></button>
+              </div>
             </div>
-          </div>
-          <div class="connection-context">
-            <div class="label-line"><span id="active-engine" class="badge">—</span><span id="active-mode" class="badge">—</span><span id="active-feed" class="small active-feed"></span></div>
-            <div class="connection-routing">
-              <span id="overview-system-proxy" class="small" hidden></span>
-              <span id="overview-tun" class="small" hidden></span>
+            <div class="connection-context">
+              <div class="label-line"><span id="active-engine" class="badge">—</span><span id="active-mode" class="badge">—</span><span id="active-feed" class="small active-feed"></span></div>
+              <div class="connection-routing">
+                <span id="overview-system-proxy" class="small" hidden></span>
+                <span id="overview-tun" class="small" hidden></span>
+              </div>
             </div>
-          </div>
-          <dl class="metrics">
-            <div><dt><span aria-hidden="true">↑</span> 上行速率</dt><dd id="speed-up">—</dd></div>
-            <div><dt><span aria-hidden="true">↓</span> 下行速率</dt><dd id="speed-down">—</dd></div>
-            <div id="core-traffic" hidden><dt>活跃连接</dt><dd id="connection-count">—</dd></div>
-          </dl>
-          <figure id="traffic-chart" class="traffic-chart" hidden>
-            <figcaption><span>实时流量</span><span class="traffic-key" data-channel="down">下行</span><span class="traffic-key" data-channel="up">上行</span></figcaption>
-            <svg viewBox="0 0 540 64" preserveAspectRatio="none" aria-hidden="true">
-              <path class="chart-grid" d="M0 16H540 M0 40H540 M0 63H540"/>
-              <path id="traffic-down-fill" class="chart-fill" data-channel="down"/>
-              <path id="traffic-up-fill" class="chart-fill" data-channel="up"/>
-              <path id="traffic-down-line" class="chart-line" data-channel="down"/>
-              <path id="traffic-up-line" class="chart-line" data-channel="up"/>
-            </svg>
-          </figure>
-        </section>
-        <section class="surface integration-panel" aria-labelledby="integration-title">
-          <h2 id="integration-title">Windows 系统集成</h2>
-          <div id="integration"></div>
-          <p id="proxy-hint" class="integration-hint" hidden></p>
-          <details id="global-hotkeys" hidden>
-            <summary>全局快捷键（Global Hotkeys）</summary>
-            <form id="hotkey-form">
-              <p id="hotkey-help" class="small">聚焦输入框后按组合键录制，按 Backspace 或 Esc 清空。</p>
-              <div class="hotkey-row">
-                <label for="hotkey-toggle_system_proxy">开关系统代理</label>
-                <input id="hotkey-toggle_system_proxy" name="toggle_system_proxy" type="text" readonly placeholder="未设置" aria-describedby="hotkey-help">
-                <button type="button" class="quiet" data-clear-hotkey="toggle_system_proxy" aria-label="清除开关系统代理快捷键">清除</button>
+            <section class="traffic session-last" id="session-last" aria-labelledby="session-last-title" hidden>
+              <div class="usage-head">
+                <h2 id="session-last-title">上次连接</h2>
+                <small id="usage-measured"></small>
+                <button type="button" class="quiet" id="clear-session" aria-label="清除上次连接用量" title="清除上次连接用量">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
+                </button>
               </div>
-              <div class="hotkey-row">
-                <label for="hotkey-cycle_mode">轮切分流模式</label>
-                <input id="hotkey-cycle_mode" name="cycle_mode" type="text" readonly placeholder="未设置" aria-describedby="hotkey-help">
-                <button type="button" class="quiet" data-clear-hotkey="cycle_mode" aria-label="清除轮切分流模式快捷键">清除</button>
+              <dl class="usage-values">
+                <div data-channel="down"><dt>下载</dt><dd id="usage-down"></dd></div>
+                <div data-channel="up"><dt>上传</dt><dd id="usage-up"></dd></div>
+                <div><dt>统计时长</dt><dd id="usage-duration"></dd></div>
+              </dl>
+              <svg class="usage-track" aria-hidden="true" width="100%" height="5">
+                <rect fill="var(--accent)" height="5"></rect>
+                <rect fill="var(--good)" height="5"></rect>
+              </svg>
+              <p class="small">仅统计本机用量，订阅计费以服务商为准。</p>
+            </section>
+            <div class="traffic" id="traffic-panel">
+              <div class="metrics">
+                <button type="button" class="metric" data-channel="down" aria-pressed="false" aria-controls="traffic-chart">
+                  <span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg>下载</span>
+                  <strong id="speed-down">—</strong><small id="peak-down" hidden></small>
+                </button>
+                <button type="button" class="metric" data-channel="up" aria-pressed="false" aria-controls="traffic-chart">
+                  <span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg>上传</span>
+                  <strong id="speed-up">—</strong><small id="peak-up" hidden></small>
+                </button>
+                <div id="core-traffic" class="metric" hidden><span>活跃连接</span><strong id="connection-count">—</strong></div>
               </div>
-              <div class="hotkey-row">
-                <label for="hotkey-toggle_tun">开关 TUN 代理</label>
-                <input id="hotkey-toggle_tun" name="toggle_tun" type="text" readonly placeholder="未设置" aria-describedby="hotkey-help">
-                <button type="button" class="quiet" data-clear-hotkey="toggle_tun" aria-label="清除开关 TUN 代理快捷键">清除</button>
+              <p id="traffic-empty" class="small">启动代理后显示实时速率</p>
+              <figure id="traffic-chart" class="traffic-chart" hidden>
+                <svg viewBox="0 0 540 64" preserveAspectRatio="none" role="slider" aria-label="查看流量采样" tabindex="0" aria-valuemin="0" aria-valuemax="1" aria-valuenow="1" aria-keyshortcuts="ArrowLeft ArrowRight Home End Escape">
+                  <defs>
+                    <linearGradient id="fade-down" x2="0" y2="1" data-channel="down">
+                      <stop stop-opacity=".24"/><stop offset="1" stop-opacity=".015"/>
+                    </linearGradient>
+                    <linearGradient id="fade-up" x2="0" y2="1" data-channel="up">
+                      <stop stop-opacity=".21"/><stop offset="1" stop-opacity=".015"/>
+                    </linearGradient>
+                  </defs>
+                  <path class="chart-grid" d="M0 3H540 M0 33H540 M0 63H540"/>
+                  <path id="traffic-down-fill" data-channel="down" fill="url(#fade-down)"/>
+                  <path id="traffic-up-fill" data-channel="up" fill="url(#fade-up)"/>
+                  <path id="traffic-down-line" class="chart-line" data-channel="down"/>
+                  <path id="traffic-up-line" class="chart-line" data-channel="up"/>
+                  <g id="traffic-cursor" visibility="hidden">
+                    <path d="M0 0V64"/>
+                    <path data-channel="down" d="M0 0h0"/>
+                    <path data-channel="up" d="M0 0h0"/>
+                  </g>
+                </svg>
+                <figcaption>
+                  <span id="traffic-span"></span>
+                  <span id="traffic-detail"></span>
+                  <button type="button" class="quiet" id="traffic-live" hidden title="返回实时速率 (Esc)">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 4 9l5 5M4 9h10a5 5 0 0 1 0 10h-2"/></svg>返回实时
+                  </button>
+                </figcaption>
+              </figure>
+              <div id="session-current" class="small" hidden>
+                <span id="session-note"></span>
+                <span id="session-down" data-channel="down"></span>
+                <span id="session-up" data-channel="up"></span>
               </div>
-              <div class="hotkey-row">
-                <label for="hotkey-toggle_window">显示 / 隐藏窗口</label>
-                <input id="hotkey-toggle_window" name="toggle_window" type="text" readonly placeholder="未设置" aria-describedby="hotkey-help">
-                <button type="button" class="quiet" data-clear-hotkey="toggle_window" aria-label="清除显示 / 隐藏窗口快捷键">清除</button>
-              </div>
+            </div>
+          </section>
+          <section class="surface quota-panel" aria-labelledby="quota-title">
+            <div class="panel-heading">
+              <h2 id="quota-title">订阅流量</h2>
               <div class="actions">
-                <button type="submit">保存快捷键</button>
-                <button type="button" id="hotkey-clear-all" class="quiet">全部清空</button>
+                <button type="button" class="quiet" id="overview-sync" data-action="sync" hidden>立即同步</button>
+                <button type="button" class="quiet" data-tab="subscriptions">管理订阅<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
               </div>
-              <p id="hotkey-error" class="small" role="alert" hidden></p>
-            </form>
-          </details>
-        </section>
-        <section class="surface quota-panel" aria-labelledby="quota-title">
-          <h2 id="quota-title">订阅配额</h2>
-          <div id="overview-feed"><p class="empty">导入订阅后可查看流量和到期时间。</p></div>
-        </section>
-        <section class="surface listener-panel" aria-labelledby="listener-title">
-          <h2 id="listener-title">本机代理监听</h2>
-          <div id="addresses" class="addresses"></div>
-          <label class="setting lan-setting">
-            <span>允许局域网设备接入（Allow LAN）</span>
-            <input type="checkbox" id="allow-lan" role="switch" aria-controls="lan-sharing" disabled>
-          </label>
-          <div id="lan-sharing" hidden>
-            <div id="lan-addresses" class="addresses" role="group" aria-label="局域网代理地址"></div>
-            <p class="small" id="lan-unavailable">未检测到局域网 IPv4 地址</p>
-            <p class="small">仅共享代理端口，控制界面始终限制仅本机访问。若手机等设备无法连入，请在 Windows 防火墙放行 FlyxMesh。</p>
-          </div>
-          <div id="terminal-proxy" class="terminal-proxy">
-            <span class="small">终端代理命令</span>
-            <div class="actions" role="group" aria-label="复制终端代理命令">
-              <button type="button" data-shell="powershell" aria-label="复制 PowerShell 命令"><span>PowerShell</span></button>
-              <button type="button" data-shell="cmd" aria-label="复制 CMD 命令"><span>CMD</span></button>
-              <button type="button" data-shell="git" aria-label="复制 Git 命令"><span>Git</span></button>
-              <button type="button" data-shell="bash" aria-label="复制 Bash 命令"><span>Bash</span></button>
             </div>
-          </div>
-          <details>
-            <summary>修改监听端口</summary>
-            <form id="ports" class="actions">
-              <label>HTTP 端口<input name="http_port" type="number" min="1" max="65535" required></label>
-              <label>SOCKS5 端口<input name="socks_port" type="number" min="1" max="65535" required></label>
-              <button type="submit">保存端口</button>
-              <button type="button" id="reset-ports" class="quiet">恢复默认端口</button>
-            </form>
-            <p class="small">默认 HTTP 7890、SOCKS5 7891。停止代理后可修改监听端口。</p>
-          </details>
-          <p id="https-protection" class="protection"><strong>内网直连保护</strong> · 本机、局域网和 .local 域名始终直连。</p>
-        </section>
+            <div id="overview-feed"><p class="empty">导入订阅后可查看流量和到期时间。</p></div>
+          </section>
+        </div>
+        <div class="workspace-column">
+          <section class="surface integration-panel" aria-labelledby="integration-title">
+            <h2 id="integration-title">Windows 系统集成</h2>
+            <div id="integration"></div>
+            <p id="proxy-hint" class="integration-hint" hidden></p>
+            <details id="global-hotkeys" hidden>
+              <summary>全局快捷键<span id="hotkey-summary" class="badge">未设置</span></summary>
+              <form id="hotkey-form">
+                <p id="hotkey-help" class="small">选择输入框，按住 Ctrl、Alt、Shift 或 Win，再按字母、数字或 F1–F12。按 Esc 清空。</p>
+                <div class="hotkey-row">
+                  <label for="hotkey-toggle_system_proxy">开关系统代理</label>
+                  <input id="hotkey-toggle_system_proxy" name="toggle_system_proxy" type="text" readonly placeholder="未设置" aria-describedby="hotkey-help hotkey-error">
+                  <button type="button" class="quiet" data-clear-hotkey="toggle_system_proxy" aria-label="清除开关系统代理快捷键">清除</button>
+                </div>
+                <div class="hotkey-row">
+                  <label for="hotkey-cycle_mode">轮切分流模式</label>
+                  <input id="hotkey-cycle_mode" name="cycle_mode" type="text" readonly placeholder="未设置" aria-describedby="hotkey-help hotkey-error">
+                  <button type="button" class="quiet" data-clear-hotkey="cycle_mode" aria-label="清除轮切分流模式快捷键">清除</button>
+                </div>
+                <div class="hotkey-row">
+                  <label for="hotkey-toggle_tun">开关 TUN 代理</label>
+                  <input id="hotkey-toggle_tun" name="toggle_tun" type="text" readonly placeholder="未设置" aria-describedby="hotkey-help hotkey-error">
+                  <button type="button" class="quiet" data-clear-hotkey="toggle_tun" aria-label="清除开关 TUN 代理快捷键">清除</button>
+                </div>
+                <div class="hotkey-row">
+                  <label for="hotkey-toggle_window">显示 / 隐藏窗口</label>
+                  <input id="hotkey-toggle_window" name="toggle_window" type="text" readonly placeholder="未设置" aria-describedby="hotkey-help hotkey-error">
+                  <button type="button" class="quiet" data-clear-hotkey="toggle_window" aria-label="清除显示 / 隐藏窗口快捷键">清除</button>
+                </div>
+                <div class="actions">
+                  <button type="submit" class="primary" disabled>保存快捷键</button>
+                  <button type="button" id="hotkey-undo" class="quiet" hidden>还原</button>
+                  <button type="button" id="hotkey-clear-all" class="quiet">全部清空</button>
+                </div>
+                <p id="hotkey-error" class="small" role="alert" hidden></p>
+              </form>
+            </details>
+          </section>
+          <section class="surface listener-panel" aria-labelledby="listener-title">
+            <h2 id="listener-title">本机代理地址<span class="badge" id="listener-state">未监听</span></h2>
+            <div id="addresses" class="addresses"></div>
+            <label class="setting lan-setting">
+              <span>允许局域网设备接入<small>同一网络的设备可使用本机代理，仅在可信网络开启。</small></span>
+              <input type="checkbox" id="allow-lan" role="switch" aria-controls="lan-sharing" disabled>
+            </label>
+            <div id="lan-sharing" hidden>
+              <div id="lan-addresses" class="addresses" role="group" aria-label="局域网代理地址"></div>
+              <p class="small" id="lan-unavailable">未检测到局域网 IPv4 地址</p>
+              <p class="small">只共享代理端口，控制页仅限本机访问。其他设备无法接入时，请检查防火墙和路由器的设备隔离设置。</p>
+            </div>
+            <div id="terminal-proxy" class="terminal-proxy">
+              <span class="small">终端代理命令</span>
+              <div class="actions" role="group" aria-label="复制终端代理命令">
+                <button type="button" data-shell="powershell" aria-label="复制 PowerShell 命令"><span>PowerShell</span></button>
+                <button type="button" data-shell="cmd" aria-label="复制 CMD 命令"><span>CMD</span></button>
+                <button type="button" data-shell="git" aria-label="复制 Git 命令"><span>Git</span></button>
+                <button type="button" data-shell="bash" aria-label="复制 Bash 命令"><span>Bash</span></button>
+              </div>
+            </div>
+            <details>
+              <summary>修改监听端口</summary>
+              <form id="ports" novalidate>
+                <div class="actions port-fields">
+                  <label>HTTP 端口<input name="http_port" inputmode="numeric" autocomplete="off" required aria-describedby="ports-hint"></label>
+                  <label>SOCKS5 端口<input name="socks_port" inputmode="numeric" autocomplete="off" required aria-describedby="ports-hint"></label>
+                </div>
+                <p class="small" id="ports-hint" role="status"></p>
+                <div class="actions">
+                  <button type="submit" disabled>保存端口</button>
+                  <button type="button" id="reset-ports" class="quiet">填入默认值</button>
+                  <button type="button" id="undo-ports" class="quiet" hidden>还原</button>
+                </div>
+              </form>
+            </details>
+            <p id="https-protection" class="protection"><strong>内网直连保护</strong> · 本机、局域网和 .local 域名始终直连。</p>
+          </section>
+        </div>
       </div>
     </section>
     <section id="profiles" role="tabpanel" aria-labelledby="tab-profiles" tabindex="0" hidden>
       <header class="section-head">
-        <div><h1>代理节点</h1><p>选择当前节点，或比较节点的连接延迟。</p></div>
+        <div><h1>代理节点</h1><p id="node-source" class="node-source"></p></div>
         <div class="actions">
           <button type="button" id="sort-nodes" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h14M4 12h10M4 18h6m8-4 3 3-3 3m3-3h-6"/></svg><span>按延迟排序</span></button>
           <button type="button" id="test-all"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0H4Zm8-4 4-5"/><circle cx="12" cy="14" r="1"/></svg><span>一键测速</span></button>
           <button type="button" id="add-profile" class="primary">＋ 新增节点</button>
         </div>
       </header>
-      <p id="node-source" class="small node-source"></p>
-      <p id="policy-group-notice" class="policy-group-notice" hidden>
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>
-        <span></span>
-      </p>
-      <label id="auto-failover-setting" class="surface setting" hidden>
-        <span>断线自动切备用节点<small>当前节点连续 2 次探测失败时，自动切换至同订阅下可用节点</small></span>
-        <input type="checkbox" role="switch" id="auto-failover">
-      </label>
-      <div class="toolbar">
+      <div class="toolbar node-toolbar">
         <div class="search">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
-          <input id="node-search" type="search" aria-label="搜索节点" placeholder="搜索节点">
+          <input id="node-search" type="search" aria-label="搜索节点，空格组合多个关键词" placeholder="搜索节点、协议或地址">
         </div>
+        <button type="button" id="favorite-only" aria-pressed="false" title="仅显示收藏的节点">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5-5.8-3-5.8 3 1.1-6.5-4.7-4.6 6.5-.9Z"/></svg>
+          <span>收藏</span>
+        </button>
+        <button type="button" id="added-only" aria-pressed="false" title="仅显示上次同步新增的节点" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8M12 8v8"/></svg>
+          <span>新增</span>
+        </button>
         <div id="node-filter" class="filter-chips" role="group" aria-label="节点状态">
           <button type="button" data-filter="all" aria-pressed="true">全部</button>
           <button type="button" data-filter="available" aria-pressed="false">可用</button>
+          <button type="button" data-filter="idle" aria-pressed="false">未测速</button>
           <button type="button" data-filter="timeout" aria-pressed="false">超时</button>
           <button type="button" data-filter="failed" aria-pressed="false" hidden>失败</button>
         </div>
-        <button type="button" id="toggle-policy-groups" class="quiet" aria-controls="policy-groups" hidden>展开全部</button>
-        <label class="interrupt-pill" title="切换节点自动打断旧长连接">
-          <input type="checkbox" role="switch" data-interrupt-switch id="node-interrupt-switch" aria-label="切换节点自动打断旧长连接">
-          <span>切换时断开旧连接</span>
-        </label>
-        <button type="button" id="node-feed-filter" class="quiet" data-action="edit-feed-filter" hidden>节点过滤</button>
+      </div>
+      <div class="node-meta">
+        <div class="segments" id="node-layout" role="group" aria-label="节点显示方式" hidden>
+          <button type="button" data-layout="groups" aria-pressed="true" aria-controls="policy-groups profile-list">按策略组</button>
+          <button type="button" data-layout="nodes" aria-pressed="false" aria-controls="policy-groups profile-list">按节点</button>
+        </div>
+        <p id="node-summary" role="status"></p>
+        <button type="button" id="node-reset" class="quiet" hidden>清除筛选</button>
         <span id="node-filtered-count" class="badge" hidden></span>
-        <p class="badge" id="node-summary" role="status"></p>
+        <span class="node-spacer"></span>
+        <button type="button" id="toggle-policy-groups" class="quiet" aria-controls="policy-groups" hidden>展开全部</button>
+        <div class="segments" id="node-display" role="group" aria-label="节点布局">
+          <button type="button" data-view="cards" aria-label="卡片布局" aria-pressed="true" aria-controls="policy-groups profile-list" title="卡片布局">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/></svg>
+          </button>
+          <button type="button" data-view="list" aria-label="列表布局" aria-pressed="false" aria-controls="policy-groups profile-list" title="列表布局">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11"/></svg>
+          </button>
+        </div>
+        <button type="button" id="node-settings-toggle" class="quiet" aria-controls="node-settings" aria-expanded="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m4 0h11M3 17h11m4 0h3"/><circle cx="8" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>节点设置
+        </button>
+      </div>
+      <div id="node-settings" class="surface settings-card" hidden>
+        <p class="small" id="node-navigation">聚焦节点后，用方向键浏览，Home 和 End 移到本页首尾，Page Up 和 Page Down 翻页。按回车使用所选节点或查看所属策略组。</p>
+        <label id="auto-failover-setting" class="setting">
+          <span>
+            <span class="failover-title"><span id="auto-failover-title">自动故障转移</span><span class="badge" id="failover-state" hidden></span></span>
+            <small id="failover-info"></small>
+          </span>
+          <input type="checkbox" role="switch" id="auto-failover" aria-labelledby="auto-failover-title" aria-describedby="failover-state failover-info">
+        </label>
+        <label class="setting">
+          <span>切换时断开旧连接<small>让已有连接重新建立并使用新节点。</small></span>
+          <input type="checkbox" role="switch" data-interrupt-switch id="node-interrupt-switch">
+        </label>
+        <button type="button" id="node-feed-filter" data-action="edit-feed-filter" hidden>设置订阅排除关键词</button>
+        <p id="policy-group-notice" class="policy-group-notice" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>
+          <span></span>
+        </p>
       </div>
       <div id="test-progress" class="test-progress" hidden>
         <span id="test-progress-label"></span>
         <progress aria-labelledby="test-progress-label" value="0" max="1"></progress>
+        <span id="test-counts"></span>
+        <button type="button" id="cancel-tests" class="quiet">停止测速</button>
       </div>
-      <div id="policy-groups" class="policy-groups" role="group" aria-label="策略组" hidden></div>
-      <p id="policy-group-empty" class="empty" hidden></p>
-      <div id="profile-list" class="node-grid"></div>
+      <div id="test-report" class="test-report" hidden>
+        <div class="test-outcome" role="status" aria-atomic="true">
+          <strong id="test-outcome-label"></strong>
+          <span id="test-outcome-counts"></span>
+        </div>
+        <div class="test-actions">
+          <button type="button" id="retry-tests"></button>
+          <button type="button" id="dismiss-tests" class="quiet" aria-label="关闭本轮结果" title="关闭本轮结果">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
+          </button>
+        </div>
+        <svg class="test-distribution" width="100%" height="4" aria-hidden="true">
+          <rect height="4" fill="var(--good)"></rect>
+          <rect height="4" fill="var(--amber)"></rect>
+          <rect height="4" fill="var(--bad)"></rect>
+        </svg>
+      </div>
+      <div id="policy-groups" class="policy-groups" role="group" aria-label="策略组" aria-describedby="node-navigation" hidden></div>
+      <div id="node-empty" class="empty" hidden>
+        <strong></strong><p></p>
+        <button type="button" id="node-empty-action"></button>
+      </div>
+      <p id="endpoint-context" class="small" hidden></p>
+      <div id="profile-list" class="node-grid" role="group" aria-label="节点列表" aria-describedby="node-navigation"></div>
     </section>
     <section id="site-probes" role="tabpanel" aria-labelledby="tab-site-probes" tabindex="0" hidden>
       <header class="section-head">
         <div><h1>连通检测</h1></div>
+        <div id="probe-views" class="actions segmented" role="group" aria-label="连通检测视图">
+          <button type="button" aria-controls="current-probe-view" aria-pressed="true">出口体检</button>
+          <button type="button" aria-controls="live-connections" aria-pressed="false">最近连接</button>
+          <button type="button" aria-controls="node-matrix-view" aria-pressed="false">多节点对比</button>
+        </div>
       </header>
-      <div id="probe-views" class="actions segmented" role="group" aria-label="连通检测视图">
-        <button type="button" aria-controls="current-probe-view" aria-pressed="true">当前出口体检</button>
-        <button type="button" aria-controls="node-matrix-view" aria-pressed="false">多节点横向对比</button>
-      </div>
       <div id="current-probe-view">
         <div class="actions probe-current-actions">
           <p class="small">通过当前运行中的代理检测站点，并查看实际出口与分流路径。</p>
@@ -275,11 +459,17 @@
         <div class="surface probe-controls">
           <div class="probe-environment">
             <div id="probe-context" class="label-line" aria-label="当前检测环境"></div>
-            <p id="probe-hint" class="small" role="status">请先启动代理后再进行连通检测。</p>
+            <div class="label-line">
+              <p id="probe-hint" class="small" role="status">请先启动代理后再进行连通检测。</p>
+              <button type="button" id="probe-connect" class="quiet" hidden>前往连接</button>
+            </div>
           </div>
           <form id="probe-custom">
-            <input id="probe-url" name="custom_url" placeholder="输入域名或网址，如 x.com、cursor.com" aria-label="自定义检测网址" maxlength="2048" autocomplete="off" spellcheck="false" required>
+            <input id="probe-url" name="custom_url" placeholder="输入域名或网址，如 x.com、cursor.com" aria-label="自定义检测网址" aria-describedby="probe-address-info" maxlength="2048" autocomplete="off" spellcheck="false" required>
             <button type="submit" id="probe-submit" disabled>检测站点</button>
+            <div class="diagnostic-address-info" id="probe-address-info" hidden>
+              <span class="small"></span><button type="button" class="quiet">仅保留站点</button>
+            </div>
           </form>
           <p id="probe-error" class="small" role="alert" hidden></p>
         </div>
@@ -287,11 +477,15 @@
           <div class="label-line">
             <h2 id="domain-trace-title">域名链路诊断</h2>
             <output id="domain-trace-summary" class="small"></output>
+            <span id="domain-trace-rule" hidden></span>
             <button type="button" class="quiet" id="domain-trace-copy" hidden title="仅复制域名、内核、模式和规则走向，可粘贴到面板的分流预演">复制分流摘要</button>
           </div>
           <form id="domain-trace-form" class="domain-trace-form">
-            <input id="domain-trace-target" placeholder="输入域名或网址" aria-label="诊断域名或网址" maxlength="2048" autocomplete="off" spellcheck="false" required>
+            <input id="domain-trace-target" placeholder="输入域名或网址" aria-label="诊断域名或网址" aria-describedby="trace-address-info" maxlength="2048" autocomplete="off" spellcheck="false" required>
             <button type="submit" id="domain-trace-submit" class="primary">开始诊断</button>
+            <div class="diagnostic-address-info" id="trace-address-info" hidden>
+              <span class="small"></span><button type="button" class="quiet">仅保留站点</button>
+            </div>
           </form>
           <div id="domain-trace-presets" class="filter-chips" role="group" aria-label="快速诊断域名">
             <button type="button" data-domain="img14.360buyimg.com">京东图片</button>
@@ -311,16 +505,31 @@
             <button type="button" id="probe-exit-copy" class="quiet" aria-label="复制 IP"><span>复制 IP</span></button>
           </div>
         </div>
+        <div id="probe-summary" hidden>
+          <div class="probe-metrics" role="status" aria-atomic="true">
+            <strong id="probe-total"></strong>
+            <span class="probe-passed"></span>
+            <span class="probe-restricted"></span>
+            <span class="probe-failed"></span>
+            <span class="probe-median small"></span>
+          </div>
+          <div class="actions">
+            <button type="button" id="probe-issues" class="quiet" aria-pressed="false" aria-controls="probe-grid">只看异常</button>
+            <button type="button" id="probe-retry">重测异常</button>
+          </div>
+        </div>
         <div id="probe-grid" aria-label="站点检测结果"></div>
-        <section id="live-connections" class="surface" aria-labelledby="live-title">
+      </div>
+      <section id="live-connections" class="surface" aria-labelledby="live-title" hidden>
           <header class="live-header">
-            <div><h2 id="live-title">实时连接与出口节点追踪</h2><p id="live-summary" class="small"></p></div>
+            <div><h2 id="live-title">连接记录</h2><p id="live-summary" class="small"></p></div>
             <div class="actions">
               <div class="search">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
-                <input id="live-search" type="search" aria-label="搜索域名、进程、规则或出口节点" placeholder="域名、进程、规则或出口">
+                <input id="live-search" type="search" aria-label="搜索域名、进程、规则或出口节点，空格组合关键词" placeholder="域名、进程、规则或出口，空格组合">
               </div>
               <div class="actions live-controls">
+                <button type="button" id="live-connect" class="primary" hidden>前往连接</button>
                 <button type="button" id="live-pause" aria-pressed="false">暂停刷新</button>
                 <button type="button" id="live-refresh">刷新</button>
                 <button type="button" id="flush-dns" hidden>清 DNS 缓存</button>
@@ -328,10 +537,17 @@
               </div>
             </div>
           </header>
-          <div id="live-filter" class="filter-chips" role="group" aria-label="连接状态" hidden>
-            <button type="button" data-filter="all" aria-pressed="true">全部</button>
-            <button type="button" data-filter="connected" aria-pressed="false">已建立</button>
-            <button type="button" data-filter="failed" aria-pressed="false">失败</button>
+          <div id="live-refine" hidden>
+            <div id="live-filter" class="filter-chips" role="group" aria-label="连接筛选">
+              <button type="button" data-filter="all" aria-pressed="true">全部</button>
+              <button type="button" data-filter="connected" aria-pressed="false">已建立</button>
+              <button type="button" data-filter="failed" aria-pressed="false">失败</button>
+              <button type="button" data-filter="proxy" aria-pressed="false">代理</button>
+              <button type="button" data-filter="direct" aria-pressed="false">直连</button>
+              <button type="button" data-filter="reject" aria-pressed="false">拦截</button>
+            </div>
+            <button type="button" id="live-since" class="quiet" aria-pressed="false">从现在看</button>
+            <button type="button" id="live-reset" class="quiet" hidden>清除筛选</button>
           </div>
           <p id="live-note" class="small" role="status" hidden></p>
           <div id="live-table" class="rule-table" tabindex="0" aria-label="连接追踪表格" hidden>
@@ -340,22 +556,44 @@
               <tbody id="live-rows"></tbody>
             </table>
           </div>
-        </section>
-      </div>
+      </section>
       <section id="node-matrix-view" class="surface matrix-panel" aria-label="多节点横向对比" hidden>
         <div class="matrix-head">
-          <div><h2>选择对比节点</h2><p class="small">独立探测，最多选择 8 个节点。对比期间保留当前代理线路。</p></div>
+          <div><h2>选择对比节点</h2><p class="small">独立检测最多 8 个节点，保留当前代理线路。</p></div>
           <div class="actions">
-            <button type="button" id="matrix-first" class="quiet">全选前 8</button>
+            <button type="button" id="matrix-first" class="quiet">选择前 8 个</button>
             <button type="button" id="matrix-clear" class="quiet">清空</button>
+          </div>
+        </div>
+        <div class="matrix-tools">
+          <div class="search">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+            <input type="search" id="matrix-search" placeholder="搜索节点、策略组、协议或地址" aria-label="搜索节点、策略组、协议或地址">
+          </div>
+          <div id="matrix-filter" class="filter-chips" role="group" aria-label="筛选可对比节点">
+            <button type="button" data-filter="all" aria-pressed="true">全部</button>
+            <button type="button" data-filter="favorites" aria-pressed="false">收藏</button>
+            <button type="button" data-filter="chosen" aria-pressed="false">已选</button>
           </div>
         </div>
         <div id="matrix-nodes" role="group" aria-label="可对比节点"></div>
         <div class="actions matrix-actions">
           <button type="button" class="primary" id="matrix-run" disabled>开始横向对比</button>
           <span id="matrix-count" class="small" role="status"></span>
+          <div id="matrix-pages" class="actions" role="group" aria-label="可对比节点分页" hidden>
+            <span id="matrix-range" class="small" role="status"></span>
+            <button type="button" class="quiet" id="matrix-prev" aria-controls="matrix-nodes">上一页</button>
+            <button type="button" class="quiet" id="matrix-next" aria-controls="matrix-nodes">下一页</button>
+          </div>
         </div>
         <p id="matrix-error" class="small" role="status" hidden></p>
+        <div id="matrix-summary" hidden>
+          <div class="matrix-head">
+            <h2>上次对比</h2>
+            <label>排序依据<select id="matrix-sort"><option value="">综合表现</option></select></label>
+          </div>
+          <p id="matrix-explanation" class="small" role="status"></p>
+        </div>
         <div id="matrix-table" class="rule-table" tabindex="0" aria-label="节点对比结果，可左右滚动" hidden>
           <table>
             <thead><tr>
@@ -374,21 +612,60 @@
     </section>
     <section id="subscriptions" role="tabpanel" aria-labelledby="tab-subscriptions" tabindex="0" hidden>
       <header class="section-head">
-        <div><h1>订阅与导入</h1><p>拉取在线订阅，或导入本地配置和分享链接。同一时间仅启用一个订阅或手动节点。</p></div>
+        <div><h1>订阅与导入</h1><p>添加在线订阅、配置文件或分享链接。</p></div>
         <button type="button" id="open-import" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg><span>离线导入配置…</span></button>
       </header>
       <form id="feed-url" class="surface actions feed-pull">
-        <label class="grow">订阅链接<input type="url" name="link" required placeholder="https://…" autocomplete="off"></label>
+        <div class="grow">
+          <label for="feed-link">订阅链接</label>
+          <div class="feed-entry">
+            <input id="feed-link" name="link" type="password" required placeholder="https://…" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="feed-link-summary">
+            <button id="feed-link-clear" type="button" class="quiet" aria-label="清除订阅地址" title="清除订阅地址" hidden>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12m0-12L6 18"/></svg>
+            </button>
+            <button id="feed-link-visibility" type="button" class="quiet" aria-label="显示订阅地址" title="显示订阅地址" aria-controls="feed-link" hidden>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg>
+            </button>
+          </div>
+        </div>
         <label>链接类型<select name="kind"><option value="auto">自动识别</option><option value="flyx">FLYX</option><option value="mihomo">Clash / Mihomo</option></select></label>
-        <button type="submit" class="primary">拉取订阅</button>
+        <button type="submit" class="primary" id="feed-submit" disabled>拉取订阅</button>
+        <p id="feed-link-summary" class="small" role="status" hidden></p>
       </form>
+      <div class="toolbar feed-toolbar">
+        <div class="label-line"><h2>订阅来源</h2><span class="small" id="feed-count" role="status"></span></div>
+        <div class="actions" id="feed-tools">
+          <div class="search" id="feed-search-wrap" hidden>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+            <input id="feed-search" type="search" aria-label="搜索订阅名称、域名或格式" placeholder="搜索名称、域名或格式" autocomplete="off" spellcheck="false">
+          </div>
+          <select id="feed-order" aria-label="订阅排序" hidden>
+            <option value="default">默认排序</option><option value="expiry">到期优先</option>
+            <option value="remaining">余量最少</option><option value="recent">最近更新</option><option value="name">名称排序</option>
+          </select>
+        </div>
+      </div>
+      <div id="feed-refine" hidden>
+        <div id="feed-filters" class="filter-chips" role="group" aria-label="筛选订阅来源">
+          <button type="button" data-source-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-source-filter="attention" aria-pressed="false" title="同步异常、7 天内到期（含已到期）或剩余流量不超过 10%">需关注</button>
+          <button type="button" data-source-filter="failed" aria-pressed="false">同步异常</button>
+          <button type="button" data-source-filter="expiring" aria-pressed="false" title="已到期或将在 7 天内到期">到期提醒</button>
+          <button type="button" data-source-filter="low" aria-pressed="false" title="剩余流量不超过总配额的 10%">余量不足</button>
+          <button type="button" data-source-filter="offline" aria-pressed="false">离线</button>
+        </div>
+        <p class="small" id="feed-filter-note" hidden></p>
+      </div>
       <div id="feeds" class="feed-list"></div>
+      <div class="surface empty" id="feed-no-match" hidden>
+        <span>没有匹配的订阅</span><button type="button" class="quiet" id="feed-reset">清除筛选</button>
+      </div>
     </section>
     <section id="rules" role="tabpanel" aria-labelledby="tab-rules" tabindex="0" hidden>
       <header class="section-head">
         <div>
           <h1>分流规则</h1>
-          <p id="rules-subtitle">自定义规则优先于订阅规则并跨内核生效；拉取或同步订阅后，订阅规则自动生效并在此展示。</p>
+          <p id="rules-subtitle">规则模式下按编号依次匹配。自定义规则优先，订阅同步时保留。</p>
         </div>
         <div class="actions">
           <button type="button" id="open-rule-import" aria-haspopup="dialog">批量添加 / 导入</button>
@@ -399,9 +676,20 @@
         <div class="card-head">
           <div>
             <h2 class="label-line">自定义规则 <span id="custom-rule-count" class="badge">0</span></h2>
-            <p class="small">自上而下匹配，优先级高于订阅规则，订阅同步时保留。</p>
+            <p class="small">同类型、同匹配值的规则中，第一条已启用的规则优先。</p>
           </div>
-          <button type="button" id="clear-custom-rules" class="quiet destructive" hidden>清空自定义</button>
+          <div class="actions">
+            <button type="button" id="open-rule-check" aria-haspopup="dialog" hidden>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/></svg>
+              试匹配
+            </button>
+            <button type="button" id="clear-custom-rules" class="quiet destructive" hidden>清空自定义</button>
+          </div>
+        </div>
+        <div id="rule-edit-state" hidden>
+          <strong></strong>
+          <label hidden><input type="checkbox" id="rule-edit-pin"> 置于首位</label>
+          <button type="button" class="quiet" id="cancel-rule-edit">取消编辑</button>
         </div>
         <form id="custom-rule-form" class="rule-quick-add">
           <select name="type" id="custom-rule-type" aria-label="匹配类型">
@@ -417,14 +705,40 @@
             <option value="direct">直连</option>
             <option value="reject">拒绝</option>
           </select>
-          <button type="submit" class="primary">添加规则</button>
-          <label id="custom-rule-target-field" class="rule-target-field">指定策略组/出口
-            <select name="target" id="custom-rule-target" aria-label="指定策略组或出口">
-              <option value="">默认主代理</option>
-            </select>
-          </label>
+          <div id="custom-rule-target-field" class="rule-target-field">
+            <label for="choose-rule-target">代理出口</label>
+            <input type="hidden" name="target" id="custom-rule-target">
+            <button type="button" class="rule-target-button" id="choose-rule-target" aria-haspopup="dialog">
+              <span>默认主代理</span>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+            </button>
+          </div>
+          <button type="submit" id="rule-submit" class="primary">添加规则</button>
         </form>
-        <div id="custom-rule-list" class="custom-rule-list" aria-label="自定义规则列表"></div>
+        <p id="custom-rule-advice" class="small" role="status" hidden></p>
+        <div class="rule-tools" id="custom-rule-tools">
+          <div class="search">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+            <input type="search" id="custom-rule-search" aria-controls="custom-rule-list" aria-label="搜索自定义规则" placeholder="匹配项、动作或出口，空格组合" spellcheck="false" autocomplete="off">
+          </div>
+          <div id="custom-rule-filter" class="filter-chips" role="group" aria-label="自定义规则筛选">
+            <button type="button" data-filter="all" aria-pressed="true">全部</button>
+            <button type="button" data-filter="proxy" aria-pressed="false">代理</button>
+            <button type="button" data-filter="direct" aria-pressed="false">直连</button>
+            <button type="button" data-filter="reject" aria-pressed="false">拒绝</button>
+            <button type="button" data-filter="disabled" aria-pressed="false">已停用</button>
+            <button type="button" data-filter="overridden" aria-pressed="false">已覆写</button>
+          </div>
+          <button type="button" class="quiet" id="custom-rule-reset" hidden>清除筛选</button>
+        </div>
+        <div id="custom-rule-page" class="rule-pages" role="group" aria-label="自定义规则分页" hidden>
+          <span class="small" role="status"></span>
+          <div class="actions">
+            <button type="button" class="quiet" data-page-step="-1" aria-controls="custom-rule-list">上一页</button>
+            <button type="button" class="quiet" data-page-step="1" aria-controls="custom-rule-list">下一页</button>
+          </div>
+        </div>
+        <div id="custom-rule-list" class="custom-rule-list" role="region" aria-label="自定义规则列表"></div>
       </div>
       <div id="feed-dns-bar" class="surface rule-options" hidden>
         <label class="auto-sync">使用当前订阅的 DNS<input id="feed-dns" type="checkbox" role="switch"></label>
@@ -450,16 +764,27 @@
           <output id="feed-rule-count" class="badge"></output>
         </div>
         <p id="xray-geo-notice" class="policy-group-notice geo-assets-notice" hidden></p>
-        <div class="toolbar">
+        <div class="rule-tools" id="feed-rule-tools">
           <div class="search">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
-            <input type="search" id="feed-rule-search" aria-label="搜索订阅规则" placeholder="搜索规则类型、匹配项或目标">
+            <input type="search" id="feed-rule-search" aria-controls="feed-rule-list" aria-label="搜索订阅规则" placeholder="匹配项、动作或出口，空格组合" spellcheck="false" autocomplete="off">
           </div>
-          <div id="rule-filter" class="filter-chips" role="group" aria-label="规则目标">
+          <div id="rule-filter" class="filter-chips" role="group" aria-label="订阅规则筛选">
             <button type="button" data-filter="all" aria-pressed="true">全部</button>
             <button type="button" data-filter="proxy" aria-pressed="false">代理</button>
             <button type="button" data-filter="direct" aria-pressed="false">直连</button>
             <button type="button" data-filter="reject" aria-pressed="false">拒绝</button>
+            <button type="button" data-filter="disabled" aria-pressed="false">已停用</button>
+            <button type="button" data-filter="overridden" aria-pressed="false">已覆写</button>
+            <button type="button" data-filter="unsupported" aria-pressed="false">已跳过</button>
+          </div>
+          <button type="button" class="quiet" id="feed-rule-reset" hidden>清除筛选</button>
+        </div>
+        <div id="feed-rule-page" class="rule-pages" role="group" aria-label="订阅规则分页" hidden>
+          <span class="small" role="status"></span>
+          <div class="actions">
+            <button type="button" class="quiet" data-page-step="-1" aria-controls="feed-rule-list">上一页</button>
+            <button type="button" class="quiet" data-page-step="1" aria-controls="feed-rule-list">下一页</button>
           </div>
         </div>
         <div class="rule-table" tabindex="0" role="region" aria-label="订阅规则列表">
@@ -472,31 +797,86 @@
     </section>
     <section id="logs" role="tabpanel" aria-labelledby="tab-logs" tabindex="0" hidden>
       <header class="section-head">
-        <div><h1>运行日志</h1><p>按级别筛选连接记录，或复制脱敏诊断报告。</p></div>
+        <div><h1>运行日志</h1><p>按级别和关键词排查问题，分享前可预览脱敏内容。</p></div>
         <div class="actions"><button type="button" id="pause-logs" aria-pressed="false"><svg class="icon pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14m6-14v14"/></svg><svg class="icon resume-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 12 7-12 7z"/></svg><span>暂停刷新</span></button>
-          <button type="button" id="diagnostics"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/></svg><span>复制脱敏诊断</span></button><button type="button" id="clear-logs" class="quiet"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16m-11 0V4h6v3m-9 0 1 13h10l1-13m-8 4v5m4-5v5"/></svg><span>清空</span></button></div>
+          <button type="button" id="diagnostics" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/></svg><span>预览诊断报告</span></button><button type="button" id="clear-logs" class="quiet"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16m-11 0V4h6v3m-9 0 1 13h10l1-13m-8 4v5m4-5v5"/></svg><span>清空</span></button></div>
       </header>
       <div class="toolbar">
         <div id="log-level" class="filter-chips" role="group" aria-label="日志级别">
           <button type="button" data-level="" aria-pressed="true">全部</button>
-          <button type="button" data-level="ERROR" aria-pressed="false">ERROR</button>
-          <button type="button" data-level="WARN" aria-pressed="false">WARN</button>
-          <button type="button" data-level="PROXY" aria-pressed="false">PROXY</button>
-          <button type="button" data-level="DIRECT" aria-pressed="false">DIRECT</button>
-          <button type="button" data-level="INFO" aria-pressed="false">INFO</button>
+          <button type="button" data-level="ERROR" aria-pressed="false">错误</button>
+          <button type="button" data-level="WARN" aria-pressed="false">警告</button>
+          <button type="button" data-level="PROXY" aria-pressed="false">代理</button>
+          <button type="button" data-level="DIRECT" aria-pressed="false">直连</button>
+          <button type="button" data-level="INFO" aria-pressed="false">信息</button>
         </div>
         <div class="search">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
-          <input type="search" id="log-search" aria-label="搜索日志" placeholder="决策、目标或消息">
+          <input type="search" id="log-search" aria-label="搜索日志，空格组合关键词" placeholder="搜索日志，空格组合关键词">
+        </div>
+      </div>
+      <div id="log-advice" class="surface" hidden>
+        <div>
+          <strong id="log-advice-label"></strong>
+          <p class="small" id="log-advice-text"></p>
+        </div>
+        <button type="button" id="log-advice-action"></button>
+      </div>
+      <div class="log-status">
+        <div class="label-line">
+          <span id="log-count" class="small"></span>
+          <span id="log-paused" class="badge" hidden>已暂停</span>
+        </div>
+        <div class="actions">
+          <button type="button" id="log-reset" class="quiet" hidden>清除筛选</button>
+          <button type="button" id="log-since" class="quiet" aria-pressed="false">从现在看</button>
         </div>
       </div>
       <div id="log-list" class="surface logs" aria-label="运行日志"></div>
     </section>
     <section id="settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
       <header class="section-head">
-        <div><h1>设置与更新</h1><p>检查 FlyxMesh 客户端版本更新、管理内核版本、网络高级选项与配置备份。</p></div>
+        <div><h1>设置与更新</h1><p>管理外观、客户端与内核版本、网络选项和配置备份。</p></div>
+        <div class="search setting-search">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+          <input id="settings-search" type="text" role="combobox" aria-label="搜索全部设置，空格组合关键词"
+                 aria-expanded="false" aria-autocomplete="list" aria-controls="settings-options"
+                 aria-keyshortcuts="Control+K Meta+K" autocomplete="off" spellcheck="false" placeholder="搜索设置，如端口、主题">
+          <kbd id="settings-shortcut" aria-hidden="true">Ctrl K</kbd>
+          <button type="button" class="quiet" id="settings-clear" aria-label="清空设置搜索" hidden>×</button>
+        </div>
       </header>
+      <div id="settings-matches" class="surface" hidden>
+        <div class="setting-match-head">
+          <p id="settings-count" role="status"></p>
+          <span class="small" id="settings-input-help">↑ ↓ 选择 · Enter 前往 · Esc 清空</span>
+        </div>
+        <div id="settings-options" role="listbox" aria-label="匹配的设置"></div>
+        <p class="small" id="settings-no-match" hidden>试试“代理”“故障转移”或“备份”，也可以输入 HTTP、SOCKS5 等关键词。</p>
+      </div>
       <div class="settings-stack">
+        <section class="surface appearance" aria-labelledby="appearance-title">
+          <div>
+            <h2 id="appearance-title">外观主题</h2>
+            <p id="appearance-state" class="small" role="status"></p>
+          </div>
+          <div id="appearance-choices" role="radiogroup" aria-labelledby="appearance-title">
+            <label><input type="radio" name="appearance" value="system"><i aria-hidden="true"></i>跟随系统</label>
+            <label><input type="radio" name="appearance" value="light"><i aria-hidden="true"></i>浅色</label>
+            <label><input type="radio" name="appearance" value="dark"><i aria-hidden="true"></i>深色</label>
+          </div>
+        </section>
+        <section class="surface appearance" aria-labelledby="sidebar-title">
+          <div>
+            <h2 id="sidebar-title">侧边栏布局</h2>
+            <p id="sidebar-state" class="small" role="status"></p>
+          </div>
+          <div id="sidebar-choices" role="radiogroup" aria-labelledby="sidebar-title">
+            <label><input type="radio" name="sidebar" value="auto"><i aria-hidden="true"></i>跟随窗口</label>
+            <label><input type="radio" name="sidebar" value="full"><i aria-hidden="true"></i>展开</label>
+            <label><input type="radio" name="sidebar" value="rail"><i aria-hidden="true"></i>精简</label>
+          </div>
+        </section>
         <section class="surface settings-card" aria-labelledby="client-update-title">
           <div class="version-header">
             <div>
@@ -510,9 +890,9 @@
         </section>
         <section class="surface settings-card" aria-labelledby="core-versions-title">
           <h2 id="core-versions-title">代理内核版本</h2>
-          <p class="small">内核随 FlyxMesh 客户端安装包一起分发；如需单独查看上游内核发布，可在下方检查。</p>
+          <p class="small" id="core-version-note">内核随客户端一起更新。点上方「检查更新」可对照各内核的发布版本。</p>
           <div id="core-versions" class="label-line" aria-live="polite">
-            <span class="badge">内置 HTTPS · 内置</span>
+            <span class="badge">内置 HTTPS</span>
             <span class="badge">Mihomo · 检测中…</span>
             <span class="badge">sing-box · 检测中…</span>
             <span class="badge">Xray · 检测中…</span>
@@ -522,145 +902,269 @@
         <section class="surface settings-card" aria-labelledby="network-settings-title">
           <h2 id="network-settings-title">网络与系统高级设置</h2>
           <label class="setting">
-            <span>切换节点自动打断旧长连接</span>
+            <span>切换时断开旧连接</span>
             <input type="checkbox" role="switch" data-interrupt-switch id="settings-interrupt-switch">
           </label>
-          <form id="delay-test-form" class="actions settings-inline-form">
-            <label for="delay-test-preset">延迟测速地址</label>
-            <select id="delay-test-preset">
-              <option value="default">gstatic 204（默认）</option>
-              <option value="cloudflare">Cloudflare 204</option>
-              <option value="custom">自定义</option>
-            </select>
-            <div id="delay-test-custom" class="actions" hidden>
-              <input id="delay-test-url" type="url" aria-label="自定义延迟测速地址" placeholder="https://…" autocomplete="off" spellcheck="false" maxlength="2048">
-              <button type="submit">保存</button>
+          <form id="delay-test-form" novalidate>
+            <div class="actions">
+              <label for="delay-test-preset">延迟测速地址</label>
+              <select id="delay-test-preset" aria-describedby="delay-test-help">
+                <option value="default">gstatic 204（默认）</option>
+                <option value="cloudflare">Cloudflare 204</option>
+                <option value="custom">自定义</option>
+              </select>
+              <button type="submit" id="delay-test-save" disabled>保存</button>
+              <button type="button" class="quiet" id="delay-test-undo" hidden>还原</button>
             </div>
+            <div id="delay-test-custom" class="actions" hidden>
+              <input id="delay-test-url" type="password" inputmode="url" aria-label="自定义延迟测速地址" aria-describedby="delay-test-status delay-test-help" placeholder="https://…" autocomplete="off" autocapitalize="off" spellcheck="false">
+              <button type="button" class="quiet" id="delay-test-visibility" aria-controls="delay-test-url" aria-pressed="false">显示地址</button>
+              <button type="button" class="quiet" id="delay-test-clear" aria-controls="delay-test-url">清空</button>
+            </div>
+            <p id="delay-test-status" class="small" role="status" hidden></p>
           </form>
+          <p class="small" id="delay-test-help">Mihomo 和 Xray 会核对 HTTP 204。sing-box 仅报告请求耗时。内置 HTTPS 测量上游 TLS 和 CONNECT 握手，不访问此地址。</p>
           <details id="proxy-bypass" class="settings-details">
-            <summary>系统代理绕过名单（OS 级 Bypass，仅影响系统代理）</summary>
-            <p class="small">由操作系统直接放行而不进入 FlyxMesh 代理进程，适合公司内网或本地地址。需要按域名/IP/进程精细分流或在 TUN 模式下生效，请使用「分流规则 → 自定义规则」。</p>
+            <summary>系统代理绕过名单</summary>
+            <p class="small">以下地址由系统直接放行。使用 TUN 时，请在「分流规则」中添加直连规则。</p>
             <form id="proxy-bypass-form">
               <label for="proxy-bypass-value">每行一项，也可用分号或逗号分隔</label>
-              <textarea id="proxy-bypass-value" rows="3" maxlength="4096" spellcheck="false" placeholder="*.corp.internal&#10;10.*&#10;&lt;local&gt;" aria-describedby="proxy-bypass-help"></textarea>
+              <textarea id="proxy-bypass-value" rows="3" spellcheck="false" placeholder="*.corp.internal&#10;10.*&#10;&lt;local&gt;" aria-describedby="proxy-bypass-summary proxy-bypass-help"></textarea>
+              <p id="proxy-bypass-summary" class="small" role="status"></p>
               <p id="proxy-bypass-help" class="small">始终绕过 <code id="proxy-bypass-loopback">localhost;127.*;[::1]</code>。</p>
               <div class="actions">
-                <button type="submit">保存绕过名单</button>
-                <button type="button" id="proxy-bypass-reset" class="quiet">恢复默认</button>
+                <button type="submit" disabled>保存绕过名单</button>
+                <button type="button" id="proxy-bypass-reset" class="quiet">清空自定义</button>
+                <button type="button" id="proxy-bypass-undo" class="quiet" hidden>还原</button>
               </div>
             </form>
           </details>
         </section>
         <section class="surface settings-card" aria-labelledby="backup-title">
           <h2 id="backup-title">配置备份与迁移</h2>
+          <p class="small">导入前可核对设置、规则和订阅的变化。脱敏备份仍包含自定义规则和绕过名单，分享前请检查内容。</p>
           <div class="actions">
-            <button type="button" id="backup-export">导出配置备份</button>
+            <button type="button" id="backup-export">导出脱敏备份</button>
             <button type="button" id="backup-import" aria-haspopup="dialog">导入配置备份</button>
             <input type="file" id="backup-file" accept=".json,application/json" hidden>
           </div>
           <label class="backup-option">
-            <input type="checkbox" id="backup-secrets" aria-describedby="backup-warning">
-            <span>包含订阅链接与手动节点凭据（完整迁移）</span>
+            <input type="checkbox" id="backup-secrets" autocomplete="off" aria-describedby="backup-warning">
+            <span>仅本次包含订阅链接与手动节点凭据</span>
           </label>
-          <p id="backup-warning" class="small backup-warning" role="status" hidden>完整备份含敏感凭据，请勿分享给他人</p>
+          <p id="backup-warning" class="small backup-warning" role="status" hidden>完整备份会明文保存节点凭据、订阅链接和测速地址，请勿分享给他人。</p>
+          <p id="backup-omission" class="small" hidden>脱敏备份将省略带参数的测速地址。</p>
         </section>
       </div>
     </section>
   </main>
+  <dialog id="backup-dialog" aria-labelledby="backup-review-title" aria-describedby="backup-review-info backup-review-alerts">
+    <div class="dialog-body">
+      <header class="section-head dialog-head">
+        <div>
+          <h2 id="backup-review-title">核对配置备份</h2>
+          <p id="backup-review-info"></p>
+        </div>
+        <button type="button" id="backup-close" class="quiet close-dialog" aria-label="关闭">×</button>
+      </header>
+      <div id="backup-review-alerts"></div>
+      <table aria-label="导入前后的配置">
+        <thead><tr><th scope="col">配置项</th><th scope="col">当前</th><th scope="col">导入后</th></tr></thead>
+        <tbody id="backup-review-rows"></tbody>
+      </table>
+      <div id="backup-review-notes"></div>
+    </div>
+    <form method="dialog" class="confirm-actions">
+      <button value="cancel" autofocus>取消</button>
+      <button id="backup-accept" value="import" class="primary">确认导入</button>
+    </form>
+  </dialog>
   <dialog id="import-dialog" aria-labelledby="import-title">
     <div class="dialog-body">
       <header class="section-head dialog-head">
         <h2 id="import-title">离线导入配置</h2>
         <button type="button" id="close-import" class="quiet close-dialog" aria-label="关闭">×</button>
       </header>
-      <div id="import-tabs" class="import-tabs" role="tablist" aria-label="导入类型">
-        <button type="button" id="import-tab-flyx" role="tab" aria-selected="true" aria-controls="feed-json">FLYX JSON</button>
-        <button type="button" id="import-tab-mihomo" role="tab" aria-selected="false" aria-controls="feed-yaml" tabindex="-1">Mihomo YAML</button>
-        <button type="button" id="import-tab-singbox" role="tab" aria-selected="false" aria-controls="feed-singbox" tabindex="-1">sing-box JSON</button>
-        <button type="button" id="import-tab-xray" role="tab" aria-selected="false" aria-controls="feed-xray" tabindex="-1">Xray 链接</button>
-      </div>
-      <div id="feed-json" role="tabpanel" aria-labelledby="import-tab-flyx">
-        <form class="import">
-          <label>离线订阅 JSON<textarea name="text" rows="5" spellcheck="false" placeholder="粘贴 FlyxMesh 导出 JSON"></textarea></label>
-          <label class="dropzone">
-            <input type="file" name="files" accept=".json,application/json">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg>
-            <span>拖入文件，或点击选择<small>JSON 文件</small></span>
-            <output class="file-list" aria-live="polite" hidden></output>
-          </label>
-          <button type="submit" class="primary">导入订阅 JSON</button>
-        </form>
-      </div>
-      <div id="feed-yaml" role="tabpanel" aria-labelledby="import-tab-mihomo" hidden>
-        <form class="import">
-          <label>离线 Mihomo YAML<textarea name="text" rows="5" spellcheck="false" placeholder="粘贴 Clash/Mihomo 配置"></textarea></label>
-          <div class="fields">
-            <label>配置名称<input name="name" placeholder="默认使用文件名"></label>
-            <label class="dropzone">
-              <input type="file" name="files" accept=".yaml,.yml,text/yaml,application/yaml">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg>
-              <span>拖入文件，或点击选择<small>YAML 文件</small></span>
-              <output class="file-list" aria-live="polite" hidden></output>
-            </label>
-          </div>
-          <button type="submit" class="primary">导入 YAML</button>
-        </form>
-      </div>
-      <div id="feed-singbox" role="tabpanel" aria-labelledby="import-tab-singbox" hidden>
-        <form class="import">
-          <label>离线 sing-box JSON<textarea name="text" rows="5" spellcheck="false" placeholder="粘贴 sing-box 配置"></textarea></label>
-          <div class="fields">
-            <label>配置名称<input name="name" placeholder="默认使用文件名"></label>
-            <label class="dropzone">
-              <input type="file" name="files" accept=".json,application/json">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg>
-              <span>拖入文件，或点击选择<small>JSON 文件</small></span>
-              <output class="file-list" aria-live="polite" hidden></output>
-            </label>
-          </div>
-          <button type="submit" class="primary">导入 sing-box</button>
-        </form>
-      </div>
-      <div id="feed-xray" role="tabpanel" aria-labelledby="import-tab-xray" hidden>
-        <form class="import">
-          <label>Xray 节点<textarea name="text" rows="5" spellcheck="false" placeholder="粘贴 Base64 订阅或分享链接，每行一条"></textarea></label>
-          <div class="fields">
-            <label>配置名称<input name="name" placeholder="默认使用文件名"></label>
-            <label class="dropzone">
-              <input type="file" name="files" accept=".txt,.b64,text/plain">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4-4 4 4"/></svg>
-              <span>拖入文件，或点击选择<small>订阅文件</small></span>
-              <output class="file-list" aria-live="polite" hidden></output>
-            </label>
-          </div>
-          <p class="small">支持 VLESS、VMess、Trojan、SS、SOCKS5。</p>
-          <button type="submit" class="primary">导入 Xray</button>
-        </form>
-      </div>
-      <div class="dialog-notice" role="status" hidden></div>
-    </div>
-  </dialog>
-  <dialog id="profile-dialog" aria-labelledby="profile-title">
-    <div class="dialog-body">
-      <form id="profile-form">
-        <header class="section-head dialog-head"><h2 id="profile-title">编辑节点</h2><button id="close-profile" class="quiet close-dialog" aria-label="关闭" type="button">×</button></header>
-        <input type="hidden" name="id">
-        <label>名称<input name="name" placeholder="默认与地址相同"></label>
-        <div class="fields">
-          <label>上游地址<input name="host" required placeholder="proxy.example.com" autocapitalize="off"></label>
-          <label>端口<input name="port" type="number" required min="1" max="65535"></label>
-          <label>SNI<input name="sni" placeholder="默认使用上游地址"></label>
-          <label>固定 IP<input name="upstream_ip" placeholder="可选，仅覆盖连接地址"></label>
-          <label>用户名<input name="username" autocomplete="off"></label>
-          <label>密码<input name="password" type="password" autocomplete="new-password"></label>
+      <div id="import-edit">
+        <div id="import-tabs" class="import-tabs" role="tablist" aria-label="导入类型">
+          <button type="button" id="import-tab-flyx" role="tab" aria-selected="true" aria-controls="feed-json">FLYX JSON</button>
+          <button type="button" id="import-tab-mihomo" role="tab" aria-selected="false" aria-controls="feed-yaml" tabindex="-1">Mihomo YAML</button>
+          <button type="button" id="import-tab-singbox" role="tab" aria-selected="false" aria-controls="feed-singbox" tabindex="-1">sing-box JSON</button>
+          <button type="button" id="import-tab-xray" role="tab" aria-selected="false" aria-controls="feed-xray" tabindex="-1">Xray 链接</button>
         </div>
-        <label class="check"><input name="insecure" type="checkbox">跳过证书验证（仅用于自签测试）</label>
-        <p class="warning" id="tls-warning" hidden>跳过验证后，网络中的第三方可能冒充上游并获取代理凭据。建议使用受信任的证书。</p>
-        <p class="small" id="sync-warning" hidden>订阅同步会更新节点信息，固定 IP 会保留。可复制为手动节点以保留其他修改。</p>
-        <div class="actions"><button class="primary" type="submit">保存节点</button><div id="profile-edit-actions" class="actions"></div></div>
+        <div id="feed-json" role="tabpanel" aria-labelledby="import-tab-flyx">
+          <form class="import" autocomplete="off" data-kind="flyx">
+            <label>离线订阅 JSON<textarea name="text" rows="4" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="粘贴 FlyxMesh 导出的 JSON，粘贴后自动隐藏"></textarea></label>
+            <div class="offline-content" hidden>
+              <span role="status"></span>
+              <button class="quiet offline-show" type="button">查看原文</button>
+              <button class="quiet offline-clear" type="button">清除</button>
+            </div>
+            <div class="fields">
+              <label>配置名称<input name="name" maxlength="120" spellcheck="false" placeholder="默认使用订阅名称"></label>
+              <label class="dropzone">
+                <input type="file" name="files" accept=".json,application/json">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4 4"/></svg>
+                <span>拖入或选择文件<small>JSON · 最多 2 MB</small></span>
+                <output class="file-list" aria-live="polite" hidden></output>
+              </label>
+            </div>
+            <footer>
+              <small>仅在本机解析，确认后才会保存</small>
+              <button type="submit" class="primary">预览导入</button>
+            </footer>
+          </form>
+        </div>
+        <div id="feed-yaml" role="tabpanel" aria-labelledby="import-tab-mihomo" hidden>
+          <form class="import" autocomplete="off" data-kind="mihomo">
+            <label>Mihomo YAML<textarea name="text" rows="4" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="粘贴 Clash 或 Mihomo 配置，粘贴后自动隐藏"></textarea></label>
+            <div class="offline-content" hidden>
+              <span role="status"></span>
+              <button class="quiet offline-show" type="button">查看原文</button>
+              <button class="quiet offline-clear" type="button">清除</button>
+            </div>
+            <div class="fields">
+              <label>配置名称<input name="name" maxlength="120" spellcheck="false" placeholder="默认使用文件名"></label>
+              <label class="dropzone">
+                <input type="file" name="files" accept=".yaml,.yml,text/yaml,application/yaml">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4 4"/></svg>
+                <span>拖入或选择文件<small>YAML · 最多 8 MB</small></span>
+                <output class="file-list" aria-live="polite" hidden></output>
+              </label>
+            </div>
+            <footer>
+              <small>仅在本机解析，确认后才会保存</small>
+              <button type="submit" class="primary">预览导入</button>
+            </footer>
+          </form>
+        </div>
+        <div id="feed-singbox" role="tabpanel" aria-labelledby="import-tab-singbox" hidden>
+          <form class="import" autocomplete="off" data-kind="singbox">
+            <label>sing-box JSON<textarea name="text" rows="4" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="粘贴 sing-box 配置，粘贴后自动隐藏"></textarea></label>
+            <div class="offline-content" hidden>
+              <span role="status"></span>
+              <button class="quiet offline-show" type="button">查看原文</button>
+              <button class="quiet offline-clear" type="button">清除</button>
+            </div>
+            <div class="fields">
+              <label>配置名称<input name="name" maxlength="120" spellcheck="false" placeholder="默认使用文件名"></label>
+              <label class="dropzone">
+                <input type="file" name="files" accept=".json,application/json">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4 4"/></svg>
+                <span>拖入或选择文件<small>JSON · 最多 8 MB</small></span>
+                <output class="file-list" aria-live="polite" hidden></output>
+              </label>
+            </div>
+            <footer>
+              <small>仅在本机解析，确认后才会保存</small>
+              <button type="submit" class="primary">预览导入</button>
+            </footer>
+          </form>
+        </div>
+        <div id="feed-xray" role="tabpanel" aria-labelledby="import-tab-xray" hidden>
+          <form class="import" autocomplete="off" data-kind="xray">
+            <label>Xray 节点<textarea name="text" rows="4" spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="粘贴 Base64 订阅或分享链接，每行一条。粘贴后自动隐藏"></textarea></label>
+            <div class="offline-content" hidden>
+              <span role="status"></span>
+              <button class="quiet offline-show" type="button">查看原文</button>
+              <button class="quiet offline-clear" type="button">清除</button>
+            </div>
+            <div class="fields">
+              <label>配置名称<input name="name" maxlength="120" spellcheck="false" placeholder="默认使用文件名"></label>
+              <label class="dropzone">
+                <input type="file" name="files" accept=".txt,.b64,text/plain">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v4h16v-4M12 16V4m-4 4 4 4"/></svg>
+                <span>拖入或选择文件<small>订阅文件 · 最多 8 MB</small></span>
+                <output class="file-list" aria-live="polite" hidden></output>
+              </label>
+            </div>
+            <p class="small">支持 VLESS、VMess、Trojan、SS、SOCKS5。</p>
+            <footer>
+              <small>仅在本机解析，确认后才会保存</small>
+              <button type="submit" class="primary">预览导入</button>
+            </footer>
+          </form>
+        </div>
+      </div>
+      <form id="import-review" hidden>
+        <section class="offline-overview" aria-labelledby="offline-name">
+          <div class="offline-heading">
+            <span id="offline-format"></span>
+            <small id="offline-origin"></small>
+          </div>
+          <h3 id="offline-name" tabindex="-1"></h3>
+          <dl id="offline-summary"></dl>
+        </section>
+        <ul id="offline-notes" class="small" hidden></ul>
+        <div id="offline-choices" hidden>
+          <h3 id="offline-conflict"></h3>
+          <div class="offline-modes" role="group" aria-labelledby="offline-conflict">
+            <button id="offline-copy" type="button" aria-pressed="true">另存为副本</button>
+            <button id="offline-replace" type="button" aria-pressed="false">替换同名配置</button>
+          </div>
+        </div>
+        <div id="offline-decision">
+          <label id="offline-activate-row" class="check">
+            <input type="checkbox" id="offline-activate" aria-describedby="offline-impact">导入后设为当前来源
+          </label>
+          <p id="offline-impact" class="small" role="status"></p>
+        </div>
+        <footer>
+          <button id="offline-back" type="button">返回编辑</button>
+          <button id="offline-save" type="submit" class="primary">确认导入</button>
+        </footer>
       </form>
       <div class="dialog-notice" role="status" hidden></div>
     </div>
+  </dialog>
+  <dialog id="profile-dialog" aria-labelledby="profile-title" aria-describedby="profile-source">
+    <form id="profile-form" novalidate autocomplete="off">
+      <div class="dialog-body">
+        <header class="section-head dialog-head">
+          <div><h2 id="profile-title">编辑 HTTPS 节点</h2><p id="profile-source"></p></div>
+          <button id="close-profile" class="quiet close-dialog" aria-label="关闭" type="button">×</button>
+        </header>
+        <div id="profile-conflict" hidden>
+          <span id="profile-conflict-text" role="status"></span>
+          <button id="profile-reload" type="button">加载最新内容</button>
+        </div>
+        <input type="hidden" name="id">
+        <label>名称<input name="name" placeholder="留空时使用服务器地址" autofocus></label>
+        <div class="fields profile-address">
+          <label>服务器地址<input name="host" required placeholder="proxy.example.com" spellcheck="false" autocapitalize="off"></label>
+          <label>端口<input name="port" required type="text" inputmode="numeric" placeholder="443"></label>
+        </div>
+        <fieldset>
+          <legend>代理认证<span>按需填写</span></legend>
+          <div class="fields">
+            <label>用户名<input name="username" placeholder="用户名" spellcheck="false" autocapitalize="off"></label>
+            <div class="profile-secret">
+              <label for="profile-password">密码</label>
+              <input id="profile-password" name="password" type="password" autocapitalize="off" autocomplete="new-password" placeholder="密码" spellcheck="false">
+              <button type="button" class="quiet" id="profile-reveal" aria-label="显示密码" aria-controls="profile-password" aria-pressed="false">显示</button>
+            </div>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>TLS 与固定地址</legend>
+          <div class="fields">
+            <label>服务端名称 (SNI)<input name="sni" placeholder="默认使用服务器地址" spellcheck="false" autocapitalize="off"></label>
+            <label>固定 IP<input name="upstream_ip" placeholder="仅覆盖连接地址" spellcheck="false" autocapitalize="off"></label>
+          </div>
+          <label class="check"><input name="insecure" type="checkbox" aria-describedby="tls-warning">跳过 TLS 证书验证</label>
+          <p class="warning" id="tls-warning" hidden>第三方可能冒充服务器获取代理凭据。建议使用受信任的证书。</p>
+        </fieldset>
+        <p class="small" id="sync-warning" hidden>订阅同步仅保留固定 IP。要保留其他修改，请将当前内容另存为手动节点。</p>
+      </div>
+      <div class="profile-footer">
+        <div class="dialog-notice" role="status" hidden></div>
+        <div class="confirm-actions">
+          <button id="profile-delete" type="button" class="quiet destructive" hidden>删除节点</button>
+          <button id="profile-copy" type="button" hidden>另存为手动节点</button>
+          <button id="profile-save" class="primary" type="submit">保存节点</button>
+        </div>
+      </div>
+    </form>
   </dialog>
   <dialog id="feed-filter-dialog" aria-labelledby="feed-filter-title">
     <div class="dialog-body">
@@ -669,18 +1173,160 @@
         <button type="button" id="close-feed-filter" class="quiet close-dialog" aria-label="关闭">×</button>
       </header>
       <form id="feed-filter-form">
-        <label>排除包含这些内容的节点
-          <textarea name="keywords" rows="4" spellcheck="false" placeholder="每行一项或逗号分隔，支持 /正则/" aria-label="排除关键词"></textarea>
-        </label>
-        <div id="feed-filter-presets" class="filter-chips" role="group" aria-label="常用过滤关键词">
-          <button type="button" data-keyword="流量">流量</button>
-          <button type="button" data-keyword="到期">到期</button>
-          <button type="button" data-keyword="官网">官网</button>
-          <button type="button" data-keyword="重置">重置</button>
+        <div class="filter-draft">
+          <label>排除关键词
+            <textarea name="keywords" rows="5" spellcheck="false" placeholder="例如 到期 或 /测试|备用/" aria-describedby="feed-filter-help"></textarea>
+          </label>
+          <small id="feed-filter-help">每行一项或用逗号分隔，匹配节点名称并忽略大小写。支持 /正则表达式/。</small>
+          <div id="feed-filter-presets" class="filter-chips" role="group" aria-label="常用过滤关键词">
+            <button type="button" data-keyword="流量" aria-pressed="false">流量</button>
+            <button type="button" data-keyword="到期" aria-pressed="false">到期</button>
+            <button type="button" data-keyword="官网" aria-pressed="false">官网</button>
+            <button type="button" data-keyword="重置" aria-pressed="false">重置</button>
+          </div>
+          <div class="actions">
+            <button type="button" id="feed-filter-restore" class="quiet">还原</button>
+            <button type="button" id="feed-filter-clear" class="quiet">清空</button>
+          </div>
         </div>
-        <button type="submit" class="primary">保存节点过滤</button>
+        <div class="filter-preview">
+          <strong>过滤预览</strong>
+          <div id="feed-filter-result" role="status" aria-live="polite"></div>
+          <small>按此订阅已保存在本机的节点名称统计。清空并保存即可恢复被过滤的节点。</small>
+        </div>
+        <div class="form-actions">
+          <div class="dialog-notice" role="status" hidden></div>
+          <button type="button" id="cancel-feed-filter">取消</button>
+          <button type="submit" id="save-feed-filter" class="primary" disabled>保存节点过滤</button>
+        </div>
       </form>
-      <div class="dialog-notice" role="status" hidden></div>
+    </div>
+  </dialog>
+  <dialog id="changes-dialog" aria-labelledby="changes-title" aria-describedby="changes-note">
+    <div class="dialog-body">
+      <header class="section-head dialog-head">
+        <h2 id="changes-title">节点变化</h2>
+        <button type="button" id="close-changes" class="quiet close-dialog" aria-label="关闭">×</button>
+      </header>
+      <div class="changes-source">
+        <div><strong id="changes-name"></strong><small id="changes-time"></small></div>
+        <button type="button" id="changes-nodes" hidden>查看新增节点</button>
+      </div>
+      <p id="changes-note" class="small"></p>
+      <div class="changes-tools">
+        <div class="search">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+          <input id="changes-search" type="search" aria-label="搜索变更节点的名称" placeholder="搜索节点名称，空格组合" autocomplete="off" spellcheck="false" autofocus>
+        </div>
+        <div class="filter-chips" id="changes-filter" role="group" aria-label="节点变化类型">
+          <button type="button" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-filter="added" aria-pressed="false">新增</button>
+          <button type="button" data-filter="removed" aria-pressed="false">移除</button>
+        </div>
+        <button type="button" id="changes-reset" class="quiet" hidden>清除筛选</button>
+      </div>
+      <div id="changes-list" tabindex="0" role="region" aria-label="节点变化列表"></div>
+      <div class="changes-footer">
+        <small id="changes-total" role="status"></small>
+        <div id="changes-page" class="actions" hidden>
+          <button type="button" data-step="-1" aria-label="上一页节点变化">上一页</button>
+          <button type="button" data-step="1" aria-label="下一页节点变化">下一页</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="quick-nodes-dialog" aria-labelledby="quick-nodes-title" aria-describedby="quick-node-scope">
+    <div class="dialog-body">
+      <header class="section-head dialog-head">
+        <div>
+          <h2 id="quick-nodes-title">快捷切换</h2>
+          <p id="quick-node-scope"></p>
+        </div>
+        <button type="button" class="quiet close-dialog" aria-label="关闭">×</button>
+      </header>
+      <div class="search">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+        <input type="search" id="quick-node-search" placeholder="搜索节点、协议或地址" aria-label="搜索节点、协议或地址"
+               aria-controls="quick-node-list" spellcheck="false" autocomplete="off" autofocus>
+      </div>
+      <div id="quick-node-list" role="group" aria-label="可切换的节点"></div>
+      <footer>
+        <span class="small" role="status" id="quick-node-summary"></span>
+        <button type="button" class="quiet" id="quick-node-all">全部节点 ›</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog id="node-groups-dialog" aria-labelledby="node-groups-title" aria-describedby="node-groups-context">
+    <div class="dialog-body">
+      <header class="section-head dialog-head">
+        <div>
+          <h2 id="node-groups-title">所属策略组</h2>
+          <p id="node-groups-context"></p>
+        </div>
+        <button type="button" class="quiet close-dialog" aria-label="关闭" autofocus>×</button>
+      </header>
+      <p class="small" id="node-groups-hint"></p>
+      <input type="search" id="node-groups-search" placeholder="搜索策略组" aria-label="搜索策略组"
+             aria-controls="node-groups-list" spellcheck="false" autocomplete="off" hidden>
+      <div id="node-groups-list" role="group" aria-label="选择要修改的组"></div>
+    </div>
+  </dialog>
+
+  <dialog id="rule-target-dialog" aria-labelledby="rule-target-title" aria-describedby="rule-target-context">
+    <div class="dialog-body">
+      <header class="section-head dialog-head">
+        <div>
+          <h2 id="rule-target-title">选择代理出口</h2>
+          <p id="rule-target-context"></p>
+        </div>
+        <button type="button" id="close-rule-target" class="quiet close-dialog" aria-label="关闭">×</button>
+      </header>
+      <div class="search">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+        <input type="search" id="rule-target-search" aria-label="搜索节点、组名或协议" aria-controls="rule-target-list"
+               placeholder="搜索节点、组名或协议，空格组合" spellcheck="false" autocomplete="off" autofocus>
+      </div>
+      <div id="rule-target-filters" class="filter-chips" role="group" aria-label="出口类型">
+        <button type="button" aria-pressed="true" data-scope="all">全部</button>
+        <button type="button" aria-pressed="false" data-scope="favorites">收藏</button>
+        <button type="button" aria-pressed="false" data-scope="groups">策略组</button>
+        <button type="button" aria-pressed="false" data-scope="nodes">节点</button>
+      </div>
+      <button type="button" id="rule-target-default" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 21V7m-4 4 4-4 4 4M6 21c0-8 12-6 12-16m-4 4 4-4 4 4"/></svg>
+        默认主代理
+        <svg class="icon target-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>
+      </button>
+      <div id="rule-target-list" role="group" aria-label="可选出口"></div>
+      <div id="rule-target-pages" class="changes-footer">
+        <small id="rule-target-count" role="status"></small>
+        <div class="actions">
+          <button type="button" id="rule-target-prev">上一页</button>
+          <button type="button" id="rule-target-next">下一页</button>
+        </div>
+      </div>
+      <small id="rule-target-limits" hidden></small>
+    </div>
+    <footer class="confirm-actions">
+      <p id="rule-target-selection" aria-live="polite"></p>
+      <button type="button" id="cancel-rule-target">取消</button>
+      <button type="button" id="accept-rule-target" class="primary" disabled>使用此出口</button>
+    </footer>
+  </dialog>
+  <dialog id="rule-check-dialog" aria-labelledby="rule-check-title" aria-describedby="rule-check-help">
+    <div class="dialog-body">
+      <header class="section-head dialog-head">
+        <h2 id="rule-check-title">试匹配</h2>
+        <button type="button" id="close-rule-check" class="quiet close-dialog" aria-label="关闭">×</button>
+      </header>
+      <p class="small" id="rule-check-help">只检查本机已保存的域名和网段规则，不查询 DNS，也不访问目标。</p>
+      <form id="rule-check-form">
+        <input type="text" id="rule-check-input" required inputmode="url" placeholder="域名、IP 或网址" aria-label="域名、IP 或网址" maxlength="4096" autocapitalize="none" spellcheck="false" autocomplete="off">
+        <button type="submit" class="primary" id="rule-check-submit">检查</button>
+      </form>
+      <div id="rule-check-summary" role="status" hidden></div>
+      <div id="rule-check-rows" role="group" aria-label="匹配的自定义规则" hidden></div>
     </div>
   </dialog>
   <dialog id="rule-import-dialog" aria-labelledby="rule-import-title">
@@ -714,6 +1360,52 @@
       <div class="dialog-notice" role="status" hidden></div>
     </div>
   </dialog>
+  <dialog id="quick-rule-dialog" aria-labelledby="quick-rule-title" aria-describedby="quick-rule-name">
+    <div class="dialog-body">
+      <header class="section-head dialog-head">
+        <h2 id="quick-rule-title">快速分流</h2>
+        <span id="quick-rule-type" class="badge active"></span>
+      </header>
+      <code id="quick-rule-name"></code>
+      <div class="quick-options" id="quick-scope" role="group" aria-label="匹配范围">
+        <button type="button" data-filter="domain" aria-pressed="false">仅此域名</button>
+        <button type="button" data-filter="domain_suffix" aria-pressed="false">包含子域名</button>
+      </div>
+      <div class="quick-options" id="quick-action" role="group" aria-label="分流动作">
+        <button type="button" data-filter="proxy" aria-pressed="false">走代理</button>
+        <button type="button" data-filter="direct" aria-pressed="false">直连</button>
+        <button type="button" data-filter="reject" aria-pressed="false">拒绝</button>
+      </div>
+      <div class="quick-preview" role="status">
+        <p id="quick-existing" class="small"></p>
+        <p id="quick-shadow" class="small" hidden></p>
+        <p id="quick-effect" class="small"></p>
+      </div>
+      <label class="check" id="quick-interrupt-label">
+        <input type="checkbox" id="quick-interrupt">同时断开匹配的旧连接
+      </label>
+      <footer class="actions">
+        <button type="button" id="quick-cancel" autofocus>取消</button>
+        <button type="button" id="quick-save" class="primary">保存规则</button>
+      </footer>
+    </div>
+  </dialog>
+  <dialog id="report-dialog" aria-labelledby="report-title">
+    <div class="dialog-body">
+      <header class="section-head dialog-head">
+        <h2 id="report-title">诊断报告</h2>
+        <button type="button" class="quiet close-dialog" id="report-close" aria-label="关闭">×</button>
+      </header>
+      <div class="filter-chips" id="report-views" role="group" aria-label="报告范围">
+        <button type="button" aria-pressed="true" id="report-brief">排查摘要</button>
+        <button type="button" aria-pressed="false" id="report-details">完整诊断</button>
+      </div>
+      <p id="report-note" class="small"></p>
+      <pre id="report-content" tabindex="0" role="region" aria-label="诊断报告预览"></pre>
+      <div class="actions"><button type="button" id="report-copy" class="primary">复制摘要</button></div>
+      <div class="dialog-notice" role="status" hidden></div>
+    </div>
+  </dialog>
   <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
     <div class="dialog-body">
       <div class="confirm-content">
@@ -725,6 +1417,21 @@
         <button id="confirm-accept" type="button" class="primary">确认</button>
       </footer>
     </div>
+  </dialog>
+  <dialog id="subscription-progress" aria-labelledby="subscription-progress-title" aria-describedby="subscription-progress-detail" data-saving>
+    <div class="confirm-content">
+      <span class="confirm-icon" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M21 4v6h-6M3 20v-6h6M4 9a8.5 8.5 0 0 1 14-3l3 4M20 15a8.5 8.5 0 0 1-14 3l-3-4"/></svg>
+      </span>
+      <div role="status">
+        <h2 id="subscription-progress-title">正在拉取订阅</h2>
+        <p id="subscription-progress-detail"></p>
+      </div>
+    </div>
+    <footer class="confirm-actions">
+      <time class="small"></time>
+      <button type="button" autofocus>取消下载</button>
+    </footer>
   </dialog>
   <div id="notice" hidden>
     <span id="notice-text" role="status"></span>

@@ -40,11 +40,13 @@ func excludeRegexp(pattern string) bool {
 
 func normalizeExcludeKeywords(values []string) ([]string, error) {
 	var result []string
+	seen := make(map[string]bool)
 	for _, value := range values {
 		value = strings.TrimSpace(value)
-		if value == "" || slices.Contains(result, value) {
+		if value == "" || seen[value] {
 			continue
 		}
+		seen[value] = true
 		if excludeRegexp(value) {
 			if _, err := regexp.Compile("(?i)" + value[1:len(value)-1]); err != nil {
 				return nil, fmt.Errorf("节点过滤正则表达式无效：%s（%w）", value, err)
@@ -84,7 +86,7 @@ func protectedProxyName(name string) bool {
 }
 
 func (patterns excludeKeywords) matches(name string) bool {
-	if protectedProxyName(name) {
+	if len(patterns.literals)+len(patterns.regexps) == 0 || protectedProxyName(name) {
 		return false
 	}
 	lower := strings.ToLower(name)
@@ -93,29 +95,48 @@ func (patterns excludeKeywords) matches(name string) bool {
 	}) || matchesClashPattern(name, patterns.regexps)
 }
 
-func matchesExcludeKeyword(name string, patterns []string) bool {
-	return compileExcludeKeywords(patterns).matches(name)
+func (c Config) profileExcluded(profile Profile) bool {
+	return c.profileFilter(profile.Feed).matches(profile.Name)
 }
 
-func (c Config) profileExcluded(profile Profile) bool {
-	feed, _ := c.feed(profile.Feed)
-	return matchesExcludeKeyword(profile.Name, feed.ExcludeKeywords)
+func (c Config) profileFilter(sourceID string) excludeKeywords {
+	feed, _ := c.feed(sourceID)
+	return compileExcludeKeywords(feed.ExcludeKeywords)
+}
+
+// Compile each feed's patterns once and keep the saved profiles untouched.
+func (c Config) visibleProfiles() ([]Profile, map[string]int) {
+	filters := make(map[string]excludeKeywords)
+	for _, feed := range c.Feeds {
+		if len(feed.ExcludeKeywords) > 0 {
+			filters[feed.ID] = compileExcludeKeywords(feed.ExcludeKeywords)
+		}
+	}
+	counts := make(map[string]int)
+	if len(filters) == 0 {
+		return c.Profiles, counts
+	}
+	visible := slices.DeleteFunc(slices.Clone(c.Profiles), func(p Profile) bool {
+		if filters[p.Feed].matches(p.Name) {
+			counts[p.Feed]++
+			return true
+		}
+		return false
+	})
+	return visible, counts
 }
 
 func (a *app) filteredNodeCounts(c Config) map[string]int {
+	if c.Engine == "https" {
+		_, counts := c.visibleProfiles()
+		return counts
+	}
 	result := make(map[string]int)
 	for _, feed := range c.Feeds {
 		if len(feed.ExcludeKeywords) == 0 {
 			continue
 		}
 		switch c.Engine {
-		case "https":
-			filter := compileExcludeKeywords(feed.ExcludeKeywords)
-			for _, profile := range c.Profiles {
-				if profile.Feed == feed.ID && filter.matches(profile.Name) {
-					result[feed.ID]++
-				}
-			}
 		case "xray":
 			visible := a.readXrayNodes(feed)
 			unfiltered := feed

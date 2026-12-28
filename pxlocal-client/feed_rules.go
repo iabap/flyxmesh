@@ -77,8 +77,10 @@ func (a *app) compileEffectiveRules(c Config) rules {
 		}
 	}
 	targets := make(map[string]bool)
+	sourceID := c.sourceID()
+	filter := c.profileFilter(sourceID)
 	for _, profile := range c.Profiles {
-		if profile.Feed == c.sourceID() && !c.profileExcluded(profile) {
+		if profile.Feed == sourceID && !filter.matches(profile.Name) {
 			targets[profile.Name], targets[profile.ID] = true, true
 		}
 	}

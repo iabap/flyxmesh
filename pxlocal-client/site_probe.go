@@ -171,6 +171,7 @@ var nonPublicProbeNetworks = []netip.Prefix{
 	netip.MustParsePrefix("::/96"),
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
 	netip.MustParsePrefix("2001::/32"),
 	netip.MustParsePrefix("2001:db8::/32"),
 	netip.MustParsePrefix("2002::/16"),
@@ -417,48 +418,55 @@ var disneyRegionPath = regexp.MustCompile(`^/(?:[a-z]{2}(?:-[a-z]{2})?|home)(?:/
 var disneyGeoMarker = regexp.MustCompile(`\bgeo\b`)
 
 func classifySiteResponse(id string, status int, headers http.Header, body string) (string, string) {
-	location := strings.ToLower(headers.Get("Location"))
-	var markers strings.Builder
-	markers.WriteString(strings.ToLower(body))
-	for key, values := range headers {
-		markers.WriteByte('\n')
-		markers.WriteString(strings.ToLower(key + ":" + strings.Join(values, " ")))
+	var location, destination string
+	if status >= 300 && status < 400 {
+		location = strings.ToLower(headers.Get("Location"))
+		// A hostname or a cookie mentioning "blocked" says nothing about access.
+		if next, err := url.Parse(location); err == nil {
+			query, err := url.QueryUnescape(next.RawQuery)
+			if err != nil {
+				query = next.RawQuery
+			}
+			destination = strings.ToLower(next.Path + "?" + query)
+		}
 	}
-	signals := markers.String()
+	text := strings.ToLower(body)
+	signals := destination + "\n" + text
 	region := slices.ContainsFunc([]string{
 		"unsupported_country", "country_not_supported", "region_not_supported", "unsupported_region",
-		"unsupported region", "not available in your country", "not available in your region",
+		"unsupported region", "not available in your country", "not available in your region", "geo-block",
 	}, func(marker string) bool { return strings.Contains(signals, marker) })
-	challenge := strings.Contains(signals, "just a moment") || strings.Contains(signals, "cf-mitigated")
+	mitigation, _, _ := strings.Cut(headers.Get("CF-Mitigated"), ";")
+	switch {
+	case status == http.StatusProxyAuthRequired:
+		return "restricted", "代理要求认证"
+	case status == http.StatusUnavailableForLegalReasons || region && (status >= 300 || id != "custom"):
+		return "restricted", "地区受限"
+	case strings.EqualFold(strings.TrimSpace(mitigation), "challenge") ||
+		(status == 403 || status == 503) && strings.Contains(text, "just a moment"):
+		return "restricted", "可达（CF 质询）"
+	}
+	blocked := strings.Contains(destination, "blocked") || strings.Contains(destination, "unavailable") ||
+		strings.Contains(destination, "unsupported")
+	if blocked && id != "netflix" && id != "disney" && id != "gemini" && id != "claude" {
+		return "restricted", "访问受限"
+	}
 	switch id {
 	case "google", "youtube":
 		if status == 204 || status == 200 {
 			return "ok", "可用"
 		}
 	case "chatgpt":
-		if status == 403 && region {
-			return "restricted", "地区受限"
-		}
-		if status == 403 && challenge {
-			return "restricted", "可达（CF 质询）"
-		}
 		if status == 200 || status == 301 || status == 302 {
-			if strings.Contains(location, "unsupported") || strings.Contains(location, "blocked") {
-				return "restricted", "访问受限"
-			}
 			return "ok", "可用"
 		}
 	case "openai":
 		if status == 401 || status == 200 {
 			return "ok", "可用（地区支持）"
 		}
-		if status == 403 && region {
-			return "restricted", "地区受限"
-		}
 	case "gemini":
-		text := strings.ToLower(body)
 		redirect, _ := url.Parse(location)
-		if status == 302 && (strings.Contains(location, "/faq") || strings.Contains(location, "available") || strings.Contains(location, "unsupported")) ||
+		if blocked || strings.Contains(destination, "/faq") ||
 			strings.Contains(text, "not available in") || strings.Contains(text, "isn't available in") ||
 			strings.Contains(text, "unsupported_country") {
 			return "restricted", "地区受限"
@@ -467,11 +475,8 @@ func classifySiteResponse(id string, status int, headers http.Header, body strin
 			return "ok", "可用"
 		}
 	case "claude":
-		if status == 451 || status == 302 && strings.Contains(location, "/unavailable") {
+		if blocked || strings.Contains(destination, "/faq") {
 			return "restricted", "地区受限"
-		}
-		if status == 403 && challenge {
-			return "restricted", "可达（CF 质询）"
 		}
 		if status == 200 || status == 302 {
 			return "ok", "可用"
@@ -481,13 +486,11 @@ func classifySiteResponse(id string, status int, headers http.Header, body strin
 			return "ok", "可用"
 		}
 	case "netflix":
-		text := strings.ToLower(body)
 		if status == 404 {
 			return "restricted", "仅自制剧（非全解锁）"
 		}
-		if status == 403 || region || strings.Contains(location, "country") ||
-			strings.Contains(location+" "+text, "not available") ||
-			strings.Contains(location, "not%20available") || strings.Contains(text, "country restriction") ||
+		if status == 403 || blocked || strings.Contains(destination, "country") ||
+			strings.Contains(signals, "not available") || strings.Contains(text, "country restriction") ||
 			strings.Contains(text, "in your country") || strings.Contains(text, "in this country") ||
 			strings.TrimSpace(text) == "country" {
 			return "restricted", "地区受限"
@@ -498,24 +501,16 @@ func classifySiteResponse(id string, status int, headers http.Header, body strin
 			return "ok", "完整解锁"
 		}
 	case "disney":
-		text := strings.ToLower(body)
-		if status == 403 || status == 451 || strings.Contains(location, "geo") ||
+		if status == 403 || blocked || strings.Contains(destination, "geo") ||
 			disneyGeoMarker.MatchString(text) || slices.ContainsFunc([]string{"unavailable", "not available", "not%20available", "unsupported"},
-			func(marker string) bool { return strings.Contains(location, marker) || strings.Contains(text, marker) }) {
+			func(marker string) bool { return strings.Contains(signals, marker) }) {
 			return "restricted", "地区受限"
 		}
 		if status == 200 || streamingRedirect(status, location, "disneyplus.com", disneyRegionPath.MatchString) {
 			return "ok", "可用"
 		}
 	case "custom":
-		// Only the redirect path and query can signal a block page; host names are arbitrary.
-		next := location
-		if redirect, err := url.Parse(location); err == nil {
-			next = redirect.EscapedPath() + "?" + redirect.RawQuery
-		}
-		blocked := strings.Contains(next, "blocked") || strings.Contains(next, "unavailable") ||
-			strings.Contains(next, "unsupported")
-		if status >= 200 && status < 300 || status >= 300 && status < 400 && !blocked {
+		if status >= 200 && status < 400 {
 			return "ok", "可用"
 		}
 	}
@@ -863,9 +858,13 @@ func (a *app) siteConnections(parent context.Context) (siteConnectionsResponse, 
 			if entry.Target == "" || (entry.Level != "DIRECT" && entry.Level != "PROXY" && entry.connectionError == "") {
 				continue
 			}
-			result.Recent = append(result.Recent, siteConnection{
+			row := siteConnection{
 				Host: entry.Target, Start: entry.At, siteRoute: entry.route, Error: entry.connectionError,
-			})
+			}
+			if entry.destinationPort != "" {
+				row.DestinationPort, row.Network = entry.destinationPort, "tcp"
+			}
+			result.Recent = append(result.Recent, row)
 			if len(result.Recent) == 50 {
 				break
 			}

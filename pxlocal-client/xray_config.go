@@ -104,10 +104,14 @@ func parseXraySubscription(body []byte, feed string) ([]xrayNode, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseXrayList(text, feed)
+}
+
+func parseXrayList(text, feed string) ([]xrayNode, error) {
 	var nodes []xrayNode
 	var rejectedSecurity bool
 	seen := make(map[string]bool)
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		raw := strings.TrimSpace(line)
 		node, err := parseXrayURI(raw)
 		if err != nil {

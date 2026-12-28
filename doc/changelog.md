@@ -4,6 +4,18 @@
 
 面板、节点和客户端均在 [FlyxMesh 发布页](https://github.com/iabap/flyxmesh/releases)下载。3.11.1 及更早的面板版本可查阅 [FLYX 历史发布](https://github.com/kure29/flyx/releases)。
 
+## FlyxMesh 桌面端与 iOS v1.4.0、Android v1.1.0
+
+2026-12-28
+
+- 同时对比最多 8 个节点，按站点通过数或响应时间排序。批量测速可继续未测节点、只重测异常节点。大订阅搜索和切换更快。
+- 在最近连接中暂停刷新、查看链路或快速创建分流规则。用本地试匹配核对规则先后顺序。流量曲线可回看，停止代理后可查看上次连接用量。
+- 同步订阅时可取消下载。离线导入、过滤节点和恢复备份前可预览变更。导出诊断时隐藏敏感信息。
+- [Windows 与 macOS v1.4.0](https://github.com/iabap/flyxmesh/releases/tag/client-v1.4.0) 新增精简侧栏和设置搜索，改进更新包校验及失败回滚。
+- [Android v1.1.0](https://github.com/iabap/flyxmesh/releases/tag/android-v1.1.0) 优化宽屏导航和分应用代理，下载更新后先校验签名，再由系统确认安装。
+- [iOS v1.4.0](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.4.0) 支持 iPhone 横屏和宽屏双栏概览，可按网络类型设置按需 VPN。
+- **升级** 无需更新面板或节点。iOS 安装前需重新签名。详见[客户端使用指南](./guide/subscription#flyxmesh)。
+
 ## FlyxMesh iOS v1.3.10
 
 2026-12-27

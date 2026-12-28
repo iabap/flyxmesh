@@ -159,6 +159,23 @@ func TestFourEngineSwitchAndRollback(t *testing.T) {
 			t.Fatalf("%s did not bind both ports", engine)
 		}
 		switch engine {
+		case "mihomo":
+			if real[engine] != "" {
+				// Verify the bundled core actually publishes total counters.
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					a.mu.Lock()
+					usage := a.statusLockedSnapshot().Usage
+					a.mu.Unlock()
+					if usage != nil {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("Mihomo did not report cumulative totals")
+					}
+					time.Sleep(25 * time.Millisecond)
+				}
+			}
 		case "singbox":
 			checkSingbox(t, a, real[engine])
 		case "xray":
@@ -198,6 +215,12 @@ func checkSingbox(t *testing.T, a *app, binary string) {
 		_, err = run.overview(t.Context())
 		if err != nil {
 			t.Fatalf("sing-box connections: %v", err)
+		}
+		a.mu.Lock()
+		usage := a.statusLockedSnapshot().Usage
+		a.mu.Unlock()
+		if usage == nil {
+			t.Fatal("sing-box overview missing cumulative totals")
 		}
 	}
 	if err := a.action("mode", actionInput{Mode: "rule"}); err != nil {
@@ -264,6 +287,9 @@ func checkXrayTraffic(t *testing.T, a *app, realCore bool) {
 				t.Fatalf("invalid Xray status: %d %s", w.Code, w.Body.String())
 			}
 			if snapshot.Traffic != nil && want(*snapshot.Traffic) {
+				if snapshot.Usage == nil || snapshot.Traffic.Down > 0 && (snapshot.Usage.Down <= 0 || snapshot.Usage.Up <= 0) {
+					t.Fatal("Xray status missing cumulative totals")
+				}
 				return
 			}
 			time.Sleep(25 * time.Millisecond)

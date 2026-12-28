@@ -1,10 +1,13 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- Per-app VPN rules also cover installed services with no launcher activity. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -29,11 +32,12 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="flyxmesh" android:host="overview" />
-                <data android:scheme="flyxmesh" android:host="nodes" />
-                <data android:scheme="flyxmesh" android:host="diagnostics" />
-                <data android:scheme="flyxmesh" android:host="subscriptions" />
-                <data android:scheme="flyxmesh" android:host="toggle" />
+                <data android:scheme="flyxmesh" />
+                <data android:host="overview" />
+                <data android:host="nodes" />
+                <data android:host="diagnostics" />
+                <data android:host="subscriptions" />
+                <data android:host="toggle" />
             </intent-filter>
         </activity>
         <activity android:name=".VpnPermissionActivity" android:exported="false"

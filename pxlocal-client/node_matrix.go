@@ -108,16 +108,16 @@ func (a *app) probeNodeMatrix(ctx context.Context, input []string, env matrixPro
 		result.Group = env.probeClash(ctx, cfg, ids, result.Results)
 		return result, ctx.Err()
 	}
-	profiles := make(map[string]Profile, len(cfg.Profiles))
+	profiles := make(map[string]Profile, len(ids))
 	nodes := make(map[string]xrayNode)
 	if cfg.Engine == "xray" {
 		for _, node := range a.xrayNodes(cfg) {
 			nodes[node.ID] = node
 		}
 	} else {
-		for _, p := range cfg.Profiles {
-			if !cfg.profileExcluded(p) {
-				profiles[p.ID] = p
+		for _, id := range ids {
+			if p, ok := cfg.profile(id); ok && !cfg.profileExcluded(p) {
+				profiles[id] = p
 			}
 		}
 	}

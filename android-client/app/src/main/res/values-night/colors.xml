@@ -1,0 +1,10 @@
+<resources>
+    <color name="flyx_canvas">#1D2531</color>
+    <color name="flyx_text">#E9EDF5</color>
+    <color name="flyx_muted">#AFBACC</color>
+    <color name="flyx_accent">#A6BCFF</color>
+    <color name="flyx_accent_tint">#293B5D</color>
+    <color name="flyx_success">#84D7AC</color>
+    <color name="flyx_success_tint">#1A4032</color>
+    <bool name="light_status_bar">false</bool>
+</resources>

@@ -31,7 +31,7 @@ public struct DiagnosticsService: Sendable {
                 let response = try await fetch(delayTestURL, configuration: config, limit: .prefix(4096))
                 guard response.response.statusCode == 204 else {
                     return NodeLatencyResult(profileID: profile.id, latencyMS: elapsedMS(start),
-                                             error: "Expected HTTP 204, received \(response.response.statusCode)")
+                                             error: "预期 HTTP 204，实际收到 HTTP \(response.response.statusCode)")
                 }
                 return NodeLatencyResult(profileID: profile.id, latencyMS: elapsedMS(start), error: nil)
             }
@@ -40,7 +40,7 @@ public struct DiagnosticsService: Sendable {
             }
             try await EndpointLatencyProbe(profile: profile).run(timeout: timeout)
             return NodeLatencyResult(profileID: profile.id, latencyMS: elapsedMS(start),
-                                     error: "TCP/TLS reachability only. An HTTP 204 check requires sing-box.")
+                                     error: "仅验证 TCP/TLS 可达性，HTTP 204 检测需要 sing-box。")
         } catch {
             return NodeLatencyResult(profileID: profile.id, latencyMS: nil, error: diagnosticError(error))
         }
@@ -57,7 +57,7 @@ public struct DiagnosticsService: Sendable {
                             liveMembers: [String: String]) async -> DomainTraceResult {
         let start = ContinuousClock.now
         guard let (domain, url) = Self.traceURL(rawInput) else {
-            var result = DomainTraceResult(domain: rawInput.trimmed, url: nil, engine: config.engine, mode: config.mode)
+            var result = DomainTraceResult(domain: "", url: nil, engine: config.engine, mode: config.mode)
             result.dns = .init(status: .failed, message: "请输入有效的域名或 HTTP(S) 地址")
             result.failedStage = .dns
             result.totalMS = elapsedMS(start)
@@ -66,6 +66,11 @@ public struct DiagnosticsService: Sendable {
         var result = DomainTraceResult(domain: domain, url: url, engine: config.engine, mode: config.mode)
         let dnsStart = ContinuousClock.now
         let addresses = await SystemDNS.lookup(domain, timeout: .milliseconds(1500), limit: 4)
+        if Task.isCancelled {
+            result.dns = .init(status: .skipped, message: "诊断已取消")
+            result.failedStage = .dns
+            return result
+        }
         result.dns = .init(status: .ok, addresses: addresses ?? [], latencyMS: elapsedMS(dnsStart))
         if config.mode == .direct, addresses?.isEmpty != false {
             result.dns.status = .failed
@@ -246,7 +251,7 @@ public struct DiagnosticsService: Sendable {
 
     public func runNodeMatrix(profiles: [ProxyProfile], onUpdate: @escaping @Sendable (NodeMatrixRow) -> Void = { _ in }) async -> [NodeMatrixRow] {
         await withTaskGroup(of: (Int, NodeMatrixRow).self) { group in
-            for (index, profile) in profiles.prefix(8).enumerated() {
+            for (index, profile) in profiles.prefix(NodeMatrixRow.limit).enumerated() {
                 group.addTask { (index, await matrixRow(profile)) }
             }
             var results: [(Int, NodeMatrixRow)] = []
@@ -266,7 +271,7 @@ public struct DiagnosticsService: Sendable {
         do {
             let config = try await configuration(for: profile, timeout: 8)
             async let exit = try? exitInfo(config)
-            let targets = SiteTarget.presets.filter { ["google", "chatgpt", "gemini", "claude", "netflix"].contains($0.id) }
+            let targets = SiteTarget.comparison
             let route = RouteDecision(action: .proxy, matchedRuleDescription: "Selected node", layer: .mode)
             var results: [SiteProbeResult] = []
             for target in targets {
@@ -299,32 +304,44 @@ public struct DiagnosticsService: Sendable {
 
     private func classify(target: SiteTarget, response: HTTPURLResponse, body: Data) -> (SiteProbeState, String) {
         let code = response.statusCode
-        let location = response.value(forHTTPHeaderField: "Location")?.lowercased() ?? ""
+        let redirect = (300..<400).contains(code)
+            ? response.value(forHTTPHeaderField: "Location").flatMap { URLComponents(string: $0) }
+            : nil
+        let path = redirect?.path.lowercased() ?? ""
+        let location = path + "?" + (redirect?.query?.lowercased() ?? "")
         let text = String(decoding: body, as: UTF8.self).lowercased()
         let regionMarkers = ["unsupported_country", "country_not_supported", "region_not_supported", "unsupported_region",
-                             "unsupported region", "not available in your country", "not available in your region"]
-        if regionMarkers.contains(where: (location + text).contains) ||
+                             "unsupported region", "not available in your country", "not available in your region", "geo-block"]
+        if code == 407 { return (.blocked, "代理要求身份验证") }
+        if code == 451 || regionMarkers.contains(where: { location.contains($0) || text.contains($0) }) ||
             ["gemini", "claude", "netflix", "disney"].contains(target.id) &&
-            ["unavailable", "unsupported", "/faq", "not%20available", "geo-block"].contains(where: location.contains) {
-            return (.blocked, "Region restricted")
+            ["unavailable", "unsupported", "/faq", "not available"].contains(where: location.contains) {
+            return (.blocked, "当前地区访问受限")
         }
-        if response.value(forHTTPHeaderField: "cf-mitigated")?.lowercased() == "challenge" ||
+        let mitigation = response.value(forHTTPHeaderField: "cf-mitigated")?.split(separator: ";").first
+        if mitigation?.trimmingCharacters(in: .whitespaces).lowercased() == "challenge" ||
             (code == 403 || code == 503) && text.contains("just a moment") {
-            return (.challenge, "Cloudflare challenge")
+            return (.challenge, "站点要求完成 Cloudflare 验证")
         }
-        if target.id == "openai", code == 401 { return (.ok, "API reachable and requires authentication") }
-        if target.id == "netflix", code == 404 { return (.blocked, "Test title unavailable in this region") }
-        if (400..<500).contains(code) || location.contains("blocked") || location.contains("unsupported") {
-            return (.blocked, "Access restricted (HTTP \(code))")
+        if code == 429 { return (.blocked, "请求过于频繁，请稍后重试") }
+        if target.id == "openai", code == 401 { return (.ok, "API 可达，访问需要登录凭据") }
+        if target.id == "netflix", code == 404 { return (.blocked, "当前地区无法访问测试影片") }
+        if (400..<500).contains(code) || ["blocked", "unsupported", "unavailable"].contains(where: location.contains) {
+            return (.blocked, "站点限制访问")
         }
         if ["google", "youtube"].contains(target.id), ![200, 204].contains(code) {
-            return code < 400 ? (.blocked, "Unexpected connectivity-check response") : (.error, "HTTP \(code)")
+            return code < 400 ? (.blocked, "连通检测返回了非预期响应") : (.error, "HTTP \(code)")
         }
-        if target.id == "netflix", (300..<400).contains(code),
-           !location.contains("/title/"), !location.contains("/watch/") {
-            return (.blocked, "Unexpected Netflix redirect")
+        if (300..<400).contains(code), ["netflix", "disney"].contains(target.id) {
+            let domain = target.id == "netflix" ? "netflix.com" : "disneyplus.com"
+            let host = redirect?.host?.lowercased() ?? ""
+            guard let redirect, redirect.scheme == nil || redirect.scheme?.lowercased() == "https",
+                  host.isEmpty || host == domain || host.hasSuffix("." + domain),
+                  target.id != "netflix" || path.contains("/title/") || path.contains("/watch/") else {
+                return (.blocked, "站点跳转到了其他页面")
+            }
         }
-        if (200..<400).contains(code) { return (.ok, "Reachable") }
+        if (200..<400).contains(code) { return (.ok, "站点可达") }
         return (.error, "HTTP \(code)")
     }
 
@@ -378,9 +395,11 @@ public struct DiagnosticsService: Sendable {
     private func configuration(for input: ProxyProfile, timeout: TimeInterval) async throws -> URLSessionConfiguration {
         let profile = try input.normalized()
         let type = profile.protocolName
-        guard ["http", "https", "socks", "socks5"].contains(type) else {
-            guard let nodeProxy else { throw FlyxMeshError.unavailable("This node requires a sing-box runtime") }
+        if let nodeProxy {
             return configuration(proxyPort: try await nodeProxy(profile), timeout: timeout)
+        }
+        guard FailoverPlan.directlyTestable(profile) else {
+            throw FlyxMeshError.unavailable("此节点需要通过对应的代理内核检测。")
         }
         guard let port = NWEndpoint.Port(rawValue: UInt16(profile.port)) else {
             throw FlyxMeshError.invalid("Invalid proxy port")
@@ -400,7 +419,7 @@ public struct DiagnosticsService: Sendable {
                        progress: (@Sendable (Int) -> Void)? = nil) async throws -> StreamingHTTP.Response {
         guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               url.host != nil, url.user == nil, url.password == nil else {
-            throw FlyxMeshError.invalid("Expected an HTTP(S) diagnostic URL")
+            throw FlyxMeshError.invalid("请使用 HTTP 或 HTTPS 检测地址")
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: configuration.timeoutIntervalForRequest)
         request.setValue("FlyxMesh/1", forHTTPHeaderField: "User-Agent")
@@ -409,12 +428,12 @@ public struct DiagnosticsService: Sendable {
     }
 
     private func diagnosticError(_ error: Error) -> String {
-        if error is CancellationError { return "Cancelled" }
+        if error is CancellationError { return "已取消" }
         if let urlError = error as? URLError {
             return LogStore.redact("\(urlError.localizedDescription) (\(urlError.code.rawValue))")
         }
         if let error = error as? FlyxMeshError { return error.localizedDescription }
-        return "Network request failed"
+        return "网络请求失败"
     }
 }
 
@@ -463,7 +482,7 @@ private func elapsedSeconds(_ start: ContinuousClock.Instant) -> Double {
     return Double(interval.seconds) + Double(interval.attoseconds) / 1e18
 }
 
-private func elapsedMS(_ start: ContinuousClock.Instant) -> Int { Int((elapsedSeconds(start) * 1000).rounded()) }
+private func elapsedMS(_ start: ContinuousClock.Instant) -> Int { max(1, Int((elapsedSeconds(start) * 1000).rounded())) }
 
 private final class EndpointLatencyProbe: @unchecked Sendable {
     private let profile: ProxyProfile

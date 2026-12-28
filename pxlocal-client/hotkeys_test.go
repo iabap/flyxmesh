@@ -56,6 +56,12 @@ func TestHotkeySettingsAndBackup(t *testing.T) {
 		t.Fatalf("save: %d %s", res.Code, res.Body)
 	}
 	want := HotkeySettings{ToggleSystemProxy: "Ctrl+Alt+P", ToggleWindow: "Win+F2"}
+	if res := save(`{"previous":{},"toggle_window":"Win+F3"}`, true); res.Code != 400 || a.cfg.Settings.Hotkeys != want {
+		t.Fatalf("stale shortcut edit overwrote current bindings: %d %s", res.Code, res.Body)
+	}
+	if res := save(`{"previous":{"toggle_system_proxy":"Ctrl+Alt+P","toggle_window":"Win+F2"},"toggle_system_proxy":"Ctrl+Alt+P","toggle_window":"Win+F2"}`, true); res.Code != 200 {
+		t.Fatalf("saved baseline should match: %d %s", res.Code, res.Body)
+	}
 	cfg, err := loadConfig(a.path)
 	if err != nil || cfg.Settings.Hotkeys != want {
 		t.Fatalf("saved config: %+v %v", cfg.Settings.Hotkeys, err)

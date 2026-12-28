@@ -28,7 +28,7 @@ func main() {
 	waitRestart := flag.Bool("wait-restart", false, "等待旧进程退出后重启")
 	flag.Parse()
 	if err := run(*minimized, *waitRestart); err != nil {
-		reportError(err.Error())
+		reportError(displayError(err))
 		os.Exit(1)
 	}
 }
@@ -77,6 +77,7 @@ func run(minimized, waitRestart bool) error {
 		cfg: cfg, path: path, platform: platform,
 		probes: make(map[string]probeResult), controlPort: listener.Addr().(*net.TCPAddr).Port,
 	}
+	a.readUpdateResult()
 	a.migrateSingboxRuleKeys(&a.cfg)
 	a.rules = a.compileEffectiveRules(a.cfg)
 	a.startFailover(a.probeFailoverNode)

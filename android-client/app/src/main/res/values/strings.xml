@@ -1,4 +1,13 @@
 <resources>
     <string name="app_name">FlyxMesh</string>
     <string name="widget_description">FlyxMesh 连接状态与路由控制</string>
+    <string name="widget_disconnected">未连接</string>
+    <string name="widget_no_node">未选择节点</string>
+    <string name="widget_setup_hint">导入订阅或手动添加节点</string>
+    <string name="widget_switch_hint">检查当前内核和节点来源</string>
+    <string name="widget_setup">配置</string>
+    <string name="widget_collecting">等待流量数据</string>
+    <string name="mode_rule">规则</string>
+    <string name="mode_global">全局</string>
+    <string name="mode_direct">直连</string>
 </resources>

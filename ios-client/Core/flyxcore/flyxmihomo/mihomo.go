@@ -115,7 +115,7 @@ func TestDelay(configYAML, proxyName, testURL string, timeoutMS int) (int, error
 		return 0, err
 	}
 	defer proxy.Close()
-	expected, err := utils.NewUnsignedRanges[uint16]("200-399")
+	expected, err := utils.NewUnsignedRanges[uint16]("204")
 	if err != nil {
 		return 0, err
 	}

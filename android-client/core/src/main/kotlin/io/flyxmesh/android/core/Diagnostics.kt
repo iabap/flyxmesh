@@ -16,8 +16,49 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import javax.net.ssl.SSLException
 
-data class ProbeResult(val status: Int, val delay: Int, val bytes: Long = 0, val bytesPerSecond: Long = 0) {
+/** Only the scheme, validated host and optional port can leave this preview.
+ * The caller keeps the full draft for editing and for the requested check. */
+data class DiagnosticAddressPreview private constructor(val origin: String?, val hasCredentials: Boolean = false) {
+    val display get() = origin?.plus("/…") ?: "地址已隐藏"
+    val hint get() = when {
+        origin == null -> "请核对 HTTP(S) 地址"
+        hasCredentials -> "请移除地址中的登录信息"
+        else -> "将按完整地址检测"
+    }
+
+    companion object {
+        fun from(input: String): DiagnosticAddressPreview? {
+            val raw = input.trim()
+            val tail = when {
+                raw.startsWith("https://", true) -> raw.drop(8)
+                raw.startsWith("http://", true) -> raw.drop(7)
+                else -> raw
+            }
+            if (tail.removeSuffix("/").none { it in "/?#@\\" }) return null
+            val invalid = DiagnosticAddressPreview(null)
+            if (tail.startsWith('/') || raw.any { it.isWhitespace() || it == '\\' }) return invalid
+            val url = runCatching { URI(if ("://" in raw) raw else "https://$raw") }.getOrNull() ?: return invalid
+            val scheme = url.scheme?.lowercase()
+            val host = url.host?.let(::canonicalHost) ?: return invalid
+            if (scheme !in setOf("http", "https") || !validHost(host) || url.port != -1 && url.port !in 1..65535) return invalid
+            val authority = if (':' in host) "[$host]" else host
+            val default = if (scheme == "https") 443 else 80
+            val port = if (url.port == -1 || url.port == default) "" else ":${url.port}"
+            return DiagnosticAddressPreview("$scheme://$authority$port", url.rawUserInfo != null)
+        }
+    }
+}
+
+data class ProbeResult(val status: Int, val delay: Int, val bytes: Long = 0, val bytesPerSecond: Long = 0,
+                       val restriction: SiteRestriction? = null) {
     val reachable get() = status in 200..499
+
+    // A captive portal, login redirect or rejection can still be a reachable
+    // website. None is a successful response from a delay endpoint.
+    fun verifiedDelay(): Int {
+        check(status == 204) { "预期 HTTP 204，实际收到 HTTP $status" }
+        return delay.coerceAtLeast(1)
+    }
 }
 
 object Diagnostics {
@@ -33,11 +74,10 @@ object Diagnostics {
         Thread(task, "flyx-trace-dns").apply { isDaemon = true }
     }
     private val proxyDnsWarning = "本地未返回公网 IP，代理模式下交由节点/内核解析"
-    private val reservedNetworks = listOf("192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24",
-        "203.0.113.0/24", "240.0.0.0/4", "100::/64", "2001:db8::/32").mapNotNull(IPPrefix::parse)
 
     fun traceDomain(target: String, config: AppConfig, localPort: Int? = null,
-                    liveMembers: Map<String, String> = emptyMap()): DomainTraceResult {
+                    liveMembers: Map<String, String> = emptyMap(), checkActive: () -> Unit = {}): DomainTraceResult {
+        checkActive()
         val start = System.nanoTime()
         val uri = runCatching { traceURI(target) }.getOrElse {
             return DomainTraceResult("", "", config.engine, config.mode,
@@ -49,10 +89,9 @@ object Diagnostics {
         val proxied = config.mode != RoutingMode.DIRECT
         val dnsStart = System.nanoTime()
         val lookup = runCatching { resolveDomain(host) }
+        checkActive()
         val addresses = lookup.getOrDefault(emptyList())
-        val publicAddresses = addresses.filterNot { address ->
-            RuleEngine.isPrivate(address) || reservedNetworks.any { it.contains(address) }
-        }
+        val publicAddresses = addresses.filter(DelayTarget::publicAddress)
         val dnsError = when {
             lookup.exceptionOrNull() is TimeoutException -> "DNS 解析超时"
             lookup.exceptionOrNull() is RejectedExecutionException -> "DNS 解析繁忙"
@@ -78,13 +117,15 @@ object Diagnostics {
             return result(rule, route, DomainTraceResult.Handshake(0, error = "代理未连接，无法进行握手检测"), "handshake")
         }
         val handshake = try {
-            val probe = probe(url, localPort.takeIf { proxied })
+            val probe = probe(url, localPort.takeIf { proxied }, checkActive = checkActive)
             DomainTraceResult.Handshake(probe.delay.toLong(), probe.status.takeIf { it in 100..599 },
                 when {
                     probe.reachable && probe.status != 407 -> null
                     probe.status in 100..599 -> "HTTP ${probe.status}"
                     else -> "无有效 HTTP 响应"
                 }, viaLocalProxy = proxied)
+        } catch (cancel: java.util.concurrent.CancellationException) {
+            throw cancel
         } catch (error: Exception) {
             val status = Regex("(?i)\\bHTTP(?:/\\d(?:\\.\\d)?)?\\s+(\\d{3})\\b")
                 .find(error.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
@@ -141,7 +182,16 @@ object Diagnostics {
 
     private fun elapsedMs(start: Long) = (System.nanoTime() - start) / 1_000_000
 
-    fun probe(url: String, port: Int? = null, timeoutMs: Int = 5000, bytesLimit: Int = 0): ProbeResult {
+    fun checkSite(site: Site, port: Int? = null, checkActive: () -> Unit = {}): ProbeResult =
+        request(site.url, port, 5000, 0, site.name, checkActive)
+
+    fun probe(url: String, port: Int? = null, timeoutMs: Int = 5000, bytesLimit: Int = 0,
+              checkActive: () -> Unit = {}): ProbeResult =
+        request(url, port, timeoutMs, bytesLimit, null, checkActive)
+
+    private fun request(url: String, port: Int?, timeoutMs: Int, bytesLimit: Int, siteName: String?,
+                        checkActive: () -> Unit): ProbeResult {
+        checkActive()
         val target = subscriptionURI(url)
         val proxy = port?.let { Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", it)) } ?: Proxy.NO_PROXY
         val start = System.nanoTime()
@@ -153,11 +203,35 @@ object Diagnostics {
             connection.useCaches = false
             val status = connection.responseCode
             val delay = ((System.nanoTime() - start) / 1_000_000).coerceAtLeast(1).toInt()
+            if (siteName != null) {
+                checkActive()
+                val mitigation = connection.getHeaderField("cf-mitigated")
+                val location = connection.getHeaderField("Location")
+                // Never follow a redirect. An error body can distinguish a verification prompt from an outage.
+                val body = if (status == 403 || status == 503) {
+                    try {
+                        connection.errorStream?.use { input ->
+                            val buffer = ByteArray(8192)
+                            var size = 0
+                            while (size < buffer.size && System.nanoTime() - start < timeoutMs * 1_000_000L) {
+                                checkActive()
+                                val read = input.read(buffer, size, buffer.size - size)
+                                if (read <= 0) break
+                                size += read
+                            }
+                            buffer.decodeToString(0, size)
+                        }.orEmpty()
+                    } catch (_: java.io.IOException) { "" }
+                } else ""
+                checkActive()
+                return ProbeResult(status, delay, restriction = siteRestriction(siteName, status, location, mitigation, body))
+            }
             var received = 0L
             if (bytesLimit > 0 && status in 200..299) {
                 connection.inputStream.use { input ->
                     val buffer = ByteArray(16 * 1024)
                     while (received < bytesLimit && System.nanoTime() - start < timeoutMs * 1_000_000L) {
+                        checkActive()
                         val count = input.read(buffer, 0, minOf(buffer.size, bytesLimit - received.toInt()))
                         if (count < 0) break
                         received += count

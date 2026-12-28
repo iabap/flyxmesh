@@ -1,6 +1,6 @@
 package io.flyxmesh.android
 
-import android.annotation.TargetApi
+import androidx.annotation.RequiresApi
 import android.net.ConnectivityManager
 import android.net.DnsResolver
 import android.net.LinkProperties
@@ -147,14 +147,14 @@ internal class SingboxPlatform(private val service: FlyxVpnService, private val 
         }
     }
 
-    @TargetApi(29)
+    @RequiresApi(29)
     private fun queryDns(context: ExchangeContext, network: Network?, message: ByteArray) {
         val completed = CountDownLatch(1)
         val cancel = CancellationSignal()
         var answer: ByteArray? = null
         var responseCode = 2
         context.onCancel { cancel.cancel(); completed.countDown() }
-        DnsResolver.getInstance().rawQuery(network, message, 0, Executor { it.run() }, cancel,
+        DnsResolver.getInstance().rawQuery(network, message, DnsResolver.FLAG_EMPTY, Executor { it.run() }, cancel,
             object : DnsResolver.Callback<ByteArray> {
                 override fun onAnswer(value: ByteArray, rcode: Int) {
                     answer = value

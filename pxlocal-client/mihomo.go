@@ -31,6 +31,7 @@ type mihomoRuntime struct {
 	cancel     context.CancelFunc
 	configPath string
 	traffic    atomic.Pointer[trafficRate]
+	counters   sessionCounters
 }
 
 func (m *mihomoRuntime) close() {
@@ -287,6 +288,42 @@ type mihomoDelayHistory struct {
 	Delay int    `json:"delay"`
 }
 
+type targetDelay struct {
+	Alive   bool                 `json:"alive"`
+	History []mihomoDelayHistory `json:"history"`
+}
+
+// Mihomo's global history also includes unrelated targets and HTTP failures.
+// Read the per-URL result locally. The URLs may contain signed parameters.
+func (m *mihomoController) displayProxies(ctx context.Context, rawURL string) (map[string]mihomoProxy, error) {
+	if m.engine != "Mihomo" {
+		return m.proxies(ctx)
+	}
+	var result struct {
+		Proxies map[string]struct {
+			mihomoProxy
+			Extra json.RawMessage `json:"extra"`
+		} `json:"proxies"`
+	}
+	if err := m.request(ctx, http.MethodGet, "/proxies", nil, &result); err != nil {
+		return nil, err
+	}
+	target := effectiveDelayURL(rawURL)
+	nodes := make(map[string]mihomoProxy, len(result.Proxies))
+	for id, entry := range result.Proxies {
+		proxy := entry.mihomoProxy
+		proxy.History = nil
+		var byURL map[string]targetDelay
+		if len(entry.Extra) > 0 && json.Unmarshal(entry.Extra, &byURL) == nil {
+			if check, ok := byURL[target]; ok && check.Alive {
+				proxy.History = check.History
+			}
+		}
+		nodes[id] = proxy
+	}
+	return nodes, nil
+}
+
 func (m *mihomoController) proxies(ctx context.Context) (map[string]mihomoProxy, error) {
 	var result struct {
 		Proxies map[string]mihomoProxy `json:"proxies"`
@@ -351,8 +388,31 @@ func (m *mihomoController) delay(ctx context.Context, name string, group bool, r
 		return nil, err
 	}
 	query := url.Values{"timeout": {"5000"}, "url": {effectiveDelayURL(rawURL)}}
-	err = m.request(ctx, http.MethodGet, path+"/delay?"+query.Encode(), nil, result)
-	return result, err
+	if m.engine == "Mihomo" {
+		query.Set("expected", "204")
+	}
+	if err := m.request(ctx, http.MethodGet, path+"/delay?"+query.Encode(), nil, result); err != nil {
+		return nil, err
+	}
+	if !group && single.Delay <= 0 {
+		return nil, errors.New("测速未返回有效延迟")
+	}
+	if !group && m.engine == "Mihomo" {
+		var proxy struct {
+			Extra map[string]targetDelay `json:"extra"`
+		}
+		if err := m.request(ctx, http.MethodGet, path, nil, &proxy); err != nil {
+			return nil, err
+		}
+		check, ok := proxy.Extra[effectiveDelayURL(rawURL)]
+		if !ok {
+			return nil, errors.New("内核未返回此测速地址的检测结果")
+		}
+		if !check.Alive {
+			return nil, errors.New("测速地址未返回 HTTP 204")
+		}
+	}
+	return result, nil
 }
 
 type mihomoRule struct {
@@ -432,8 +492,17 @@ func (m *mihomoController) connections(ctx context.Context) ([]mihomoConnection,
 }
 
 func (m *mihomoRuntime) overview(ctx context.Context) (mihomoOverview, error) {
-	connections, err := m.controller.connections(ctx)
-	view := mihomoOverview{Connections: len(connections), Traffic: m.traffic.Load()}
+	var result struct {
+		connectionTotals
+		Connections []mihomoConnection `json:"connections"`
+	}
+	started := time.Now()
+	err := m.controller.request(ctx, http.MethodGet, "/connections", nil, &result)
+	if err == nil && m.engine == "singbox" {
+		m.recordTotals(result.connectionTotals, started)
+	}
+	connections := result.Connections
+	view := mihomoOverview{Connections: len(connections), Traffic: m.traffic.Load().live(time.Now())}
 	seen := make(map[string]bool)
 	for _, connection := range connections {
 		for _, name := range connection.Chains {
@@ -466,11 +535,25 @@ func (m *mihomoRuntime) stream(ctx context.Context, path string, consume func([]
 
 func (m *mihomoRuntime) trackTraffic(ctx context.Context) {
 	m.stream(ctx, "/traffic", func(line []byte) {
-		var traffic trafficRate
-		if json.Unmarshal(line, &traffic) == nil {
-			m.traffic.Store(&traffic)
-		}
+		m.acceptTraffic(line, time.Now())
 	})
+}
+
+func (m *mihomoRuntime) acceptTraffic(line []byte, now time.Time) {
+	var current struct {
+		Up        *int64 `json:"up"`
+		Down      *int64 `json:"down"`
+		UpTotal   *int64 `json:"upTotal"`
+		DownTotal *int64 `json:"downTotal"`
+	}
+	if json.Unmarshal(line, &current) != nil || current.Up == nil || current.Down == nil || *current.Up < 0 || *current.Down < 0 {
+		m.traffic.Store(nil)
+		return
+	}
+	m.traffic.Store(&trafficRate{Up: *current.Up, Down: *current.Down, measured: now})
+	if m.engine != "singbox" && current.UpTotal != nil && current.DownTotal != nil {
+		m.counters.record(*current.UpTotal, *current.DownTotal, now)
+	}
 }
 
 func (m *mihomoRuntime) trackLogs(ctx context.Context, logs *logBuffer) {

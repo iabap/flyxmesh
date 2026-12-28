@@ -36,7 +36,7 @@ public struct SubscriptionImport: Equatable, Sendable {
         if profiles.isEmpty && !previous.isEmpty { return true }
         let sources = Set(previous.map(\.source))
         return formatErrors.keys.contains { format in
-            if store?.hasFeedBody(feedID: existing.id, format: format) == true { return true }
+            if store?.hasFeedBody(for: existing, format: format) == true { return true }
             switch format {
             case .pxlocal: return true
             case .base64: return sources.contains("xray") || sources.contains("share")
@@ -47,10 +47,19 @@ public struct SubscriptionImport: Equatable, Sendable {
     }
 
     /// Applies a successful sync while retaining the feed's ID, custom rules, and user-set IP pins.
+    /// Online requests may finish after the user has selected a manual node.
+    /// Check both the state at request time and the current list of sources.
+    @discardableResult
+    public func applyDownload(to config: inout AppConfig, allowFirstSource: Bool, store: SharedStore? = nil,
+                              onReplacement: ((String, String) -> Void)? = nil) -> Bool {
+        let activate = allowFirstSource && config.hasNoSources
+        return apply(to: &config, activateIfNeeded: activate, store: store, onReplacement: onReplacement)
+    }
+
     /// A false result updates only the failure state. Keep the previous bodies and running session.
     @discardableResult
     public func apply(to config: inout AppConfig, now: Date = Date(), activateIfNeeded: Bool = true,
-                      store: SharedStore? = nil) -> Bool {
+                      store: SharedStore? = nil, onReplacement: ((String, String) -> Void)? = nil) -> Bool {
         let index = config.feeds.firstIndex { $0.id == feed.id }
         let previous = config.profiles.filter { $0.feed == feed.id }
         if let index, let warning, lostVariant(config.feeds[index], previous: previous, store: store) {
@@ -69,17 +78,16 @@ public struct SubscriptionImport: Equatable, Sendable {
         updated.attemptedAt = now
         updated.syncError = warning
 
-        let previousActive = previous.first { $0.id == config.active }
-        let nodes = profiles.map { input in
-            var profile = input
-            let matches = previous.filter { $0.name == input.name && $0.host == input.host &&
-                $0.port == input.port && $0.sni == input.sni && $0.protocolName == input.protocolName }
-            let sameSource = matches.filter { $0.source == input.source }
-            let match = previous.first { $0.id == input.id } ?? (sameSource.count == 1 ? sameSource.first : nil)
-                ?? (matches.count == 1 && matches.first?.source == "share" ? matches.first : nil)
-            if let match {
+        let origins = previousIndices(in: previous)
+        let nodes = profiles.indices.map { index in
+            var profile = profiles[index]
+            if let origin = origins[index] {
+                let match = previous[origin]
                 if !match.upstreamIP.isEmpty { profile.upstreamIP = match.upstreamIP }
-                if match.id == previousActive?.id, profile.isCompatible(with: config.engine) { config.active = profile.id }
+                if match.id != profile.id {
+                    config.replaceSavedNode(match.id, with: profile, in: feed.id)
+                    onReplacement?(match.id, profile.id)
+                }
             }
             return profile
         }
@@ -108,6 +116,50 @@ public struct SubscriptionImport: Equatable, Sendable {
         return true
     }
 
+    private struct Endpoint: Hashable {
+        let name, host, sni, kind: String
+        let port: Int
+        let source: String?
+
+        init(_ node: ProxyProfile, ignoringSource: Bool) {
+            (name, host, port, sni, kind) = (node.name, node.host, node.port, node.sni, node.protocolName)
+            source = ignoringSource ? nil : node.source
+        }
+    }
+
+    // A rotating credential may change a node's ID. Only transfer the user's
+    // selection or fixed IP across a one-to-one match in both snapshots.
+    private func previousIndices(in previous: [ProxyProfile]) -> [Int?] {
+        guard !previous.isEmpty else { return Array(repeating: nil, count: profiles.count) }
+        let byID = Dictionary(previous.indices.lazy.map { (previous[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        var matches = profiles.map { byID[$0.id] }
+        guard matches.contains(nil) else { return matches }
+        var claimed = Set(matches.compactMap { $0 })
+        guard claimed.count < previous.count else { return matches }
+
+        func match(legacy: Bool) {
+            // -1 marks an ambiguous endpoint. Never choose a credential by order.
+            let origins = Dictionary(previous.indices.lazy.map {
+                (Endpoint(previous[$0], ignoringSource: legacy), $0)
+            }, uniquingKeysWith: { _, _ in -1 })
+            var destinations: [Int: Int] = [:]
+            for i in profiles.indices {
+                guard let old = origins[Endpoint(profiles[i], ignoringSource: legacy)],
+                      old >= 0, !claimed.contains(old), !legacy || previous[old].source == "share" else { continue }
+                destinations[old] = destinations[old] == nil ? i : -1
+            }
+            for (old, i) in destinations where i >= 0 && matches[i] == nil {
+                matches[i] = old
+                claimed.insert(old)
+            }
+        }
+        match(legacy: false)
+        if matches.contains(nil), previous.contains(where: { $0.source == "share" }) {
+            match(legacy: true)
+        }
+        return matches
+    }
+
     public func validateCandidate(_ config: AppConfig) throws {
         guard let target = config.feeds.first(where: { $0.id == feed.id }) else { return }
         try config.validateRelayFilters(in: target)
@@ -128,6 +180,35 @@ public struct SubscriptionImport: Equatable, Sendable {
 
 public struct SubscriptionService: Sendable {
     public init() {}
+
+    public static func failureMessage(_ error: Error) -> String {
+        if case let FlyxMeshError.httpStatus(status) = error {
+            let message: String
+            switch status {
+            case 401, 403: message = "订阅访问被拒绝，请确认链接和订阅状态"
+            case 404, 410: message = "找不到订阅，请核对地址或重新获取链接"
+            case 408, 504: message = "订阅服务响应超时，请稍后重试"
+            case 429: message = "同步过于频繁，请稍后重试"
+            case 500...599: message = "订阅服务暂不可用，请稍后重试"
+            default: message = "订阅拉取失败"
+            }
+            return "\(message)（HTTP \(status)）"
+        }
+        if let failure = error as? URLError {
+            switch failure.code {
+            case .timedOut: return "订阅下载超时，请检查网络后重试"
+            case .cannotFindHost, .dnsLookupFailed: return "无法解析订阅域名，请检查地址和 DNS 设置"
+            case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
+                 .serverCertificateNotYetValid: return "订阅证书验证失败，请核对地址和设备时间"
+            case .networkConnectionLost: return "订阅下载中断，请重新同步"
+            case .notConnectedToInternet, .cannotConnectToHost, .dataNotAllowed:
+                return "无法连接订阅服务，请检查网络和订阅地址"
+            case .appTransportSecurityRequiresSecureConnection: return "连接不符合系统安全要求，请使用 HTTPS 订阅地址"
+            default: return "无法下载订阅，请检查网络和订阅地址"
+            }
+        }
+        return LogStore.redact(error.localizedDescription)
+    }
 
     public func pull(_ link: String, format: SubscriptionFormat? = nil, existingFeed: SubscriptionFeed? = nil) async throws -> SubscriptionImport {
         let source = try subscriptionURL(link)
@@ -194,6 +275,10 @@ public struct SubscriptionService: Sendable {
     public func importOffline(_ data: Data, format: SubscriptionFormat? = nil, name: String = "Imported subscription",
                               existingFeed: SubscriptionFeed? = nil) throws -> SubscriptionImport {
         let detected = try format ?? detect(data)
+        if detected == .base64, data.count <= detected.limit, let text = String(data: data, encoding: .utf8),
+           ShareURIParser.lines(text).contains(where: ShareURIParser.isSubscription) {
+            throw ShareURIParser.subscriptionAddress
+        }
         let parsed = try parse(data, format: detected, headers: [:])
         return assemble(parsed, bodies: [detected: data], kind: detected == .pxlocal ? "flyx" : detected.rawValue,
                         url: nil, name: name, id: existingFeed?.id, autoSync: false,

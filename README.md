@@ -56,13 +56,15 @@
 
 | 平台 | 正式版 | 选择安装包 |
 | --- | --- | --- |
-| Windows 和 macOS | [v1.3.9](https://github.com/iabap/flyxmesh/releases/tag/client-v1.3.9) | Windows 选 `windows-amd64`，Apple 芯片选 `darwin-arm64`，Intel Mac 选 `darwin-amd64` |
-| Android | [v1.0.10](https://github.com/iabap/flyxmesh/releases/tag/android-v1.0.10) | ARM64 手机选 `arm64`，需要 x86_64 支持时选 `universal` |
-| iOS | [v1.3.10](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.3.10) | iOS 17 及以上，安装前请按[签名说明](ios-client/README.md#打包-ipa-与全能签安装)重新签名 |
+| Windows 和 macOS | [v1.4.0](https://github.com/iabap/flyxmesh/releases/tag/client-v1.4.0) | Windows 选 `windows-amd64`，Apple 芯片选 `darwin-arm64`，Intel Mac 选 `darwin-amd64` |
+| Android | [v1.1.0](https://github.com/iabap/flyxmesh/releases/tag/android-v1.1.0) | ARM64 手机选 `arm64`，需要 x86_64 支持时选 `universal` |
+| iOS | [v1.4.0](https://github.com/iabap/flyxmesh/releases/tag/ios-v1.4.0) | iOS 17 及以上，安装前请按[签名说明](ios-client/README.md#打包-ipa-与全能签安装)重新签名 |
 
 要使用 Mihomo、sing-box 或 Xray，请下载完整版。只用内置 HTTPS 时可选 `https-only`。各发布页均提供 `SHA256SUMS.txt`。
 
-Android v1.0.10 新增最近连接，Mihomo 保留订阅的 DNS 设置。iOS v1.3.10 改进了 Xray 节点切换确认，切换未确认时也可检测当前隧道的实际出口。详见[更新日志](doc/changelog.md)。
+四端都可以对比最多 8 个节点、继续未完成的测速，并从最近连接追踪链路或创建分流规则。导入备份前可核对变更。详见[使用指南](doc/guide/subscription.md#flyxmesh)和[更新日志](doc/changelog.md)。
+
+[桌面精简侧栏](doc/public/screenshots/flyxmesh-desktop.png) · [Android 宽屏节点](doc/public/screenshots/flyxmesh-android.png) · [iOS 横屏流量回看](doc/public/screenshots/flyxmesh-ios.png)
 
 ## ✨ 核心特性
 

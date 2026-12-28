@@ -27,8 +27,10 @@ private class Tags(reserved: Collection<String> = emptyList()) {
 }
 
 private val localSuffixes = listOf("local", "lan", "localhost", "home.arpa")
+private val replacedClashKeys = setOf("interface-name", "routing-mark", "skip-cert-verify", "sni", "servername")
+private val replacedSingboxKeys = setOf("tag", "server", "server_port", "tls", "detour", "bind_interface", "routing_mark")
 
-private fun profileData(profile: ProxyProfile): JsonObject? = (profile.outboundJSON
+internal fun profileData(profile: ProxyProfile): JsonObject? = (profile.outboundJSON
     ?: profile.rawURI?.let { ShareURIParser.parse(it).outboundJSON })?.let { objectJson(unbase64(it)).also(::validateOutboundReferences) }
 
 private fun resolveRelay(profile: ProxyProfile, name: String, resolve: (String) -> String?): String =
@@ -36,8 +38,9 @@ private fun resolveRelay(profile: ProxyProfile, name: String, resolve: (String) 
 
 // Use the original groups. The UI substitutes DIRECT for empty groups, which
 // is unsafe when another node uses the group as its required dialer.
-fun AppConfig.validateRelayFilters(feed: SubscriptionFeed) {
-    val excluded = excludedNodeNames(feed)
+fun AppConfig.validateRelayFilters(feed: SubscriptionFeed) = validateRelayFilters(feed, excludedNodeNames(feed))
+
+internal fun AppConfig.validateRelayFilters(feed: SubscriptionFeed, excluded: Set<String>) {
     if (excluded.isEmpty()) return
     val retained = profiles.filter { it.feed == feed.id && it.name !in excluded }
     for ((source, nodes) in retained.groupBy { it.source }) {
@@ -86,6 +89,14 @@ private fun finalAction(config: AppConfig) = when (config.ruleFallback) {
 }
 
 object MihomoConfigCompiler {
+    // The isolated core accepts one proxy only. Building the whole subscription
+    // per node was quadratic and still couldn't resolve a dialer in that core.
+    fun diagnosticProxy(profile: ProxyProfile): String {
+        require(profile.standalone) { "此节点依赖中转，请先连接对应订阅再测速" }
+        val proxy = outbound(profile, "proxy") { null }
+        return buildJsonObject { put("proxies", JsonArray(listOf(proxy))) }.toString()
+    }
+
     fun compile(config: AppConfig, localPort: Int = config.settings.httpPort, controllerPort: Int,
                 secret: String, tunFd: Int? = null): CompiledConfig {
         require(localPort in 1..65535 && controllerPort in 1..65535 && secret.isNotBlank())
@@ -164,7 +175,8 @@ object MihomoConfigCompiler {
                 RoutingMode.DIRECT -> listOf("MATCH,DIRECT")
                 RoutingMode.GLOBAL -> listOf("MATCH,$global")
                 RoutingMode.RULE -> activeRules(config).map {
-                    rule(it.type, it.value, target(it.action, it.target.takeIf { config.activeFeed != null }))
+                    // A custom proxy target names a real group/node, never a built-in action.
+                    rule(it.type, it.value, it.target?.let(alias::get) ?: target(it.action))
                 } + subscriptionRules + "MATCH,$final"
             }
         val result = buildJsonObject {
@@ -290,14 +302,27 @@ object MihomoConfigCompiler {
         val relay = (raw?.string("dialer-proxy") ?: raw?.string("detour"))?.takeIf(String::isNotBlank)
             ?.let { resolveRelay(profile, it, resolve) }
         if (profile.source == "clash" && raw?.string("server") != null && "server_port" !in raw) {
-            return JsonObject(raw.filterKeys { it !in setOf("interface-name", "routing-mark") } +
-                (relay?.let { mapOf("dialer-proxy" to JsonPrimitive(it)) } ?: emptyMap()) +
-                ("name" to JsonPrimitive(tag)) + ("server" to JsonPrimitive(profile.upstreamIP.ifBlank { profile.host })) +
-                ("port" to JsonPrimitive(profile.port)) +
+            return buildJsonObject {
+                val basic = profile.protocolName in ProxyProfile.simpleProtocols
+                raw.forEach { (key, value) ->
+                    if (key in replacedClashKeys) return@forEach
+                    if (basic && (key == "username" || key == "password")) return@forEach
+                    put(key, value)
+                }
+                relay?.let { put("dialer-proxy", it) }
+                put("name", tag)
+                put("server", profile.upstreamIP.ifBlank { profile.host })
+                put("port", profile.port)
+                if (basic && profile.username.isNotEmpty()) {
+                    put("username", profile.username)
+                    put("password", profile.password)
+                }
+                if (profile.insecure) put("skip-cert-verify", true)
                 if (profile.sni.isNotBlank() || profile.upstreamIP.isNotBlank() && profile.protocolName == "https") {
                     val key = if (profile.protocolName in setOf("vless", "vmess")) "servername" else "sni"
-                    mapOf(key to JsonPrimitive(profile.sni.ifBlank { profile.host }))
-                } else emptyMap())
+                    put(key, profile.sni.ifBlank { profile.host })
+                }
+            }
         }
         val data = raw ?: JsonObject(emptyMap())
         val tls = data.obj("tls")
@@ -332,7 +357,7 @@ object MihomoConfigCompiler {
                 if (kind in setOf("http", "socks5", "vmess", "vless")) put("tls", true)
                 put(if (kind in setOf("vmess", "vless")) "servername" else "sni",
                     profile.sni.ifBlank { tls?.string("server_name").orEmpty().ifBlank { profile.host } })
-                put("skip-cert-verify", profile.insecure || tls?.bool("insecure") == true)
+                put("skip-cert-verify", profile.insecure)
                 tls?.get("alpn")?.let { put("alpn", it) }
                 tls?.obj("utls")?.get("fingerprint")?.let { put("client-fingerprint", it) }
                 tls?.obj("reality")?.takeIf { it.bool("enabled") }?.let { reality ->
@@ -432,7 +457,7 @@ object SingboxConfigCompiler {
         rules += bypassDomainRules(config.settings.proxyBypass).map { routeRule(it.first, it.second, RuleAction.DIRECT) }
         rules += buildJsonObject { put("clash_mode", "direct"); put("outbound", direct) }
         rules += buildJsonObject { put("clash_mode", "global"); put("outbound", global) }
-        rules += activeRules(config).map { routeRule(it.type, it.value, it.action, it.target.takeIf { config.activeFeed != null }) }
+        rules += activeRules(config).map { routeRule(it.type, it.value, it.action, it.target?.takeIf(alias::containsKey)) }
         val originalRoute = original?.obj("route")
         val originalRules = originalRoute?.array("rules").orEmpty().filterIsInstance<JsonObject>()
         if (originalRules.isEmpty()) {
@@ -513,21 +538,29 @@ object SingboxConfigCompiler {
 
     // A single outbound cannot be probed in isolation if it requires a
     // relay. Resolve only its selected chain for the temporary probe.
-    fun diagnosticOutbounds(config: AppConfig, profile: ProxyProfile): String {
-        val nodes = config.profilesFor(ProxyEngine.SINGBOX).associateBy { it.name }
-        val groups = config.groupsFor(ProxyEngine.SINGBOX).associateBy { it.name }
+    fun diagnosticOutbounds(config: AppConfig, profile: ProxyProfile, liveMembers: Map<String, String> = emptyMap()): String {
+        require(config.engine == ProxyEngine.SINGBOX && config.nodesByID[profile.id] == profile) { "节点已变化，请重新检测" }
+        if (!profile.standalone) config.activeFeed?.let(config::validateRelayFilters)
+        fun resolveMember(name: String): String {
+            val seen = mutableSetOf<String>()
+            var member = name
+            while (true) {
+                val group = config.groupsByName[member] ?: return member
+                if (group.type == GroupKind.DIRECT) return "DIRECT"
+                require(seen.add(member)) { "中转策略组存在循环" }
+                member = config.selectedMember(group, liveMembers) ?: error("请先为中转策略组选择可用节点")
+            }
+        }
         val entries = mutableListOf<JsonObject>()
         val visited = mutableSetOf<String>()
         fun add(node: ProxyProfile, tag: String) {
             require(visited.add(node.id) && visited.size <= 32) { "中转链路循环或过长" }
             entries += outbound(node, tag) { relay ->
-                val group = groups[relay]
-                val member = if (group == null) relay else config.resolvedMember(group, emptyMap())
-                    ?: group.members.firstOrNull()
+                val member = resolveMember(relay)
                 val nextTag = "hop-${visited.size}"
                 when {
-                    member in listOf("DIRECT", "COMPATIBLE", "PASS") -> entries += named("direct", nextTag)
-                    member != null && member in nodes -> add(nodes.getValue(member), nextTag)
+                    member in config.nodesByName -> add(config.nodesByName.getValue(member), nextTag)
+                    member in listOf("DIRECT", "COMPATIBLE", "PASS") && visited.size < 32 -> entries += named("direct", nextTag)
                     else -> return@outbound null
                 }
                 nextTag
@@ -544,8 +577,12 @@ object SingboxConfigCompiler {
             clashToSingbox(profile, original)
         } else original
         return buildJsonObject {
-            raw?.filterKeys { it !in setOf("tag", "server", "server_port", "tls", "detour", "bind_interface", "routing_mark") }
-                ?.forEach { (key, value) -> put(key, value) }
+            val basic = profile.protocolName in ProxyProfile.simpleProtocols
+            raw?.forEach { (key, value) ->
+                if (key in replacedSingboxKeys) return@forEach
+                if (basic && (key == "username" || key == "password")) return@forEach
+                put(key, value)
+            }
             raw?.string("detour")?.takeIf(String::isNotBlank)?.let { put("detour", resolveRelay(profile, it, resolve)) }
             put("tag", tag)
             put("type", raw?.string("type") ?: when (profile.protocolName) {
@@ -554,14 +591,14 @@ object SingboxConfigCompiler {
             if (profile.source != "singbox" || raw?.string("detour") == null || "server" in raw || "server_port" in raw) {
                 put("server", profile.upstreamIP.ifBlank { profile.host }); put("server_port", profile.port)
             }
-            if (profile.protocolName in ProxyProfile.simpleProtocols) {
+            if (basic) {
                 if (profile.username.isNotEmpty()) { put("username", profile.username); put("password", profile.password) }
                 if (profile.protocolName.startsWith("socks")) put("version", "5")
             }
             val tls = raw?.obj("tls")
             if (profile.protocolName == "https" || tls?.bool("enabled") == true) {
                 putJsonObject("tls") {
-                    tls?.forEach { (key, value) -> put(key, value) }
+                    tls?.forEach { (key, value) -> if (key != "insecure") put(key, value) }
                     put("enabled", true)
                     put("server_name", profile.sni.ifBlank { tls?.string("server_name").orEmpty().ifBlank { profile.host } })
                     if (profile.insecure) put("insecure", true)
@@ -652,7 +689,10 @@ object XrayConfigCompiler {
         )
         rules += bypassDomainRules(config.settings.proxyBypass).map { rule(it.first, it.second, "direct") }
         if (config.mode == RoutingMode.RULE) {
-            rules += activeRules(config).map { rule(it.type, it.value, route(it.action, it.target.takeIf { config.activeFeed != null })) }
+            rules += activeRules(config).map {
+                val exit = it.target?.let { name -> if (name in groups) selection(name) else byName[name] }
+                rule(it.type, it.value, exit ?: route(it.action))
+            }
             rules += config.enabledFeedRules().filter { it.type != RuleType.PROCESS_NAME }.map {
                 rule(it.type, normalizeRule(it.type, it.value), route(it.action, it.target))
             }
@@ -775,6 +815,10 @@ private fun withoutDisabledRuleValues(rule: JsonObject, disabled: Set<String>): 
 private fun named(type: String, tag: String) = buildJsonObject { put("type", type); put("tag", tag) }
 
 private fun bypassDomainRules(value: String): List<Pair<RuleType, String>> = RuleEngine.bypassEntries(value).mapNotNull {
-    val type = if (it.startsWith("*.")) RuleType.DOMAIN_SUFFIX else if ('/' in it || literalAddress(it) != null) RuleType.IP_CIDR else RuleType.DOMAIN
+    val type = when {
+        it.startsWith("*.") || it.startsWith('.') -> RuleType.DOMAIN_SUFFIX
+        '/' in it || IPPrefix.parse(it) != null -> RuleType.IP_CIDR
+        else -> RuleType.DOMAIN
+    }
     runCatching { type to normalizeRule(type, it) }.getOrNull()
 }

@@ -1,34 +1,35 @@
 import FlyxMeshKit
 import Foundation
 
-/// Tests one outbound at a time without creating a Libbox command server.
+actor MihomoProbeCache {
+    private var source: (id: UUID, document: MihomoConfigCompiler.DiagnosticSource)?
+
+    func yaml(for profile: ProxyProfile, catalog: ActiveNodeCatalog, shared: SharedStore?) throws -> String {
+        try Task.checkCancellation()
+        let catalogID = catalog.id
+        if let source, source.id == catalogID { return try source.document.yaml(for: profile) }
+        let data = try catalog.activeFeed.flatMap { try shared?.loadFeedBody(for: $0, format: .clash) }
+        let document = try MihomoConfigCompiler.DiagnosticSource(clashYAML: data)
+        source = (catalogID, document)
+        return try document.yaml(for: profile)
+    }
+}
+
+/// Use the selected engine for all measurements, including HTTP and SOCKS
+/// profiles with custom transports. Never fall back to the bare exit.
 struct NodeDiagnosticCore: Sendable {
     let shared: SharedStore?
+    let catalog: ActiveNodeCatalog
+    let liveMembers: [String: String]
+    let cache: MihomoProbeCache
 
     private static let queue = DispatchQueue(label: "io.flyxmesh.node-diagnostics", attributes: .concurrent)
 
     func testDelay(_ profile: ProxyProfile, engine: ProxyEngine, url: URL, timeoutMS: Int) async -> NodeLatencyResult {
-        if Self.isDirect(profile) {
-            return await DiagnosticsService().testNodeLatency(profile: profile, delayTestURL: url,
-                                                               timeout: Double(timeoutMS) / 1000)
-        }
         do {
-            let delay = try await Self.perform {
-                switch engine {
-                case .https:
-                    throw Self.unsupportedByHTTPS
-                case .mihomo:
-                    return try MihomoRuntime.testDelay(yaml: mihomoYAML(profile), proxyName: profile.name,
-                                                       testURL: url.absoluteString, timeoutMS: timeoutMS)
-                case .singbox:
-                    return try SingboxDiagnostics.testOutboundDelay(outboundJSON: Self.singboxOutbound(profile),
-                                                                     testURL: url.absoluteString, timeoutMS: timeoutMS)
-                case .xray:
-                    return try XrayRuntime.testDelay(json: XrayConfigCompiler.singleNodeConfig(profile: profile),
-                                                     testURL: url.absoluteString, timeoutMS: timeoutMS)
-                }
+            return try await run(profile, engine: engine) { service in
+                await service.testNodeLatency(profile: profile, delayTestURL: url, timeout: Double(timeoutMS) / 1000)
             }
-            return NodeLatencyResult(profileID: profile.id, latencyMS: delay)
         } catch {
             return NodeLatencyResult(profileID: profile.id, error: LogStore.redact(error.localizedDescription))
         }
@@ -36,25 +37,32 @@ struct NodeDiagnosticCore: Sendable {
 
     func run<Result: Sendable>(_ profile: ProxyProfile, engine: ProxyEngine,
                                operation: @Sendable (DiagnosticsService) async throws -> Result) async throws -> Result {
-        if Self.isDirect(profile) { return try await operation(DiagnosticsService()) }
-
-        let session = try await Self.perform {
-            switch engine {
-            case .https:
-                throw Self.unsupportedByHTTPS
-            case .mihomo:
-                return try MihomoRuntime.startEphemeralProxy(yaml: mihomoYAML(profile), proxyName: profile.name)
-            case .singbox:
-                let outbound = try Self.singboxOutbound(profile)
-                let outbounds = try JSONSerialization.data(withJSONObject: [JSONSerialization.jsonObject(with: outbound)])
-                return try SingboxDiagnostics.startDiagnosticProxy(outboundsJSON: outbounds)
-            case .xray:
-                return try XrayRuntime.startDiagnosticProxy(json: XrayConfigCompiler.singleNodeConfig(profile: profile))
+        try Task.checkCancellation()
+        guard catalog.node(id: profile.id) == profile else { throw FlyxMeshError.invalid("节点已变化，请重新检测。") }
+        let session: CoreDiagnosticSession
+        switch engine {
+        case .https:
+            guard profile.isCompatible(with: .https) else {
+                throw FlyxMeshError.unavailable("此节点需要切换到支持其协议的代理内核。")
+            }
+            return try await operation(DiagnosticsService())
+        case .mihomo:
+            let yaml = try await cache.yaml(for: profile, catalog: catalog, shared: shared)
+            session = try await Self.perform { try MihomoRuntime.startEphemeralProxy(yaml: yaml, proxyName: profile.name) }
+        case .singbox:
+            session = try await Self.perform {
+                let data = try SingboxConfigCompiler.diagnosticOutbounds(for: profile, catalog: catalog, liveMembers: liveMembers)
+                return try SingboxDiagnostics.startDiagnosticProxy(outboundsJSON: data)
+            }
+        case .xray:
+            session = try await Self.perform {
+                try XrayRuntime.startDiagnosticProxy(json: XrayConfigCompiler.singleNodeConfig(profile: profile))
             }
         }
         defer { session.close() }
         try Task.checkCancellation()
-        guard let rawPort = session.port, let port = UInt16(exactly: rawPort), port > 0 else {
+        let rawPort = engine == .singbox ? session.port(tag: "proxy") : session.port
+        guard let rawPort, let port = UInt16(exactly: rawPort), port > 0 else {
             throw FlyxMeshError.unavailable("内核未返回有效的本地诊断端口。")
         }
         return try await operation(DiagnosticsService(nodeProxy: { _ in port }))
@@ -69,24 +77,6 @@ struct NodeDiagnosticCore: Sendable {
         } catch {
             return NodeMatrixRow(profileID: profile.id, nodeName: profile.name, error: LogStore.redact(error.localizedDescription))
         }
-    }
-
-    private static func isDirect(_ profile: ProxyProfile) -> Bool {
-        ["", "http", "https", "socks", "socks5"].contains(profile.protocolName.lowercased())
-    }
-
-    private static let unsupportedByHTTPS = FlyxMeshError.unavailable("此节点需要切换到支持其协议的代理内核。")
-
-    private func mihomoYAML(_ profile: ProxyProfile) throws -> String {
-        let clash = profile.feed.isEmpty ? nil : try shared?.loadFeedBody(feedID: profile.feed, format: .clash)
-        return try MihomoConfigCompiler.singleProxyYAML(profile: profile, clashYAML: clash)
-    }
-
-    private static func singboxOutbound(_ profile: ProxyProfile) throws -> Data {
-        if profile.protocolName.lowercased() == "snell" {
-            throw FlyxMeshError.unavailable("原生 sing-box 内核不支持 Snell，请切换到 Mihomo 内核")
-        }
-        return try SingboxConfigCompiler.outboundJSON(for: profile)
     }
 
     // The mobile core exposes synchronous entry points, including network calls.

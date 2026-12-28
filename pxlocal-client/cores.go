@@ -18,8 +18,9 @@ import (
 )
 
 type trafficRate struct {
-	Up   int64 `json:"up"`
-	Down int64 `json:"down"`
+	Up       int64 `json:"up"`
+	Down     int64 `json:"down"`
+	measured time.Time
 }
 
 func engineName(engine string) string {
@@ -182,15 +183,54 @@ func (a *app) cachePath(id, version, ext string) string {
 	return filepath.Join(filepath.Dir(a.path), "runtime", "profiles", id+"-"+version+ext)
 }
 
-func (a *app) readClashFeed(engine string, feed Feed) ([]byte, error) {
+// A source can be previewed without having the file required to launch the
+// selected core. Only offer formats with their own cache and an installed core.
+type engineOption struct {
+	Installed  bool `json:"installed"`
+	Configured bool `json:"configured"`
+	Nodes      int  `json:"nodes,omitempty"`
+}
+
+// Both node lists have already had per-feed exclusions applied by /api/state.
+func (a *app) engineOptions(c Config, xray []xrayNode) map[string]engineOption {
+	id := c.sourceID()
+	https := 0
+	for _, p := range c.Profiles {
+		if p.Feed == id {
+			https++
+		}
+	}
+	_, xrayErr := a.coreBinary("xray")
+	options := map[string]engineOption{
+		"https": {Installed: true, Configured: https > 0, Nodes: https},
+		"xray":  {Installed: xrayErr == nil, Configured: len(xray) > 0, Nodes: len(xray)},
+	}
+	feed, _ := c.feed(id)
+	for _, engine := range []string{"mihomo", "singbox"} {
+		_, err := a.coreBinary(engine)
+		path := a.clashFeedPath(engine, feed)
+		options[engine] = engineOption{Installed: err == nil, Configured: path != "" && profileExists(path)}
+	}
+	return options
+}
+
+func (a *app) clashFeedPath(engine string, feed Feed) string {
 	version, ext := feed.clashVersion(engine), ".yaml"
 	if engine == "singbox" {
 		ext = ".json"
 	}
 	if !safeProfileID(feed.ID) || !safeProfileID(version) {
+		return ""
+	}
+	return a.cachePath(feed.ID, version, ext)
+}
+
+func (a *app) readClashFeed(engine string, feed Feed) ([]byte, error) {
+	path := a.clashFeedPath(engine, feed)
+	if path == "" {
 		return nil, fmt.Errorf("请先导入并选择 %s 订阅", engineName(engine))
 	}
-	body, err := readProfileFile(a.cachePath(feed.ID, version, ext))
+	body, err := readProfileFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("%s 订阅文件无法读取，请重新同步或导入", engineName(engine))
 	}

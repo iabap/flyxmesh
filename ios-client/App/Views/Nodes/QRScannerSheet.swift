@@ -4,6 +4,7 @@ import UIKit
 
 struct QRScannerSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSize
     @State private var input = ""
     @State private var error: String?
     @State private var cameraUnavailable = false
@@ -27,7 +28,7 @@ struct QRScannerSheet: View {
                             else { cameraUnavailable = true }
                         }
                         .id(scanID)
-                        .frame(height: 300)
+                        .frame(height: verticalSize == .compact ? 180 : 300)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         Text("将二维码置于取景框中。").font(.footnote).foregroundStyle(FlyxTheme.textMuted)
                         if let error {
@@ -49,7 +50,8 @@ struct QRScannerSheet: View {
     private func pastePanel(message: String) -> some View {
         FlyxCard {
             FlyxEmpty(title: "粘贴链接", message: message, icon: "qrcode")
-            TextField("链接", text: $input)
+            SecureField("链接", text: $input)
+                .privacySensitive()
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -83,6 +85,7 @@ private struct CameraReader: UIViewRepresentable {
         preview.backgroundColor = .black
         preview.previewLayer.videoGravity = .resizeAspectFill
         preview.previewLayer.session = context.coordinator.session
+        context.coordinator.preview = preview
         context.coordinator.start()
         return preview
     }
@@ -93,10 +96,28 @@ private struct CameraReader: UIViewRepresentable {
     final class CameraPreview: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
         var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+        private var rotation: AVCaptureDevice.RotationCoordinator?
+        private var observation: NSKeyValueObservation?
+
+        func followRotation(of device: AVCaptureDevice) {
+            let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
+            rotation = coordinator
+            observation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) {
+                [weak self] _, _ in
+                DispatchQueue.main.async { self?.updateRotation() }
+            }
+        }
+
+        private func updateRotation() {
+            guard let angle = rotation?.videoRotationAngleForHorizonLevelPreview,
+                  let connection = previewLayer.connection, connection.isVideoRotationAngleSupported(angle) else { return }
+            connection.videoRotationAngle = angle
+        }
     }
 
     final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate, @unchecked Sendable {
         let session = AVCaptureSession()
+        @MainActor weak var preview: CameraPreview?
         private let queue = DispatchQueue(label: "io.flyxmesh.ios.camera")
         private let callback: (String?) -> Void
         private var stopped = false
@@ -145,6 +166,7 @@ private struct CameraReader: UIViewRepresentable {
             output.metadataObjectTypes = [.qr]
             session.commitConfiguration()
             session.startRunning()
+            DispatchQueue.main.async { [weak self] in self?.preview?.followRotation(of: camera) }
         }
 
         func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject],

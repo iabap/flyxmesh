@@ -18,6 +18,7 @@
     <section class="card metrics" aria-label="实时状态">
       <div class="current-head">
         <small>当前节点</small>
+        <time id="uptime" class="muted" aria-label="运行时长" hidden></time>
         <span id="state" class="state" role="status" data-state="loading">载入中…</span>
       </div>
       <div class="current-row">
@@ -30,8 +31,8 @@
       </div>
       <p id="routing-state" class="muted" hidden></p>
       <div class="readings">
-        <div class="reading"><small>↑ 上行</small><strong id="up">—</strong></div>
-        <div class="reading"><small>↓ 下行</small><strong id="down">—</strong></div>
+        <div class="reading"><small>↓ 下载</small><strong id="down">—</strong></div>
+        <div class="reading"><small>↑ 上传</small><strong id="up">—</strong></div>
       </div>
     </section>
 
@@ -84,10 +85,45 @@
       <div class="section-head">
         <h2>节点</h2>
         <div id="groups" role="group" aria-label="策略组" hidden></div>
+        <button id="node-browse" class="action" type="button" aria-label="查找节点" title="查找节点 (⌘F)"
+          aria-expanded="false" aria-controls="node-finder" aria-keyshortcuts="Meta+F Control+F" hidden>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>
+          </svg><span id="browse-label"></span>
+        </button>
+        <button id="favorites" class="action" type="button" aria-label="仅看收藏" aria-pressed="false" title="仅看收藏" hidden>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5-5.8-3-5.8 3 1.1-6.5-4.7-4.6 6.5-.9Z"/></svg>
+        </button>
         <button id="test" class="action" type="button" disabled>测速</button>
       </div>
+      <div id="node-finder" hidden>
+        <div class="search-row">
+          <input type="search" id="node-query" aria-label="搜索节点、协议或地址" aria-controls="nodes"
+            autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="搜索节点、协议或地址">
+          <button type="button" class="action" id="node-locate" title="清除筛选，定位当前选择">定位当前</button>
+        </div>
+        <div class="search-row">
+          <span id="node-source" class="muted truncate"></span>
+          <span id="node-results" role="status" class="muted"></span>
+          <div id="node-pager" role="group" aria-label="节点翻页" hidden>
+            <button type="button" id="node-prev" aria-label="上一页" title="上一页">
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 4-6 6 6 6"/></svg>
+            </button>
+            <button type="button" id="node-next" aria-label="下一页" title="下一页">
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 4 6 6-6 6"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div id="page-report" hidden>
+        <span id="page-counts" role="status" class="truncate"></span>
+        <button id="page-retry" class="action" type="button"></button>
+        <button id="page-dismiss" type="button" aria-label="关闭本轮结果" title="关闭本轮结果">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
+        </button>
+      </div>
       <p id="node-message" class="muted">正在读取节点…</p>
-      <div id="nodes" aria-label="节点列表" hidden></div>
+      <div id="nodes" role="group" aria-label="节点列表" hidden></div>
     </section>
   </main>
   <footer>
@@ -95,7 +131,11 @@
     <nav class="tools" aria-label="快捷工具">
       <button class="link" type="button" data-open="site-probes">连通检测</button>
       <button class="link" type="button" data-open="rules">分流规则</button>
-      <button class="link" id="theme" type="button" disabled>深色主题</button>
+      <select class="link" id="theme" aria-label="外观主题" disabled>
+        <option value="system">跟随系统</option>
+        <option value="light">浅色主题</option>
+        <option value="dark">深色主题</option>
+      </select>
       <button class="link quit" id="quit" type="button" disabled>退出</button>
     </nav>
   </footer>

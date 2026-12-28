@@ -2,6 +2,168 @@ import XCTest
 @testable import FlyxMeshKit
 
 final class ActiveSourceTests: XCTestCase {
+    func testRemovalProtectsManualNodesAndIgnoresOutdatedSync() throws {
+        let feed = SubscriptionFeed(id: "daily", name: "Daily", url: "https://example.test/sub", kind: "flyx", syncedAt: Date())
+        let local = ProxyProfile(id: "local", host: "home.example", port: 443)
+        var config = AppConfig(profiles: [local, ProxyProfile(id: "remote", host: "remote.example", port: 443, feed: feed.id)],
+                               feeds: [feed])
+        config.activateFeed(feed.id)
+        var previous = feed
+        previous.autoSync.toggle()
+        XCTAssertTrue(config.canSync(previous))
+        previous.url = "https://example.test/other"
+        XCTAssertFalse(config.canSync(previous))
+        XCTAssertThrowsError(try config.removeFeed(previous))
+        previous = feed
+        previous.syncedAt = nil
+        XCTAssertFalse(config.canSync(previous))
+        XCTAssertThrowsError(try config.removeFeed(SubscriptionFeed(id: "", name: "Invalid")))
+        try config.removeFeed(feed)
+        XCTAssertEqual(config.profiles, [local])
+        XCTAssertNil(config.activeFeedID)
+        XCTAssertFalse(config.canSync(feed))
+    }
+
+    func testQuickSwitchUsesDirectMembersAndAStableFavoriteThenDelayOrder() {
+        let nodes = ["东京", "香港", "温哥华", "柏林", "奥斯陆", "台北", "香港", "仅自动"].enumerated().map {
+            ProxyProfile(id: "n\($0.offset)", name: $0.element, host: "edge.test", port: 443, password: "secret-token",
+                         source: "clash", feed: "east")
+        }
+        let primary = PolicyGroup(name: "代理", type: .selector, members: ["自动", "DIRECT", "东京", "奥斯陆", "温哥华", "柏林", "台北", "香港", "香港"])
+        let auto = PolicyGroup(name: "自动", type: .urltest, members: ["东京", "仅自动"])
+        let feed = SubscriptionFeed(id: "east", name: "A", kind: "clash", groups: [primary, auto])
+        var config = AppConfig(engine: .mihomo, activeFeedID: "east", profiles: nodes, feeds: [feed])
+        let keys: Set = [nodes[1].favoriteKey(for: .mihomo)]
+        let latencies: [String: NodeLatencyResult] = [
+            "n0": .init(profileID: "n0", latencyMS: 100),
+            "n2": .init(profileID: "n2", latencyMS: 20),
+            "n3": .init(profileID: "n3", latencyMS: 20),
+            "n4": .init(profileID: "n4", error: "timeout")
+        ]
+        func plan() -> QuickNodeSelection {
+            QuickNodeSelection(config: config, currentID: "n0", favorites: keys, latencies: latencies)
+        }
+        let snapshot = plan()
+        XCTAssertEqual(snapshot.nodes.map(\.id), ["n0", "n1", "n2", "n3", "n5", "n4"])
+        XCTAssertEqual(snapshot.matching("香港  HTTPS  edge").map(\.id), ["n1"])
+        XCTAssertTrue(snapshot.matching("secret-token").isEmpty)
+        XCTAssertTrue(snapshot.allows(nodes[1], in: config))
+        XCTAssertFalse(snapshot.allows(nodes[6], in: config))
+        config.feeds[0].groups = [auto]
+        XCTAssertFalse(plan().canChoose)
+        XCTAssertFalse(snapshot.allows(nodes[1], in: config))
+        config.mode = .direct
+        XCTAssertFalse(plan().canChoose)
+    }
+
+    func testStatusCountsRespectSearchAndFavoritesAcrossGroups() {
+        let tokyo = ProxyProfile(id: "a", name: "东京", host: "jp.example", port: 443)
+        let hongKong = ProxyProfile(id: "b", name: "香港", host: "hk.example", port: 443)
+        let london = ProxyProfile(id: "c", name: "伦敦", host: "uk.example", port: 443)
+        let groups = ["视频", "常用"].map { PolicyGroup(name: $0, type: .selector, members: ["东京", "香港", "DIRECT"]) }
+        let results = ["a": NodeLatencyResult(profileID: "a", latencyMS: 73),
+                       "b": NodeLatencyResult(profileID: "b", error: "timeout")]
+        func find(_ query: String, favorites: Bool = false, status: NodeSearch.Status = .all,
+                  added: Set<String>? = nil) -> NodeSearch.Matches {
+            NodeSearch(query).filter([hongKong, tokyo, london], groups: groups, latencies: results, favoriteIDs: ["a"],
+                                     favoritesOnly: favorites, status: status, sortByLatency: true, addedNames: added)
+        }
+        let latest = find("", added: ["东京", "伦敦", "DIRECT"])
+        XCTAssertEqual(latest.nodes, [tokyo, london])
+        XCTAssertEqual(latest.ungrouped, [london])
+        XCTAssertEqual(find("伦敦").ungrouped, [london])
+        XCTAssertTrue(find("", favorites: true).ungrouped.isEmpty)
+        XCTAssertTrue(find("视频").ungrouped.isEmpty)
+        XCTAssertEqual(latest.counts, [.all: 2, .available: 1, .idle: 1])
+        XCTAssertEqual(latest.groups.map(\.1), [["东京"], ["东京"]])
+        XCTAssertTrue(find("", favorites: true, added: ["香港"]).nodes.isEmpty)
+        XCTAssertTrue(find("", added: []).groups.isEmpty)
+        XCTAssertEqual(find("视频", added: ["东京"]).nodes, [tokyo])
+        XCTAssertEqual(find("").nodes, [tokyo, hongKong, london])
+        XCTAssertEqual(find("").counts, [.all: 3, .available: 1, .idle: 1, .timeout: 1])
+        let timedOut = find("视频", status: .timeout)
+        XCTAssertEqual(timedOut.nodes, [hongKong])
+        XCTAssertEqual(timedOut.groups.map(\.1), [["香港"]])
+        XCTAssertEqual(timedOut.counts, [.all: 2, .available: 1, .timeout: 1])
+        XCTAssertEqual(find("视频", favorites: true).counts, [.all: 1, .available: 1])
+        XCTAssertEqual(find("香港", favorites: true).counts, [.all: 0])
+        XCTAssertTrue(find("", favorites: true, status: .timeout).groups.isEmpty)
+    }
+
+    func testNodeTimeoutsIncludeNativeAndSystemErrors() {
+        for error in ["context deadline exceeded", "read: i/o timeout", "Timed Out", "超时", "NSURLErrorDomain -1001"] {
+            XCTAssertTrue(NodeLatencyResult(profileID: "a", error: error).isTimeout)
+        }
+        XCTAssertFalse(NodeLatencyResult(profileID: "a", latencyMS: 23).isTimeout)
+        XCTAssertFalse(NodeLatencyResult(profileID: "a", error: "无法设置上游连接超时").isTimeout)
+        XCTAssertFalse(NodeLatencyResult(profileID: "a", error: "TLS 协商失败").isTimeout)
+    }
+
+    func testNodeSearchCombinesFieldsAndKeepsFavoritesScoped() {
+        let node = ProxyProfile(id: "a", name: "东京", host: "edge.example.test", port: 443,
+                                password: "private-token", feed: "east", protocolName: "vless", lineType: "中转")
+        let query = NodeSearch("  视频\t东京  VLESS 中转  EDGE.example.test:443  ")
+        XCTAssertTrue(query.matches(node, member: node.name, group: "视频线路"))
+        XCTAssertFalse(query.matches(node, member: node.name))
+        XCTAssertTrue(NodeSearch("  ").matches(nil, member: "DIRECT"))
+        XCTAssertFalse(NodeSearch("private-token").matches(node, member: node.name))
+        var renamed = node
+        renamed.name = "改名后"
+        XCTAssertEqual(node.favoriteKey(for: .xray), renamed.favoriteKey(for: .xray))
+        XCTAssertNotEqual(node.favoriteKey(for: .xray), node.favoriteKey(for: .mihomo))
+        renamed.feed = "west"
+        XCTAssertNotEqual(node.favoriteKey(for: .xray), renamed.favoriteKey(for: .xray))
+    }
+
+    func testRuleTargetsSearchOnlyActiveDisplayFieldsAndProtectUnavailableSelections() {
+        let groups = [
+            PolicyGroup(name: "影音", type: .selector, members: ["东京 01", "香港", "DIRECT"]),
+            PolicyGroup(name: "日常", type: .urltest, members: ["东京 01"])
+        ]
+        let feed = SubscriptionFeed(id: "a", name: "A", kind: "clash", groups: groups, excludeKeywords: ["香港"])
+        let node = ProxyProfile(id: "1", name: "东京 01", host: "private-host.test", port: 443, password: "private-token",
+                                source: "clash", feed: "a")
+        var duplicate = node
+        duplicate.id = "2"
+        var hidden = node
+        hidden.name = "香港"
+        hidden.id = "3"
+        var other = node
+        other.feed = "b"
+        other.name = "纽约"
+        other.id = "4"
+        var config = AppConfig(engine: .mihomo, activeFeedID: "a", profiles: [node, duplicate, hidden, other], feeds: [feed])
+        let keys = Set([duplicate.favoriteKey(for: .mihomo)])
+        let targets = RuleTargetDirectory(config: config, favoriteKeys: keys)
+        XCTAssertEqual(targets.select().entries.map(\.name), ["影音", "日常", "东京 01"])
+        XCTAssertEqual(targets.select(preferred: node.name).entries.map(\.name), ["东京 01", "影音", "日常"])
+        XCTAssertEqual(targets.select(preferred: "不存在").counts[.favorites], 1)
+        XCTAssertEqual(targets.select(filter: .groups, preferred: node.name).entries.map(\.name), ["影音", "日常"])
+        XCTAssertEqual(targets.select("影音").counts[.all], 2)
+        XCTAssertEqual(targets.select("  日常  东京\tHttps", filter: .favorites).entries.map(\.name), ["东京 01"])
+        XCTAssertEqual(targets.select("自动", filter: .groups).entries.map(\.name), ["日常"])
+        XCTAssertFalse(targets.contains("香港"))
+        XCTAssertFalse(targets.contains("纽约"))
+        XCTAssertTrue(targets.select("private").entries.isEmpty)
+        config.engine = .https
+        let https = RuleTargetDirectory(config: config, favoriteKeys: keys)
+        XCTAssertEqual(https.select().entries.map(\.name), ["东京 01"])
+        XCTAssertEqual(https.filters, [.all])
+    }
+
+    func testSubscriptionUsageRequiresCountersAndClampsOverages() {
+        XCTAssertNil(SubscriptionMeta(totalBytes: 1_000).remainingBytes)
+        XCTAssertNil(SubscriptionMeta(uploadBytes: 10, totalBytes: 0).remainingBytes)
+        XCTAssertEqual(SubscriptionMeta(downloadBytes: 0, totalBytes: 500).remainingBytes, 500)
+        XCTAssertEqual(SubscriptionMeta(uploadBytes: -5, downloadBytes: 18, totalBytes: 20).remainingBytes, 2)
+        let overage = SubscriptionMeta(uploadBytes: .max, downloadBytes: 1, totalBytes: 20)
+        XCTAssertEqual(overage.usedBytes, .max)
+        XCTAssertEqual(overage.remainingBytes, 0)
+        XCTAssertNil(SubscriptionMeta(expireTime: 0).expiryDate)
+        XCTAssertNil(SubscriptionMeta(expireTime: .max).expiryDate)
+        XCTAssertEqual(SubscriptionMeta(expireTime: 100).expiryDate, Date(timeIntervalSince1970: 100))
+    }
+
     func testScopedProfilesMatchFullFilterAcrossSources() {
         var settings = config()
         settings.feeds[0].excludeKeywords = ["香港"]

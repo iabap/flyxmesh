@@ -126,6 +126,7 @@ public enum XrayConfigCompiler {
         let lines = decoded.trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}"))
             .components(separatedBy: .newlines).lazy.map(\.trimmed).filter { !$0.isEmpty }
         let profiles: [ProxyProfile] = lines.compactMap { uri -> ProxyProfile? in
+            guard uri.utf8.count <= 16_384 else { return nil }
             var profile = try? ShareURIParser.parse(uri)
             if profile == nil, let link = try? readLink(uri) {
                 let host = canonicalHost(link.host)
@@ -163,6 +164,7 @@ public enum XrayConfigCompiler {
         let profile = try input.normalized()
         let link = try profile.rawURI.map(readLink)
         let data = try profile.outboundJSON.map(jsonObject) ?? [:]
+        guard profile.isStandalone else { throw FlyxMeshError.invalid("此节点依赖中转，请使用原订阅的内核。") }
         let server = profile.upstreamIP.isEmpty ? profile.host : profile.upstreamIP
         var settings: [String: Any] = ["address": server, "port": profile.port]
         var proto = profile.protocolName
@@ -264,7 +266,8 @@ public enum XrayConfigCompiler {
         if raw.lowercased().hasPrefix("ss://"), let profile = try? ShareURIParser.parse(raw) {
             return Link(protocolName: "ss", host: profile.host, port: profile.port, name: profile.name, user: "", password: "", options: [:])
         }
-        guard let url = URLComponents(string: raw), let scheme = url.scheme?.lowercased(), let host = url.host,
+        guard let url = URLComponents(string: raw), !ShareURIParser.isSubscription(url),
+              let scheme = url.scheme?.lowercased(), let host = url.host,
               ["vless", "vmess", "trojan", "socks", "socks5", "http", "https"].contains(scheme) else { throw unsupported }
         let kind = scheme == "socks" ? "socks5" : scheme
         let defaultPort = kind == "socks5" ? 1080 : kind == "http" ? 80 : 443

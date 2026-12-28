@@ -60,7 +60,7 @@ func TestHTTP(ctx context.Context, port int, testURL string) (int, error) {
 		return 0, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 400 {
+	if response.StatusCode != http.StatusNoContent {
 		return 0, fmt.Errorf("delay probe returned HTTP %d", response.StatusCode)
 	}
 	return max(1, int(time.Since(start).Milliseconds())), nil

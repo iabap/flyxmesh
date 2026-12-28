@@ -1,3 +1,11 @@
 <resources>
     <color name="flyx_launcher_background">#FFFFFF</color>
+    <color name="flyx_canvas">#F4F6FA</color>
+    <color name="flyx_text">#182438</color>
+    <color name="flyx_muted">#526179</color>
+    <color name="flyx_accent">#2556C6</color>
+    <color name="flyx_accent_tint">#DFE8FF</color>
+    <color name="flyx_success">#18714A</color>
+    <color name="flyx_success_tint">#DDF3E8</color>
+    <bool name="light_status_bar">true</bool>
 </resources>

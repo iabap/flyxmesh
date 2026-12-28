@@ -133,7 +133,9 @@ func parseFeedRules(_ entries: [Any], actionForTarget: (String) -> RuleAction = 
 func subscriptionURL(_ input: String) throws -> URLComponents {
     let value = input.trimmed
     let authority = value.components(separatedBy: "://").dropFirst().first?.prefix { !"/?#".contains($0) }
-    guard !value.contains("\\"), !value.utf8.contains(where: { $0 <= 32 || $0 == 127 }),
+    guard !value.contains("\\"), !value.unicodeScalars.contains(where: {
+        $0.properties.isWhitespace || $0.properties.generalCategory == .control
+    }),
           let authority, !authority.hasSuffix(":"),
           var url = URLComponents(string: value),
           let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),

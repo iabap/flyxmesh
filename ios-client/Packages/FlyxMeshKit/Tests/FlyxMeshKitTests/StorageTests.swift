@@ -3,6 +3,19 @@ import XCTest
 @testable import FlyxMeshKit
 
 final class StorageTests: XCTestCase {
+    func testTrafficWindowStopsAtMissingOrNonIncreasingSamples() {
+        func sample(_ time: Double) -> TrafficSample {
+            .init(date: Date(timeIntervalSince1970: time), uploadedBytes: 123, downloadedBytes: 456)
+        }
+        XCTAssertTrue(TrafficSample.chartWindow(in: []).isEmpty)
+        let run = [100.0, 100.5, 102, 107.5].map(sample)
+        for previous in [94.4, 100, 101] {
+            XCTAssertEqual(TrafficSample.chartWindow(in: [sample(previous)] + run), run)
+        }
+        let long = (0..<120).map { sample(Double($0)) }
+        XCTAssertEqual(TrafficSample.chartWindow(in: long), Array(long.suffix(60)))
+    }
+
     @MainActor func testDiagnosticsWaitForSelectionsQueuedDuringReload() async {
         let (started, signal) = AsyncStream<Void>.makeStream()
         let (resume, release) = AsyncStream<Void>.makeStream()

@@ -47,10 +47,10 @@ public final class TrafficMeter: @unchecked Sendable {
         lock.withLock {
             advance()
             let up = Int64(max(0, uploaded)), down = Int64(max(0, downloaded))
-            self.uploaded += up
-            self.downloaded += down
-            bucketUp += up
-            bucketDown += down
+            self.uploaded += min(.max - self.uploaded, up)
+            self.downloaded += min(.max - self.downloaded, down)
+            bucketUp += min(.max - bucketUp, up)
+            bucketDown += min(.max - bucketDown, down)
         }
     }
 
@@ -65,6 +65,14 @@ public final class TrafficMeter: @unchecked Sendable {
                 TrafficSample(date: startDate.addingTimeInterval(Double(currentSecond)),
                               uploadedBytes: bucketUp, downloadedBytes: bucketDown)
             ]
+        }
+    }
+
+    /// A partially filled bucket is useful for accounting, but understates bytes per second.
+    public var completedSamples: [TrafficSample] {
+        lock.withLock {
+            advance()
+            return history.elements
         }
     }
 

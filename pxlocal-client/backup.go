@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -40,6 +41,7 @@ type backupData struct {
 	ProxyBypass       string            `json:"proxy_bypass"`
 	Hotkeys           HotkeySettings    `json:"hotkeys,omitempty"`
 	Profiles          []Profile         `json:"profiles,omitempty"`
+	MobileProfiles    []json.RawMessage `json:"ios_profiles,omitempty"`
 	Feeds             []backupFeed      `json:"feeds,omitempty"`
 }
 
@@ -56,11 +58,13 @@ type backupFeed struct {
 }
 
 type backupRestore struct {
-	CustomRules      int  `json:"custom_rules"`
-	Profiles         int  `json:"profiles"`
-	FeedsAdded       int  `json:"feeds_added"`
-	FeedsExisting    int  `json:"feeds_existing"`
-	PortsKeptRunning bool `json:"ports_kept_running"`
+	CustomRules         int  `json:"custom_rules"`
+	Profiles            int  `json:"profiles"`
+	SkippedProfiles     int  `json:"skipped_profiles"`
+	SkippedOfflineFeeds int  `json:"skipped_offline_feeds"`
+	FeedsAdded          int  `json:"feeds_added"`
+	FeedsExisting       int  `json:"feeds_existing"`
+	PortsKeptRunning    bool `json:"ports_kept_running"`
 }
 
 func (a *app) exportBackup(includeSecrets bool) configBackup {
@@ -71,6 +75,11 @@ func (a *app) exportBackup(includeSecrets bool) configBackup {
 		InterruptOnSwitch: cfg.InterruptOnSwitch, DisabledFeedRules: cfg.DisabledFeedRules,
 		HTTPPort: cfg.HTTPPort, SOCKSPort: cfg.SOCKSPort, AllowLAN: cfg.AllowLAN,
 		XrayGroups: maps.Clone(cfg.XrayGroups), CustomRules: cfg.CustomRules, RuleFallback: cfg.RuleFallback, ProxyBypass: cfg.Settings.ProxyBypass,
+	}
+	// Custom probe URLs can carry signed query parameters. Removing just
+	// the parameters could turn the saved address into a different endpoint.
+	if !includeSecrets && strings.ContainsAny(data.DelayTestURL, "?#") {
+		data.DelayTestURL = ""
 	}
 	if includeSecrets {
 		for _, p := range cfg.Profiles {
@@ -167,7 +176,7 @@ func (b configBackup) validate() (backupData, error) {
 			return invalid, fmt.Errorf("备份中第 %d 条自定义规则无效", i+1)
 		}
 	}
-	if !b.IncludesSecrets && (len(d.Profiles) > 0 || len(d.Feeds) > 0) {
+	if !b.IncludesSecrets && (len(d.Profiles) > 0 || len(d.MobileProfiles) > 0 || len(d.Feeds) > 0) {
 		return invalid, errors.New("脱敏备份中含有订阅或手动节点")
 	}
 	d.Profiles = slices.Clone(d.Profiles)
@@ -183,26 +192,15 @@ func (b configBackup) validate() (backupData, error) {
 	d.Feeds = slices.Clone(d.Feeds)
 	for i := range d.Feeds {
 		if err := d.Feeds[i].normalize(); err != nil {
-			return invalid, fmt.Errorf("备份中第 %d 条订阅无效：%w", i+1, err)
+			return invalid, fmt.Errorf("备份中第 %d 条订阅无效，请核对链接、类型和过滤条件", i+1)
 		}
 	}
 	return d, nil
 }
 
-func (a *app) importBackup(backup configBackup) (backupRestore, error) {
-	d, err := backup.validate()
-	if err != nil {
-		return backupRestore{}, err
-	}
-	result := backupRestore{CustomRules: len(d.CustomRules), Profiles: len(d.Profiles)}
-	a.hotkeyMu.Lock()
-	defer a.hotkeyMu.Unlock()
-	a.opMu.Lock()
-	a.mu.Lock()
-	running := a.run != nil
-	a.mu.Unlock()
-
-	err = a.applyConfig(func(c *Config) error {
+func (d backupData) edit(running bool, result *backupRestore) func(*Config) error {
+	return func(c *Config) error {
+		*result = backupRestore{CustomRules: len(d.CustomRules), Profiles: len(d.Profiles), SkippedProfiles: len(d.MobileProfiles)}
 		if !supportsTUN(c.Engine) && supportsTUN(d.Engine) {
 			// A previously dormant setting must not enable TUN during restore.
 			c.Settings.TUN = false
@@ -246,8 +244,10 @@ func (a *app) importBackup(backup configBackup) (backupRestore, error) {
 		seen := make(map[string]bool, len(d.Feeds))
 		for _, entry := range d.Feeds {
 			if entry.URL == "" {
+				matched := false
 				for i, feed := range c.Feeds {
 					if feed.ID == entry.ID && feed.URL == "" {
+						matched = true
 						c.Feeds[i].ExcludeKeywords = entry.ExcludeKeywords
 						c.Feeds[i].DisabledFeedRules = entry.DisabledFeedRules
 						c.Feeds[i].UseSubscriptionDNS = entry.UseSubscriptionDNS
@@ -256,6 +256,9 @@ func (a *app) importBackup(backup configBackup) (backupRestore, error) {
 						}
 						break
 					}
+				}
+				if !matched && !seen[entry.ID] {
+					result.SkippedOfflineFeeds++
 				}
 				seen[entry.ID] = true
 				continue
@@ -283,7 +286,30 @@ func (a *app) importBackup(backup configBackup) (backupRestore, error) {
 			return errors.New("备份中的内核需要先同步订阅，请停止代理后重新导入")
 		}
 		return nil
-	}, false)
+	}
+}
+
+func (a *app) importBackup(backup configBackup) (backupRestore, error) {
+	return a.importReviewedBackup(backup, "")
+}
+
+func (a *app) importReviewedBackup(backup configBackup, expected string) (backupRestore, error) {
+	d, err := backup.validate()
+	if err != nil {
+		return backupRestore{}, err
+	}
+	var result backupRestore
+	a.hotkeyMu.Lock()
+	defer a.hotkeyMu.Unlock()
+	a.opMu.Lock()
+	a.mu.Lock()
+	running, revision := a.run != nil, a.revision
+	a.mu.Unlock()
+	if expected != "" && expected != backupState(revision, running) {
+		a.opMu.Unlock()
+		return backupRestore{}, errors.New("当前配置或运行状态已变化，请重新预览备份")
+	}
+	err = a.applyConfig(d.edit(running, &result), false)
 	a.opMu.Unlock()
 	if err != nil {
 		return backupRestore{}, err

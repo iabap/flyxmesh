@@ -90,7 +90,12 @@ func TestDelayURLValidationAndMihomoRequest(t *testing.T) {
 		}
 	}
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/proxies/Test/delay" || (r.URL.Query().Get("url") != normalized && r.URL.Query().Get("url") != "https://blocked.example.com/204") {
+		if r.URL.Path == "/proxies/Test" {
+			fmt.Fprintf(w, `{"extra":{%q:{"alive":true},"https://blocked.example.com/204":{"alive":true}}}`, normalized)
+			return
+		}
+		if r.URL.Path != "/proxies/Test/delay" || r.URL.Query().Get("expected") != "204" ||
+			(r.URL.Query().Get("url") != normalized && r.URL.Query().Get("url") != "https://blocked.example.com/204") {
 			t.Errorf("unexpected controller request: %s", r.URL)
 		}
 		fmt.Fprint(w, `{"delay":123}`)

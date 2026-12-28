@@ -191,7 +191,7 @@ export function RoutingCheck({
                 request.current++;
                 setCheck({
                   routing,
-                  error: t("请粘贴桌面端复制的分流诊断摘要。"),
+                  error: t("请粘贴 FlyxMesh 客户端复制的分流摘要。"),
                 });
 
                 return;
@@ -231,7 +231,7 @@ export function RoutingCheck({
         ))}
       </div>
       <p className="text-xs text-default-500">
-        {t("也可在输入框粘贴桌面端的分流诊断摘要。仅将域名发送给面板预演。")}
+        {t("也可粘贴 FlyxMesh 客户端的分流摘要。摘要中仅域名或 IP 会发送给面板预演。")}
       </p>
       <div aria-live="polite">
         {current?.error && (

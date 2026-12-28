@@ -1,5 +1,40 @@
 import Foundation
 
+/// Safe display and opt-in origin-only action for an in-memory URL draft.
+/// The original URL stays with the caller and is never part of this preview.
+public struct DiagnosticAddressPreview: Equatable, Sendable {
+    public let origin: String?
+    public let hasCredentials: Bool
+    public var display: String { origin.map { $0 + "/…" } ?? "地址已隐藏" }
+    public var hint: String {
+        if origin == nil { return "请核对 HTTP(S) 地址" }
+        return hasCredentials ? "请移除地址中的登录信息" : "将按完整地址检测"
+    }
+
+    public init?(_ input: String) {
+        let raw = input.trimmed
+        let scheme = raw.lowercased()
+        let tail = scheme.hasPrefix("https://") ? String(raw.dropFirst(8)) :
+            scheme.hasPrefix("http://") ? String(raw.dropFirst(7)) : raw
+        let path = tail.hasSuffix("/") ? String(tail.dropLast()) : tail
+        guard path.contains(where: { "/?#@\\".contains($0) }) else { return nil }
+        let full = raw.contains("://") ? raw : "https://" + raw
+        guard !tail.hasPrefix("/"), !raw.contains("\\"), !raw.contains(where: \.isWhitespace),
+              let parts = URLComponents(string: full), let scheme = parts.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), let host = parts.url?.host,
+              validHost(canonicalHost(host)), parts.port.map(validPort) ?? true else {
+            origin = nil
+            hasCredentials = false
+            return
+        }
+        let name = canonicalHost(host)
+        let authority = name.contains(":") ? "[\(name)]" : name
+        let port = parts.port.flatMap { $0 == (scheme == "https" ? 443 : 80) ? nil : ":\($0)" }
+        origin = "\(scheme)://\(authority)\(port ?? "")"
+        hasCredentials = parts.user != nil || parts.password != nil
+    }
+}
+
 public struct SiteTarget: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
@@ -73,6 +108,18 @@ public struct DomainTraceResult: Codable, Equatable, Sendable {
     public var rule = Rule()
     public var route = Route()
     public var handshake = Handshake()
+
+    // The panel consumes only this allowlist. The trace also holds a URL, DNS answers and policy names.
+    public var routingSummary: String? {
+        let host = canonicalHost(domain)
+        guard let action = rule.action, validHost(host), !host.contains("_") else { return nil }
+        let fields: [String: Any] = [
+            "type": "flyx-routing-v1", "domain": host, "engine": engine.rawValue,
+            "mode": mode.rawValue, "action": action.rawValue, "estimated": rule.estimated
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
 }
 
 public struct SiteProbeResult: Codable, Equatable, Identifiable, Sendable {
@@ -120,6 +167,43 @@ public struct ExitInfo: Codable, Equatable, Sendable {
     }
 }
 
+public struct ConnectionSearch: Sendable {
+    private static let appDomains = [
+        "淘宝": ["taobao.com", "taobao.net", "taobao.org", "taobaocdn.com", "tbcdn.com", "tbcdn.cn", "tbcache.com", "tb.cn", "taotian.com", "tmall.com", "alicdn.com"],
+        "饿了么": ["ele.me", "ele.to", "eleme.cn", "eleme.io", "elemecdn.com", "elemecdn.cn", "elenet.me", "fengniaojipei.net", "doservice.com"]
+    ]
+    private let terms: [String]
+    public var isEmpty: Bool { terms.isEmpty }
+
+    public init(_ query: String) {
+        terms = query.split(whereSeparator: \.isWhitespace).map { $0.lowercased() }
+    }
+
+    public func matches(_ record: ConnectionRecord) -> Bool {
+        guard !terms.isEmpty else { return true }
+        var fields: [String?] = [record.endpoint, record.destinationIP, record.nodeName, record.network,
+                                 record.observedRule, record.error, record.actualAction?.rawValue]
+        fields += record.chain ?? []
+        // Keep estimates separate from rules confirmed by the current engine.
+        if record.inferred != true {
+            let decision = record.decision
+            fields += [decision.matchedRuleDescription, decision.ruleType?.label, decision.ruleValue, decision.target]
+        }
+        switch record.actualAction {
+        case .proxy: fields.append("走代理")
+        case .direct: fields.append("直连")
+        case .reject: fields.append("拒绝 拦截")
+        case nil: break
+        }
+        let text = fields.compactMap { $0 }.joined(separator: " ").lowercased()
+        return terms.allSatisfy { term in
+            guard let domains = Self.appDomains[term] else { return text.contains(term) }
+            let host = record.host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            return domains.contains { host == $0 || host.hasSuffix("." + $0) }
+        }
+    }
+}
+
 public struct ConnectionRecord: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var date: Date
@@ -156,17 +240,22 @@ public struct ConnectionRecord: Codable, Equatable, Identifiable, Sendable {
         return host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
     }
 
-    public func matchesDestination(_ query: String) -> Bool {
-        let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        let domains: [String]
-        switch query {
-        case "淘宝": domains = ["taobao.com","taobao.net","taobao.org","taobaocdn.com","tbcdn.com","tbcdn.cn","tbcache.com","tb.cn","taotian.com","tmall.com","alicdn.com"]
-        case "饿了么": domains = ["ele.me","ele.to","eleme.cn","eleme.io","elemecdn.com","elemecdn.cn","elenet.me","fengniaojipei.net","doservice.com"]
-        default:
-            return query.isEmpty || [endpoint, destinationIP, nodeName, network, observedRule, chain?.joined(separator: " "), error]
-                .compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(query) }
+    // Prepare an editable origin only. Never replay a connection's path, query or credentials.
+    public var webTraceTarget: String? {
+        let address = canonicalHost(host)
+        guard (network ?? "tcp").lowercased() == "tcp", validHost(address) else { return nil }
+        let authority = address.contains(":") ? "[\(address)]" : address
+        switch port {
+        case 80: return "http://\(authority)"
+        case 443: return "https://\(authority)"
+        case 8080: return "http://\(authority):8080"
+        case 8443: return "https://\(authority):8443"
+        default: return nil
         }
-        return domains.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    public func matchesDestination(_ query: String) -> Bool {
+        ConnectionSearch(query).matches(self)
     }
 
     public init(id: UUID = UUID(), date: Date = Date(), host: String, port: Int, decision: RouteDecision,
@@ -198,6 +287,18 @@ public struct TrafficSample: Codable, Equatable, Identifiable, Sendable {
         self.uploadedBytes = uploadedBytes
         self.downloadedBytes = downloadedBytes
     }
+
+    /// Only draw the latest uninterrupted run. A clock change can also duplicate chart IDs.
+    public static func chartWindow(in samples: [TrafficSample]) -> [TrafficSample] {
+        guard !samples.isEmpty else { return [] }
+        var start = samples.count - 1
+        while start > 0 && samples.count - start < 60 {
+            let interval = samples[start].date.timeIntervalSince(samples[start - 1].date)
+            guard interval > 0, interval <= 5.5 else { break }
+            start -= 1
+        }
+        return Array(samples[start...])
+    }
 }
 
 public struct NodeLatencyResult: Codable, Equatable, Identifiable, Sendable {
@@ -205,6 +306,12 @@ public struct NodeLatencyResult: Codable, Equatable, Identifiable, Sendable {
     public var profileID: String
     public var latencyMS: Int?
     public var error: String?
+
+    public var isTimeout: Bool {
+        guard let message = error?.lowercased(), !message.hasPrefix("无法设置") else { return false }
+        return message.contains("timed out") || message.contains("timeout") || message.contains("time out") ||
+            message.contains("deadline exceeded") || message.contains("超时") || message.contains("-1001")
+    }
 
     public init(profileID: String, latencyMS: Int? = nil, error: String? = nil) {
         self.profileID = profileID

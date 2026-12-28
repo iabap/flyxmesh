@@ -31,17 +31,24 @@ type probeResult struct {
 
 type app struct {
 	// Operations that need both locks take opMu before mu.
-	opMu      sync.Mutex
-	mu        sync.Mutex
-	cfg       Config
-	rules     rules
-	revision  uint64
-	probes    map[string]probeResult
-	run       proxyEngine
-	closing   bool
-	switching bool
-	fault     error
-	logs      logBuffer
+	opMu          sync.Mutex
+	mu            sync.Mutex
+	cfg           Config
+	rules         rules
+	revision      uint64
+	feedRevision  uint64 // Failed attempts change feed notices, never routing or probe validity.
+	probes        map[string]probeResult
+	probeLookup   *probeLookup
+	xrayProbes    *xrayProbeLookup
+	probeHistory  probeHistory
+	pendingProbes map[string]*Profile
+	run           proxyEngine
+	runSince      time.Time
+	lastUsage     *sessionUsage
+	closing       bool
+	switching     bool
+	fault         error
+	logs          logBuffer
 
 	failoverCancel      context.CancelFunc
 	failoverDone        chan struct{}
@@ -57,13 +64,14 @@ type app struct {
 	hotkeyReload func(HotkeySettings, bool) error
 
 	syncMu  sync.Mutex
-	syncing map[string]bool
+	syncing map[string]*feedSync
 
 	coreVersionMu    sync.Mutex
 	coreVersionCache map[string]coreVersionEntry
 
 	updateMu    sync.Mutex
 	updateState selfUpdateStatus
+	updateJob   *selfUpdateJob
 
 	controlPort int
 	path        string
@@ -119,32 +127,36 @@ func (a *app) statusLocked() string {
 	return "stopped"
 }
 
-func (a *app) recordProbe(p Profile, elapsed time.Duration, err error) probeResult {
-	result := probeResult{At: time.Now(), LatencyMS: elapsed.Milliseconds()}
+func measuredProbe(elapsed time.Duration, err error) probeResult {
+	result := probeResult{At: time.Now(), LatencyMS: max(1, elapsed.Milliseconds())}
 	if err != nil {
-		result.Error = err.Error()
+		result.Error = displayError(err)
 	}
+	return result
+}
+
+func (a *app) recordProbe(p Profile, elapsed time.Duration, err error) probeResult {
+	result := measuredProbe(elapsed, err)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if current, exists := a.cfg.profile(p.ID); exists && current == p {
-		a.probes[p.ID] = result
+	if current, exists := a.probeNodesLocked().profile(a.cfg.Profiles, p.ID); exists && current == p {
+		a.saveProbeLocked(p.ID, result)
 	}
 	return result
 }
 
 func (a *app) testNode(ctx context.Context, id string) (probeResult, error) {
-	cfg, _ := a.routing()
-	p, ok := cfg.profile(id)
-	if !ok || cfg.profileExcluded(p) {
+	p := a.beginHTTPSProbe(id)
+	if p == nil {
 		return probeResult{}, errors.New("未找到节点")
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	elapsed, err := measureHTTPS(probeCtx, p)
-	if ctx.Err() != nil {
-		return probeResult{}, ctx.Err()
+	elapsed, err := measureHTTPS(probeCtx, *p)
+	result := measuredProbe(elapsed, err)
+	if finishErr := a.finishHTTPSProbe(ctx, p, result); finishErr != nil {
+		return probeResult{}, finishErr
 	}
-	result := a.recordProbe(p, elapsed, err)
 	if err != nil {
 		a.logs.add("ERROR", "", result.Error)
 	} else {
@@ -172,15 +184,9 @@ func (a *app) updateConfig(edit func(*Config) error) error {
 	return a.applyConfig(edit, true)
 }
 
-// applyConfig requires opMu. A stopped restore can save the preferred core
-// before its binary and subscriptions are available.
-func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error {
-	a.mu.Lock()
-	old, run, closing := a.cfg, a.run, a.closing
-	a.mu.Unlock()
-	if closing {
-		return fmt.Errorf("%s 正在退出", appName)
-	}
+// prepareConfig works on an isolated copy and never changes the running proxy.
+// Backup preview and commit use the same normalization and validation.
+func (a *app) prepareConfig(old Config, edit func(*Config) error) (Config, error) {
 	next := old
 	next.Profiles = slices.Clone(next.Profiles)
 	next.Feeds = slices.Clone(next.Feeds)
@@ -188,10 +194,10 @@ func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error
 	next.SourceStates = maps.Clone(next.SourceStates)
 	next.migrateSources("")
 	if err := edit(&next); err != nil {
-		return err
+		return Config{}, err
 	}
 	if err := next.validate(); err != nil {
-		return err
+		return Config{}, err
 	}
 	a.migrateSingboxRuleKeys(&next)
 	for _, feed := range next.Feeds {
@@ -205,13 +211,32 @@ func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error
 				continue
 			}
 			if _, err := a.filteredClashConfig(engine, feed); err != nil {
-				return err
+				return Config{}, err
 			}
 		}
 	}
 	if feed, ok := next.feed(next.sourceID()); ok && len(feed.ExcludeKeywords) != 0 {
 		next.XrayActive = selectedXrayNode(next.XrayActive, a.xrayNodes(next)).ID
 		next.rememberSource()
+	}
+	if next.HTTPPort == a.controlPort || next.SOCKSPort == a.controlPort {
+		return Config{}, errors.New("该端口已用于当前本地控制页")
+	}
+	return next, nil
+}
+
+// applyConfig requires opMu. A stopped restore can save the preferred core
+// before its binary and subscriptions are available.
+func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error {
+	a.mu.Lock()
+	old, run, closing := a.cfg, a.run, a.closing
+	a.mu.Unlock()
+	if closing {
+		return fmt.Errorf("%s 正在退出", appName)
+	}
+	next, err := a.prepareConfig(old, edit)
+	if err != nil {
+		return err
 	}
 	if next.Settings.TUN && !old.Settings.TUN {
 		if !processElevated() {
@@ -228,9 +253,6 @@ func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error
 		}
 	}
 	compiled := a.compileEffectiveRules(next)
-	if next.HTTPPort == a.controlPort || next.SOCKSPort == a.controlPort {
-		return errors.New("该端口已用于当前本地控制页")
-	}
 	if run != nil && (next.HTTPPort != old.HTTPPort || next.SOCKSPort != old.SOCKSPort) {
 		return errors.New("请先停止代理再修改监听端口")
 	}
@@ -259,7 +281,6 @@ func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error
 		}
 		return a.restoreEngine(old, run)
 	}
-	var err error
 	if restart {
 		a.detachRuntime()
 		run.close()
@@ -289,11 +310,10 @@ func (a *app) applyConfig(edit func(*Config) error, checkStoppedCore bool) error
 	}
 	engineChanged := next.Engine != old.Engine
 	a.mu.Lock()
-	for id := range a.probes {
-		prev, _ := old.profile(id)
-		if updated, ok := next.profile(id); !ok || updated != prev {
-			delete(a.probes, id)
-		}
+	a.refreshProbeLookupLocked(next)
+	if restart {
+		a.runSince = time.Now()
+		a.lastUsage = nil
 	}
 	a.cfg, a.rules, a.run, a.switching = next, compiled, run, false
 	var conflict *proxyPortConflict
@@ -318,6 +338,9 @@ func (a *app) detachRuntime() proxyEngine {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	run := a.run
+	if run != nil {
+		a.lastUsage = runtimeUsage(run, a.runSince, time.Now())
+	}
 	a.cancelSiteRequestsLocked()
 	if a.failoverProbeCancel != nil {
 		a.failoverProbeCancel()
@@ -330,6 +353,12 @@ func (a *app) commitRuntime(run proxyEngine, fault error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.run, a.fault, a.switching = run, fault, false
+	if run != nil {
+		a.runSince = time.Now()
+		a.lastUsage = nil
+	} else {
+		a.runSince = time.Time{}
+	}
 	a.advanceRevisionLocked()
 }
 
@@ -479,6 +508,7 @@ func (a *app) shutdown() error {
 	a.closing = true
 	cancel, done := a.failoverCancel, a.failoverDone
 	a.mu.Unlock()
+	a.stopSelfUpdate()
 	if cancel != nil {
 		cancel()
 		<-done
@@ -523,6 +553,12 @@ func (a *app) listenerFailed(run proxyEngine, message string) {
 
 func (a *app) stopRuntime(fault error) error {
 	if run := a.detachRuntime(); run != nil {
+		if m, ok := run.(*mihomoRuntime); ok && fault == nil && m.engine == "singbox" {
+			m.finishUsage()
+			a.mu.Lock()
+			a.lastUsage = m.counters.usage(a.runSince)
+			a.mu.Unlock()
+		}
 		run.close()
 		a.logs.add("INFO", "", "本地代理已停止")
 	}

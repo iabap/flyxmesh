@@ -90,12 +90,12 @@ public struct RuleEngine: Sendable {
         case .rule: break
         }
 
-        for rule in customRules where rule.enabled && matches(rule.type, rule.value, host, literal, addresses) {
+        for rule in customRules where rule.enabled && Self.matches(rule.type, rule.value, host, literal, addresses) {
             return RouteDecision(action: rule.action, matchedRuleDescription: "Custom · \(rule.type.label) · \(rule.value)", layer: .custom,
                                  target: rule.action == .proxy ? resolvedProxyTarget(rule.target) : nil,
                                  ruleType: rule.type, ruleValue: rule.value, ruleID: rule.id)
         }
-        for rule in feedRules where matches(rule.type, rule.value, host, literal, addresses) {
+        for rule in feedRules where Self.matches(rule.type, rule.value, host, literal, addresses) {
             return RouteDecision(action: rule.action, matchedRuleDescription: "Feed · \(rule.type.label) · \(rule.value)",
                                  layer: .feed, target: rule.action == .proxy ? resolvedProxyTarget(rule.target) : rule.target,
                                  ruleType: rule.type, ruleValue: rule.value, feedID: feedID)
@@ -136,8 +136,8 @@ public struct RuleEngine: Sendable {
         return host.range(of: "^\(regex)$", options: .regularExpression) != nil
     }
 
-    private func matches(_ type: RuleType, _ value: String, _ host: String,
-                         _ literal: IPAddress?, _ addresses: [IPAddress]) -> Bool {
+    static func matches(_ type: RuleType, _ value: String, _ host: String,
+                        _ literal: IPAddress?, _ addresses: [IPAddress]) -> Bool {
         switch type {
         case .domain: return host == value
         case .domainSuffix: return literal == nil && (host == value || host.hasSuffix("." + value))

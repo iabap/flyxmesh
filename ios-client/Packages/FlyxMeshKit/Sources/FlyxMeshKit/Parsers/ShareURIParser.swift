@@ -1,6 +1,21 @@
 import Foundation
 
 public enum ShareURIParser {
+    static let subscriptionAddress = FlyxMeshError.invalid("内容中含有订阅地址，请到「订阅」页添加，或移除地址后重新预览。")
+    private static let signedFields: Set<String> = ["token", "access_token", "access-token", "signature", "sig",
+                                                    "key", "api_key", "apikey", "api-key", "x-amz-signature"]
+
+    static func isSubscription(_ url: URLComponents) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+        return !["", "/"].contains(url.path) || url.queryItems?.contains { signedFields.contains($0.name.lowercased()) } == true
+    }
+
+    static func isSubscription(_ line: String) -> Bool {
+        let prefix = line.prefix(8).lowercased()
+        guard prefix.hasPrefix("http://") || prefix == "https://", let url = URLComponents(string: line) else { return false }
+        return isSubscription(url)
+    }
+
     public static func parseSubscription(_ data: Data) throws -> ParsedSubscription {
         guard data.count <= 8 << 20, let text = String(data: data, encoding: .utf8) else {
             throw FlyxMeshError.invalid("Expected a UTF-8 share URI subscription below 8 MiB")
@@ -9,15 +24,23 @@ public enum ShareURIParser {
     }
 
     public static func parseSubscription(_ input: String) throws -> ParsedSubscription {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}")))
-        let decoded = text.contains("://") ? text : decodeBase64(text).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        let profiles = decoded.components(separatedBy: .newlines).compactMap { try? parse($0) }
+        let profiles = lines(input).compactMap { try? parse($0) }
         guard !profiles.isEmpty else { throw FlyxMeshError.invalid("No supported share URIs found") }
         return ParsedSubscription(profiles: profiles)
     }
 
+    static func lines(_ input: String) -> [String] {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}")))
+        let decoded = text.contains("://") ? text : decodeBase64(text).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        return decoded.split(whereSeparator: \.isNewline).compactMap {
+            let line = String($0).trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}")))
+            return line.isEmpty || line.hasPrefix("#") ? nil : line
+        }
+    }
+
     public static func parse(_ input: String) throws -> ProxyProfile {
         let uri = input.trimmed
+        guard uri.utf8.count <= 16_384 else { throw FlyxMeshError.invalid("分享链接过长。") }
         guard let separator = uri.range(of: "://") else { throw FlyxMeshError.invalid("Missing share URI scheme") }
         let scheme = uri[..<separator.lowerBound].lowercased()
         let payload = String(uri[separator.upperBound...])
@@ -28,6 +51,7 @@ public enum ShareURIParser {
             throw FlyxMeshError.invalid("Invalid or unsupported share URI")
         }
 
+        guard !isSubscription(url) else { throw subscriptionAddress }
         let protocolName = scheme == "hy2" ? "hysteria2" : scheme
         let type = ["http", "https"].contains(scheme) ? "http" : scheme == "socks5" ? "socks" : protocolName
         let defaultPort = scheme == "socks5" ? 1080 : scheme == "http" ? 80 : 443

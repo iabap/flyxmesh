@@ -1,3 +1,5 @@
+import { LatencyBatch } from "./latency-batch.js";
+
 const regionalFlag = /[\u{1F1E6}-\u{1F1FF}]{2}/u;
 const regionalFlags = new RegExp(regionalFlag, "gu");
 const leadingFlags = new RegExp(`^(?:${regionalFlag.source}\\s*)+`, "u");
@@ -102,8 +104,64 @@ export function groupLabelHTML(name) {
   return flagLabelHTML(countryFlag(name) === "🇹🇼" ? flaggedName(name) : name);
 }
 
+// Number only duplicate display names in source order. IDs and policy member names stay unchanged.
+export function duplicateNodeNumbers(nodes) {
+  const last = new Map();
+  const numbers = new Map();
+  for (const { id, name } of nodes) {
+    const previous = last.get(name);
+    if (previous != null && previous !== id) {
+      const number = numbers.get(previous) || 1;
+      numbers.set(previous, number);
+      numbers.set(id, number + 1);
+    }
+    last.set(name, id);
+  }
+  return numbers;
+}
+
+export function numberedName(name, number) {
+  return number ? `${name} #${number}` : name;
+}
+
+// Keep the per-node test keys small even for subscriptions with a large embedded config.
+export function sameNodeSource(before, after) {
+  const id = after.active_feed_id || "";
+  if (before.engine !== after.engine || (before.active_feed_id || "") !== id) return false;
+  const old = (before.feeds || []).find((feed) => feed.id === id);
+  const feed = (after.feeds || []).find((feed) => feed.id === id);
+  if (old?.yaml !== feed?.yaml || old?.singbox !== feed?.singbox || old?.base64 !== feed?.base64 ||
+      JSON.stringify(old?.exclude_keywords) !== JSON.stringify(feed?.exclude_keywords)) return false;
+  if (after.engine !== "https") return true;
+  const profiles = (config) => (config.profiles || []).filter((node) => (node.feed || "") === id);
+  const current = profiles(after);
+  const saved = profiles(before);
+  return saved.length === current.length && current.every((node, index) => {
+    const previous = saved[index];
+    return previous && Object.keys(node).every((key) => node[key] === previous[key]) &&
+      Object.keys(previous).length === Object.keys(node).length;
+  });
+}
+
+export function delayMethod(engine) {
+  if (engine === "https") return { label: "TLS 握手", detail: "内置 HTTPS 测量到上游的 TLS 与 CONNECT 握手耗时。" };
+  if (engine === "singbox") return { label: "内核延迟", detail: "由 sing-box 测量请求耗时。控制接口无法确认 HTTP 状态码。" };
+  return { label: "HTTP 204", detail: "测速地址直接返回 HTTP 204 才算通过。" };
+}
+
 export function delayFailureState(reason) {
   return !String(reason).startsWith("无法设置") && /超时|timed?\s*out|deadline exceeded/i.test(reason) ? "timeout" : "failed";
+}
+
+export function statusPath(previous) {
+  return Number.isSafeInteger(previous?.probe_cursor) && previous.probes
+    ? "status?probes_after=" + previous.probe_cursor : "status";
+}
+
+export function mergeProbeUpdates(previous, next) {
+  if (!next.probe_delta) return next;
+  const probes = Object.keys(next.probes).length ? { ...previous.probes, ...next.probes } : previous.probes;
+  return { ...next, probes };
 }
 
 const $ = (id) => document.getElementById(id);
@@ -125,11 +183,17 @@ const modeButtons = [...document.querySelectorAll("[data-mode]")];
 const engineButtons = [...document.querySelectorAll("[data-engine]")];
 const own = (table, name) => Object.prototype.hasOwnProperty.call(table, name) ? table[name] : undefined;
 
-let session, pollRequest, pollTimer, tests, copyTimer, noticeTimer;
+let session, pollRequest, pollTimer, tests, lastBatch, copyTimer, noticeTimer;
 let data, status, overview, busy, exiting;
 let proxies = {};
+let nodeNumbers = new Map();
 let inspectedGroup = "";
-let delayScope = "";
+let favoritesOnly = false;
+const emptyTable = Object.freeze(Object.create(null));
+const nodePageSize = 24;
+let browsing = false, nodePage = 0;
+let catalog, nodeFilter;
+if (inPopover && native) root.setAttribute("data-vibrant", "");
 const delays = new Map();
 
 async function api(path, signal, payload) {
@@ -166,8 +230,11 @@ function stopPolling() {
   pollRequest = undefined;
 }
 
-function stopTests() {
+function stopTests(keepReport = false) {
+  clearTimeout(tests?.timer);
   tests?.request.abort();
+  lastBatch?.stop();
+  if (!keepReport) lastBatch = undefined;
   tests = undefined;
 }
 
@@ -179,10 +246,11 @@ async function poll(force = false) {
   const started = performance.now();
   pollRequest = request;
   try {
-    const next = await api("status", signal);
+    const base = status;
+    const next = await api(statusPath(base), signal);
     const snapshot = force || next.revision !== data?.status.revision ? await api("state", signal) : data;
-    // A configuration change between requests makes the full snapshot newer.
-    const current = snapshot.status.revision === next.revision ? next : snapshot.status;
+    // The state response was requested second and includes a full probe snapshot.
+    const current = snapshot === data ? mergeProbeUpdates(base, next) : snapshot.status;
     const clash = ["mihomo", "singbox"].includes(snapshot.config.engine);
     const live = clash && current.running && current.state !== "switching";
     const [traffic, groups] = live ? await Promise.all([
@@ -190,9 +258,27 @@ async function poll(force = false) {
       api("mihomo/proxies", signal).catch(() => null),
     ]) : [];
     if (signal.aborted) return;
+    if (tests && (current.state === "switching" || (clash && !current.running))) stopTests();
     const previousRevision = data?.status.revision;
+    if (snapshot !== data) {
+      const changed = !data || !sameNodeSource(config(), snapshot.config);
+      if (changed || config().delay_test_url !== snapshot.config.delay_test_url) {
+        stopTests();
+        delays.clear();
+      }
+      if (changed) {
+        inspectedGroup = "";
+        favoritesOnly = false;
+        resetNodeBrowser();
+        const cfg = snapshot.config;
+        const nodes = cfg.engine === "xray" ? snapshot.xray_nodes || [] : cfg.engine === "https"
+          ? (cfg.profiles || []).filter(node => (node.feed || "") === (cfg.active_feed_id || "")) : [];
+        nodeNumbers = duplicateNodeNumbers(nodes);
+      }
+    }
     data = snapshot;
     status = current;
+    if (typeof status.theme === "string") data.config.theme = status.theme;
     overview = traffic;
     proxies = groups ?? (live && previousRevision === current.revision ? proxies : snapshot.clash_proxies || {});
     render();
@@ -221,16 +307,23 @@ function setPopoverVisible(visible) {
     exiting = false;
     clearTimeout(copyTimer);
     $("copy").textContent = "复制终端代理";
+    resetNodeBrowser();
     showNotice("");
   }
 }
 
 function setTheme() {
-  const theme = config()?.theme || (systemTheme.matches ? "dark" : "light");
-  root.dataset.theme = theme;
-  $("theme").textContent = theme === "dark" ? "浅色主题" : "深色主题";
+  const saved = config()?.theme;
+  const theme = saved === "light" || saved === "dark" ? saved : "system";
+  root.dataset.theme = theme === "system" ? (systemTheme.matches ? "dark" : "light") : theme;
+  if (busy !== "theme") $("theme").value = theme;
 }
 
+
+export function formatDuration(seconds) {
+  return [seconds / 3600, seconds / 60 % 60, seconds % 60]
+    .map((value) => String(Math.floor(value)).padStart(2, "0")).join(":");
+}
 
 function formatBytes(value) {
   if (!Number.isFinite(value)) return "—";
@@ -245,7 +338,7 @@ function formatBytes(value) {
 }
 
 function feedID() {
-  return config().active_feed_id;
+  return config().active_feed_id || "";
 }
 
 function renderSubscription() {
@@ -260,19 +353,21 @@ function renderSubscription() {
   manage.hidden = false;
 
   const sync = $("sync");
-  sync.hidden = !feed;
+  sync.hidden = !feed?.url;
   sync.disabled = Boolean(busy || !feed?.url);
   sync.title = feed?.url ? "同步订阅" : "此订阅没有在线同步链接";
   const quota = $("quota");
   quota.hidden = !feed;
   if (!feed) return;
   const sub = feed.subscription || {};
-  const estimated = (sub.upload_bytes ?? 0) + (sub.download_bytes ?? 0);
+  const estimated = Math.max(0, sub.upload_bytes ?? 0) + Math.max(0, sub.download_bytes ?? 0);
   const hasUsage = Number.isFinite(sub.upload_bytes) || Number.isFinite(sub.download_bytes);
   const total = sub.total_bytes;
   const finiteQuota = total > 0 && hasUsage;
   const remaining = Math.max(0, total - estimated);
-  $("remaining").textContent = finiteQuota ? `剩余 ${formatBytes(remaining)}`
+  const ratio = finiteQuota ? estimated / total : 0;
+  $("remaining").dataset.tone = ratio >= 1 ? "bad" : ratio >= .9 ? "warn" : "";
+  $("remaining").textContent = finiteQuota ? (remaining === 0 ? "流量已用尽" : `剩余 ${formatBytes(remaining)}`)
     : total === 0 ? "不限流量" : total > 0 ? `配额 ${formatBytes(total)}` : "未提供流量配额";
   const usedText = formatBytes(estimated);
   const totalText = formatBytes(total);
@@ -283,16 +378,15 @@ function renderSubscription() {
   if (finiteQuota) {
     progress.max = total;
     progress.value = Math.min(estimated, total);
-    const ratio = estimated / total;
-    progress.dataset.tone = ratio >= .95 ? "bad" : ratio >= .80 ? "warn" : "good";
+    progress.dataset.tone = $("remaining").dataset.tone;
   }
 
   const expiry = $("expiry");
   const date = new Date(sub.expire_time * 1000);
-  if (sub.expire_time > 0 && Number.isFinite(date.getTime())) {
+  if (sub.expire_time > 0 && sub.expire_time < 253402300800) {
     const days = Math.ceil((date.getTime() - Date.now()) / 86400000);
     const day = new Intl.DateTimeFormat("sv-SE").format(date);
-    expiry.textContent = `${day} · ${days <= 0 ? "已到期" : `剩 ${days} 天`}`;
+    expiry.textContent = `${day} · ${days <= 0 ? "已到期" : days === 1 ? "24 小时内到期" : `${days} 天后到期`}`;
     expiry.dataset.tone = days <= 0 ? "bad" : days <= 7 ? "warn" : "";
   } else {
     expiry.textContent = sub.expire_time === 0 ? "无到期限制" : "未提供到期时间";
@@ -302,8 +396,8 @@ function renderSubscription() {
 
 function policyTable() {
   if (isClash()) return proxies;
-  if (isXray() && config().mode === "rule") return data.xray_proxies || {};
-  return {};
+  if (isXray() && config().mode === "rule") return data.xray_proxies || emptyTable;
+  return emptyTable;
 }
 
 function groupsFor(table) {
@@ -341,25 +435,69 @@ function testID(table, name) {
   return target && !builtIns.has(type) ? target : undefined;
 }
 
-function nodeModel() {
+// Snapshot the public fields once per source or policy change. Measurements update
+// frequently and only the visible page needs button state and formatting.
+function nodeCatalog() {
   const table = policyTable();
+  if (catalog?.source === data && catalog.table === table && catalog.groupName === inspectedGroup) return catalog;
   const groups = groupsFor(table);
   const primary = mainGroup(groups);
-  const available = groups.some(([name]) => name === inspectedGroup);
-  const groupName = available ? inspectedGroup : primary;
+  const groupName = groups.some(([name]) => name === inspectedGroup) ? inspectedGroup : primary;
+  if (groupName !== inspectedGroup) nodePage = 0;
   inspectedGroup = groupName;
-  const group = own(table, groupName);
+  const group = groupName && own(table, groupName);
   const selected = group?.now ?? (isXray() ? data.xray_active : config().active);
-  const flat = isXray() ? data.xray_nodes || [] : isClash()
+  const flat = group ? [] : isXray() ? data.xray_nodes || [] : isClash()
     ? Object.entries(table).map(([name, entry]) => ({ id: name, name, protocol: entry.type }))
     : (config().profiles || []).filter(({ feed }) => (feed || "") === feedID());
-  const rows = group ? group.all.map((name) => ({
-    id: name, name, protocol: own(table, name)?.type, test: testID(table, name),
-  })) : flat.map((node) => ({ ...node, test: isClash() ? testID(table, node.id) : node.id }));
-  const node = flat.find(({ id }) => id === (isXray() ? data.xray_active : config().active));
+  const favorites = new Set(own(config().source_states || {}, feedID())?.favorites?.[config().engine] || []);
+  const starred = [], others = [];
+  const push = (id, name, protocol, test, server) => {
+    const nested = own(table, id)?.all?.length;
+    const favorite = !nested && favorites.has(test);
+    const number = nested ? null : nodeNumbers.get(test);
+    const row = { id, name, number, protocol, test, favorite, server };
+    (favorite ? starred : others).push(row);
+  };
+  if (group) {
+    for (const name of group.all) push(name, name, own(table, name)?.type, testID(table, name));
+  } else {
+    for (const node of flat) {
+      const protocol = node.protocol || (config().engine === "https" ? "HTTPS" : "");
+      const server = node.host && !/[@/?#\\]/.test(node.host)
+        ? [node.port ? `${node.host}:${node.port}` : node.host, node.line_type, node.upstream_ip].filter(Boolean).join(" ") : "";
+      push(node.id, node.name, protocol, isClash() ? testID(table, node.id) : node.id, server);
+    }
+  }
+  if (!starred.length) favoritesOnly = false;
+  const node = primary ? null : flat.find(({ id }) => id === selected);
   const target = primary ? resolve(table, primary) : node?.name;
   const current = config().mode === "direct" ? undefined : primary ? testID(table, primary) : node?.id;
-  return { groups, groupName, primary, rows, current, target, selected, canSelect: group ? isSelector(group) : !isClash() };
+  const rows = starred.length ? starred.concat(others) : others;
+  const selectedIndex = selected == null ? -1 : rows.findIndex(row => row.id === selected);
+  catalog = { source: data, table, groups, groupName, primary, rows, starred, selectedIndex, current,
+    target: numberedName(target, nodeNumbers.get(current)), selected, canSelect: group ? isSelector(group) : !isClash() };
+  return catalog;
+}
+
+function nodeModel() {
+  const source = nodeCatalog();
+  const candidates = favoritesOnly ? source.starred : source.rows;
+  const query = browsing ? $("node-query").value.trim().toLowerCase() : "";
+  if (nodeFilter?.candidates !== candidates || nodeFilter.query !== query) {
+    const terms = query.split(/\s+/u).filter(Boolean);
+    const matches = terms.length ? candidates.filter(row => {
+      row.search ??= [numberedName(row.name, row.number), row.protocol, row.server].filter(Boolean).join(" ").toLowerCase();
+      return terms.every(term => row.search.includes(term));
+    }) : candidates;
+    nodeFilter = { candidates, query, matches };
+  }
+  const matches = nodeFilter.matches;
+  const pages = Math.ceil(matches.length / nodePageSize);
+  nodePage = Math.max(0, Math.min(nodePage, pages - 1));
+  const start = nodePage * nodePageSize;
+  return { ...source, rows: matches.slice(start, start + nodePageSize), query, start, total: matches.length,
+    count: candidates.length, hasFavorites: source.starred.length > 0, paged: pages > 1 };
 }
 
 function latency(id) {
@@ -371,9 +509,13 @@ function latency(id) {
   }
   const value = result?.value ?? own(proxies, id)?.history?.slice(-1)[0]?.delay;
   if (tests?.ids.has(id)) return { value: "测速中", tone: "testing" };
-  if (result?.error) return { value: delayFailureState(result.error) === "timeout" ? "超时" : "失败", tone: "bad", reason: result.error };
+  if (result?.error) {
+    const timeout = delayFailureState(result.error) === "timeout";
+    return { value: timeout ? "超时" : "失败", tone: timeout ? "warn" : "bad", reason: result.error };
+  }
   if (!(value > 0)) return { value: "未测速", tone: "" };
-  return { value: `${value} ms`, tone: value < 300 ? "good" : value <= 1000 ? "warn" : "bad" };
+  return { value: `${value} ms`, tone: value < 300 ? "good" : value <= 1000 ? "warn" : "bad",
+    reason: delayMethod(config().engine).detail };
 }
 
 function makeButton(text, className) {
@@ -403,7 +545,74 @@ function updateButtons(list, signature, makeItems) {
   items.find((item) => item.dataset.key === focused)?.focus({ preventScroll: true });
 }
 
+function resetNodeBrowser() {
+  browsing = false;
+  nodePage = 0;
+  root.removeAttribute("data-browsing");
+  $("node-finder").hidden = true;
+  $("node-query").value = "";
+  $("nodes").scrollTop = 0;
+}
+
+function browseNodes(enabled) {
+  if (!data) return;
+  if (enabled) {
+    browsing = true;
+    root.setAttribute("data-browsing", "");
+  } else {
+    resetNodeBrowser();
+  }
+  render();
+  if (enabled) {
+    $("node-query").focus();
+    $("node-query").select();
+  } else $("node-browse").focus();
+}
+
+function showNodePage(index, focus) {
+  nodePage = index;
+  $("nodes").scrollTop = 0;
+  renderNodes(nodeModel());
+  if (focus) focusNode(focus);
+}
+
+function focusNode(which) {
+  const buttons = $("nodes").querySelectorAll(".node");
+  const button = which === "selected" ? $("nodes").querySelector('[aria-pressed="true"]')
+    : which === "last" ? buttons[buttons.length - 1] : buttons[0];
+  if (!button) return;
+  button.focus({ preventScroll: true });
+  button.scrollIntoView({ block: "nearest" });
+}
+
+function renderNodeFinder(model) {
+  const browse = $("node-browse");
+  browse.hidden = !model.count && !browsing;
+  browse.setAttribute("aria-expanded", String(browsing));
+  const browseLabel = browsing ? "完成查找" : `查找节点，共 ${model.count} 个`;
+  browse.setAttribute("aria-label", browseLabel);
+  browse.title = browsing ? "完成查找 (Esc)" : "查找节点 (⌘F)";
+  const label = browsing ? "完成" : model.paged ? String(model.count) : "";
+  if ($("browse-label").textContent !== label) $("browse-label").textContent = label;
+  $("node-finder").hidden = !browsing;
+  if (!browsing) return;
+  const { total, start, rows, groupName, paged, selectedIndex } = model;
+  const feed = (config().feeds || []).find(item => item.id === feedID());
+  const scope = [groupName || feed?.name || "手动节点", favoritesOnly ? "收藏" : ""].filter(Boolean).join(" · ");
+  if ($("node-source").textContent !== scope) {
+    $("node-source").textContent = scope;
+    $("node-source").title = scope;
+  }
+  const result = paged ? `${start + 1}–${start + rows.length} / ${total}` : `${total} 个节点`;
+  if ($("node-results").textContent !== result) $("node-results").textContent = result;
+  $("node-locate").disabled = selectedIndex < 0;
+  $("node-pager").hidden = !paged;
+  $("node-prev").disabled = !start;
+  $("node-next").disabled = start + rows.length >= total;
+}
+
 function renderNodes(model) {
+  renderNodeFinder(model);
   const { groups, groupName, selected, rows, canSelect } = model;
   const list = $("groups");
   list.hidden = !groups.length;
@@ -415,6 +624,7 @@ function renderNodes(model) {
     button.setAttribute("aria-pressed", String(name === groupName));
     button.addEventListener("click", () => {
       inspectedGroup = name;
+      nodePage = 0;
       $("nodes").scrollTop = 0;
       render();
     });
@@ -422,31 +632,46 @@ function renderNodes(model) {
   }));
   const paused = isClash() && !status.running;
   const unavailable = busy || exiting || switching();
-  $("test").disabled = Boolean(unavailable || tests || paused || !rows.some((row) => row.test));
-  $("test").textContent = tests ? "测速中…" : "测速";
+  $("favorites").hidden = !model.hasFavorites;
+  $("favorites").setAttribute("aria-pressed", String(favoritesOnly));
+  $("test").disabled = Boolean(unavailable || (!tests && (paused || !rows.some((row) => row.test))));
+  $("test").textContent = tests ? `停止 ${tests.total - tests.ids.size}/${tests.total}` : model.paged ? "测本页" : "测速";
+  $("test").title = tests ? "停止测速" : paused ? "启动代理后可测速" : model.paged ? "仅测试当前页的节点" : "测试筛选后的节点";
+  $("page-report").hidden = !lastBatch || Boolean(tests);
+  if (lastBatch && !tests) {
+    const label = $("page-counts");
+    const retry = $("page-retry");
+    label.textContent = `本轮 ${lastBatch.done}/${lastBatch.total} · ${lastBatch.details}`;
+    label.title = label.textContent;
+    retry.disabled = Boolean(unavailable || paused);
+    retry.hidden = lastBatch.retryCount === 0;
+    retry.textContent = `${lastBatch.count.pending ? "继续未测" : "重测异常"} ${lastBatch.retryCount}`;
+    retry.title = "仅测试上次选中的节点，不受翻页和搜索影响";
+  }
   const message = $("node-message");
   message.hidden = rows.length > 0;
-  message.textContent = switching() ? "正在切换代理内核…" : "当前没有可用节点";
+  message.textContent = switching() ? "正在切换代理内核…" : model.query ? "未找到节点，请调整关键词或筛选条件。" : "当前没有可用节点";
   const nodes = $("nodes");
   nodes.hidden = !message.hidden;
-  const values = rows.map((row) => [row.id, row.name, row.protocol, latency(row.test)]);
-  updateButtons(nodes, [groupName, selected, Boolean(canSelect && !unavailable), values], () =>
-    values.map(([id, name, proto, delay]) => {
+  const values = rows.map(row => [row.id, row.name, row.protocol, row.favorite, row.number, row.number ? row.server : null]);
+  updateButtons(nodes, [config().engine, groupName, selected, Boolean(canSelect && !unavailable), values], () =>
+    values.map(([id, name, proto, favorite, number, server]) => {
       const button = makeButton("", "node");
       const checked = id === selected;
       button.dataset.key = id;
-      button.title = name;
+      button.title = [numberedName(name, number), server, favorite ? "已收藏" : ""].filter(Boolean).join(" · ");
       button.disabled = Boolean(unavailable || !canSelect);
       button.setAttribute("aria-pressed", String(checked));
-      const check = makeSpan(checked ? "✓" : "", "check");
+      const check = makeSpan(checked ? "✓" : favorite ? "★" : "", "check");
       check.setAttribute("aria-hidden", "true");
       const protocol = makeSpan(proto || (config().engine === "https" ? "HTTPS" : "—"), "protocol truncate");
       protocol.title = protocol.textContent;
-      const value = makeSpan(delay.value, "node-delay muted");
-      value.dataset.tone = delay.tone;
-      if (delay.reason) value.title = delay.reason;
-      const label = makeSpan("", "truncate");
-      label.innerHTML = flagLabelHTML(flaggedName(name));
+      const value = makeSpan("", "node-delay muted");
+      const label = makeSpan("", "node-title");
+      const title = makeSpan("", "truncate");
+      title.innerHTML = flagLabelHTML(flaggedName(name));
+      label.append(title);
+      if (number) label.append(makeSpan("#" + number, "ordinal"));
       button.append(check, label, protocol, value);
       button.addEventListener("click", () => {
         if (checked) return;
@@ -457,22 +682,28 @@ function renderNodes(model) {
       });
       return button;
     }));
+  // A probe only changes its measurement. Preserve menu focus and scroll position.
+  nodes.querySelectorAll(".node-delay").forEach((element, index) => {
+    const delay = latency(rows[index].test);
+    if (element.textContent !== delay.value) element.textContent = delay.value;
+    if (element.dataset.tone !== delay.tone) element.dataset.tone = delay.tone;
+    if (element.title !== (delay.reason || "")) element.title = delay.reason || "";
+  });
 }
 
 function render() {
   const cfg = config();
   if (!cfg || !status) return;
-  const feed = (cfg.feeds || []).find(({ id }) => id === feedID());
-  const scope = JSON.stringify([cfg.engine, feed?.id, feed?.yaml, feed?.base64, feed?.singbox, cfg.delay_test_url]);
-  if (scope !== delayScope) {
-    delayScope = scope;
-    inspectedGroup = "";
-    delays.clear();
-    stopTests();
-  }
   setTheme();
   const unavailable = Boolean(busy || exiting || switching());
   const displayState = busy === "run" || busy === "engine" ? "switching" : status.state;
+  const uptime = $("uptime");
+  uptime.hidden = displayState !== "running" || !status.started_at;
+  if (!uptime.hidden) {
+    const seconds = Math.max(0, Math.floor(Date.now() / 1000) - status.started_at);
+    uptime.textContent = formatDuration(seconds);
+    uptime.dateTime = `PT${seconds}S`;
+  }
   $("state").dataset.state = displayState;
   const stateLabel = states[displayState] || states.stopped;
   if ($("state").textContent !== stateLabel) $("state").textContent = stateLabel;
@@ -515,7 +746,9 @@ function render() {
   const value = latency(model.current);
   $("delay-value").textContent = value.value;
   $("delay-value").dataset.tone = value.tone;
-  $("current-delay").title = value.reason || "测试当前节点延迟";
+  const method = delayMethod(cfg.engine);
+  $("current-delay").setAttribute("aria-label", `${value.value} · 测试当前节点延迟 · ${method.label}`);
+  $("current-delay").title = value.reason || method.detail;
   $("current-delay").hidden = !model.current;
   $("current-delay").disabled = Boolean(unavailable || tests || !model.current || (isClash() && !status.running));
   renderSubscription();
@@ -526,11 +759,12 @@ async function mutate(action, payload) {
   if (!session || busy || exiting || !data) return;
   const current = session;
   stopPolling();
-  stopTests();
+  if (action !== "theme") stopTests();
   showNotice("");
   busy = action;
   render();
   try {
+    if (["run", "mode", "engine"].includes(action)) payload = { ...payload, previous_revision: status.revision };
     await api(action, current.signal, payload);
     if (current.signal.aborted) return;
     if (action === "quit") exiting = true;
@@ -546,13 +780,15 @@ async function mutate(action, payload) {
   }
 }
 
-async function testNodes(ids) {
+async function testNodes(ids, batch = false, resume = false) {
   if (!session || busy || tests || exiting || switching()) return;
   const unique = [...new Set(ids.filter(Boolean))];
   if (!unique.length) return;
-  const request = new AbortController();
+  if (batch && !resume) lastBatch = new LatencyBatch(unique);
+  if (batch) lastBatch.start(unique);
+  const request = batch ? lastBatch.request : new AbortController();
   const { signal } = request;
-  tests = { request, ids: new Set(unique) };
+  tests = { request, ids: new Set(unique), total: unique.length };
   const queue = unique.values();
   const clash = isClash();
   const action = clash ? "mihomo-delay" : isXray() ? "xray-test" : "test";
@@ -569,14 +805,21 @@ async function testNodes(ids) {
         failure = error.message || "测速失败";
       }
       if (signal.aborted) return;
-      delays.set(id, { value, error: failure || (!Number.isFinite(value) ? "测速未返回有效延迟" : ""), at: Date.now() });
+      const error = failure || (!Number.isFinite(value) || value < 0 || (clash && !value) ? "测速未返回有效延迟" : "");
+      delays.set(id, { value, error, at: Date.now() });
+      lastBatch?.record(id, error ? delayFailureState(error) : "available");
       tests.ids.delete(id);
-      render();
+      if (tests.timer === undefined) {
+        tests.timer = setTimeout(() => {
+          tests.timer = undefined;
+          render();
+        }, 80);
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, unique.length) }, worker));
   if (!signal.aborted) {
-    tests = undefined;
+    stopTests(true);
     render();
   }
 }
@@ -588,11 +831,44 @@ if (inPopover) {
   $("run").addEventListener("click", () => mutate("run", { running: !status.running }));
   $("system-proxy").addEventListener("click", () => mutate("system-proxy", { enabled: !config().settings.system_proxy }));
   $("allow-lan").addEventListener("click", () => mutate("allow-lan", { enabled: !config().allow_lan }));
-  $("theme").addEventListener("click", () => mutate("theme", { theme: root.dataset.theme === "dark" ? "light" : "dark" }));
+  $("theme").addEventListener("change", (event) => mutate("theme", { theme: event.target.value }));
   $("quit").addEventListener("click", () => mutate("quit", {}));
   $("sync").addEventListener("click", () => mutate("sync", { id: feedID() }));
   $("current-delay").addEventListener("click", () => testNodes([nodeModel().current]));
-  $("test").addEventListener("click", () => testNodes(nodeModel().rows.map((row) => row.test)));
+  $("node-browse").addEventListener("click", () => browseNodes(!browsing));
+  $("node-query").addEventListener("input", event => {
+    if (!event.isComposing) showNodePage(0);
+  });
+  $("node-query").addEventListener("compositionend", () => showNodePage(0));
+  $("node-locate").addEventListener("click", () => {
+    const { selectedIndex } = nodeCatalog();
+    if (selectedIndex < 0) return;
+    favoritesOnly = false;
+    $("node-query").value = "";
+    showNodePage(Math.floor(selectedIndex / nodePageSize), "selected");
+  });
+  $("node-prev").addEventListener("click", () => showNodePage(nodePage - 1, "first"));
+  $("node-next").addEventListener("click", () => showNodePage(nodePage + 1, "first"));
+  $("favorites").addEventListener("click", () => {
+    favoritesOnly = !favoritesOnly;
+    showNodePage(0);
+  });
+  $("test").addEventListener("click", () => {
+    if (tests) {
+      stopTests(true);
+      render();
+    } else void testNodes(nodeModel().rows.map((row) => row.test), true);
+  });
+  $("page-retry").addEventListener("click", () => {
+    if (!lastBatch || tests) return;
+    void testNodes(lastBatch.nextIDs(), true, true);
+    $("test").focus({ preventScroll: true });
+  });
+  $("page-dismiss").addEventListener("click", () => {
+    lastBatch = undefined;
+    render();
+    ($("test").disabled ? $("node-browse") : $("test")).focus({ preventScroll: true });
+  });
   for (const button of modeButtons) {
     button.addEventListener("click", () => {
       if (button.dataset.mode !== config().mode) void mutate("mode", { mode: button.dataset.mode });
@@ -609,8 +885,49 @@ if (inPopover) {
       else location.assign("/");
     });
   }
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !event.defaultPrevented) native?.postMessage({ action: "close-popover" });
+  document.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      if (browsing) {
+        event.preventDefault();
+        if ($("node-query").value) {
+          $("node-query").value = "";
+          showNodePage(0);
+          $("node-query").focus();
+        } else browseNodes(false);
+      } else native?.postMessage({ action: "close-popover" });
+      return;
+    }
+    if (event.altKey || !data) return;
+    if (event.metaKey || event.ctrlKey) {
+      if (!event.shiftKey && event.key.toLowerCase() === "f" && !$("node-browse").hidden) {
+        event.preventDefault();
+        browseNodes(true);
+      }
+      return;
+    }
+    const query = event.target === $("node-query");
+    const list = $("nodes");
+    if (!query && !list.contains(event.target)) return;
+    if (event.key === "Enter" && query && list.childElementCount === 1) {
+      event.preventDefault();
+      list.firstElementChild.click();
+    } else if (browsing && (event.key === "PageUp" || event.key === "PageDown")) {
+      const forward = event.key === "PageDown";
+      if (!$(forward ? "node-next" : "node-prev").disabled) {
+        event.preventDefault();
+        showNodePage(nodePage + (forward ? 1 : -1), "first");
+      }
+    } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      const down = event.key === "ArrowDown";
+      const next = down ? event.target.nextElementSibling : event.target.previousElementSibling;
+      event.preventDefault();
+      if (query) focusNode(down ? "first" : "last");
+      else if (next) next.focus();
+      else if (browsing && down && !$("node-next").disabled) showNodePage(nodePage + 1, "first");
+      else if (browsing && !down && nodePage) showNodePage(nodePage - 1, "last");
+      else if (browsing && !down) $("node-query").focus();
+    }
   });
 
   $("copy").addEventListener("click", async () => {

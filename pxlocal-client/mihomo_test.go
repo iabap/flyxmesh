@@ -133,6 +133,74 @@ func TestDualSubscriptionAndPersistentDenial(t *testing.T) {
 	}
 }
 
+func TestOnlineImportPreservesManualSourceDuringDownload(t *testing.T) {
+	for _, scenario := range []string{"empty", "manual", "changed", "cleared", "inactive", "duplicate"} {
+		t.Run(scenario, func(t *testing.T) {
+			a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
+			manual := Profile{ID: uniqueID(), Name: "Manual", Host: "manual.example", Port: 443}
+			selectManual := func(c *Config) error {
+				c.Profiles = []Profile{manual}
+				c.Active = manual.ID
+				return nil
+			}
+			if scenario == "manual" {
+				if err := a.update(selectManual); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "inactive" {
+				a.cfg.Feeds = []Feed{{ID: uniqueID(), Name: "Earlier"}}
+				a.cfg.SourceStates = make(map[string]sourceState)
+			}
+			panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if scenario == "changed" || scenario == "cleared" {
+					if err := a.update(selectManual); err != nil {
+						t.Error(err)
+					}
+					if scenario == "cleared" {
+						if err := a.update(func(c *Config) error {
+							c.Active, c.Profiles = "", nil
+							return nil
+						}); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+				if scenario == "duplicate" {
+					if err := a.update(func(c *Config) error {
+						c.storeFeed(Feed{ID: uniqueID(), Name: "Restored", Kind: "mihomo", URL: "http://" + r.Host + r.URL.Path})
+						return nil
+					}); err != nil {
+						t.Error(err)
+					}
+				}
+				_, _ = io.WriteString(w, testMihomoProfile)
+			}))
+			defer panel.Close()
+			err := a.importFeed(t.Context(), "subscribe", actionInput{Kind: "mihomo", Link: panel.URL + "/source"})
+			cfg, _ := a.routing()
+			if scenario == "duplicate" {
+				if err == nil || len(cfg.Feeds) != 1 || cfg.Feeds[0].Name != "Restored" {
+					t.Fatalf("duplicate was committed: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cfg.Feeds) == 0 || cfg.Feeds[len(cfg.Feeds)-1].YAML == "" {
+				t.Fatal("download not cached")
+			}
+			if (cfg.ActiveFeedID != "") != (scenario == "empty") {
+				t.Errorf("unexpected activation: %q", cfg.ActiveFeedID)
+			}
+			if (scenario == "changed" || scenario == "manual") && cfg.Active != manual.ID {
+				t.Errorf("manual choice lost: %q", cfg.Active)
+			}
+		})
+	}
+}
+
 func TestFLYXRejectsInvalidXrayRefresh(t *testing.T) {
 	var links atomic.Value
 	links.Store(testXrayLink)
@@ -171,6 +239,152 @@ func TestFLYXRejectsInvalidXrayRefresh(t *testing.T) {
 		if err := a.importFeed(t.Context(), "sync", actionInput{ID: before.ID}); err != nil || len(a.xrayNodes(a.cfg)) != 0 || a.cfg.Feeds[0].SyncError != "" {
 			t.Fatalf("failed to accept valid feed without Xray nodes: %v", err)
 		}
+	}
+}
+
+func TestSubscriptionRefreshCommitsAllFormatsTogether(t *testing.T) {
+	var failed atomic.Value
+	failed.Store("initial")
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failure := failed.Load().(string)
+		format := r.URL.Query().Get("format")
+		generation := 2
+		if failure == "initial" {
+			generation = 1
+		}
+		w.Header().Set("Subscription-Userinfo", fmt.Sprintf("download=%d", generation))
+		if failure == format {
+			http.Error(w, "temporary outage", http.StatusServiceUnavailable)
+			return
+		}
+		switch format {
+		case "pxlocal":
+			fmt.Fprintf(w, `{"version":1,"name":"Set %d","nodes":[{"name":"Test","host":"edge.example","port":443,"username":"test","password":"key-%d"}]}`, generation, generation)
+		case "clash":
+			fmt.Fprintf(w, "%s\n# set %d\n", testMihomoProfile, generation)
+		case "singbox":
+			fmt.Fprint(w, testSingboxProfile+strings.Repeat(" ", generation))
+		case "base64":
+			fmt.Fprint(w, testXrayLink+strings.Repeat("\n", generation))
+		}
+	}))
+	defer panel.Close()
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
+	input := actionInput{Link: panel.URL, Kind: "flyx"}
+	if err := a.importFeed(t.Context(), "subscribe", input); err != nil {
+		t.Fatal(err)
+	}
+	prev := a.cfg.Feeds[0]
+	before := a.cfg.Profiles[0]
+	revision := a.revision
+	probe, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a.failoverProbeCancel = cancel
+	for i, format := range []string{"pxlocal", "clash", "singbox", "base64"} {
+		failed.Store(format)
+		action := "sync"
+		if format == "singbox" {
+			action = "subscribe" // Pasting the same source must also preserve the saved generation.
+		}
+		input.ID = prev.ID
+		err := a.importFeed(t.Context(), action, input)
+		if err == nil || !strings.Contains(err.Error(), "已保留上次") {
+			t.Fatalf("%s: expected retained profile warning, got %v", format, err)
+		}
+		persisted, err := loadConfig(a.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cfg := range []Config{a.cfg, persisted} {
+			got := cfg.Feeds[0]
+			if !got.AttemptedAt.After(prev.AttemptedAt) || !strings.Contains(got.SyncError, "503") ||
+				got.Name != prev.Name || !got.SyncedAt.Equal(prev.SyncedAt) || got.YAML != prev.YAML ||
+				got.Base64 != prev.Base64 || got.Singbox != prev.Singbox || *got.Meta.DownloadBytes != 1 ||
+				len(cfg.Profiles) != 1 || cfg.Profiles[0] != before || cfg.sourceID() != prev.ID {
+				t.Fatalf("%s: mixed subscription snapshots or missing failure state", format)
+			}
+		}
+		status := a.statusLockedSnapshot()
+		if status.FeedRevision != uint64(i+1) || status.Revision != revision || probe.Err() != nil {
+			t.Fatalf("%s: a failed download affected live routing", format)
+		}
+	}
+	failed.Store("")
+	if err := a.importFeed(t.Context(), "sync", input); err != nil {
+		t.Fatal(err)
+	}
+	next := a.cfg.Feeds[0]
+	if next.Name != "Set 2" || next.YAML == prev.YAML || next.Singbox == prev.Singbox || next.Base64 == prev.Base64 ||
+		next.SyncError != "" || !next.SyncedAt.After(prev.SyncedAt) || *next.Meta.DownloadBytes != 2 || a.cfg.Profiles[0].Password != "key-2" {
+		t.Fatal("retry did not publish the new generation together")
+	}
+}
+
+func TestCancelSubscriptionStopsOnlyTheRequestedDownload(t *testing.T) {
+	started := make(chan struct{})
+	disconnected := make(chan struct{})
+	var slow atomic.Bool
+	panel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if slow.Load() {
+			close(started)
+			select {
+			case <-r.Context().Done():
+				close(disconnected)
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
+		fmt.Fprint(w, testMihomoProfile)
+	}))
+	defer panel.Close()
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
+	if err := a.importFeed(t.Context(), "subscribe", actionInput{Kind: "mihomo", Link: panel.URL}); err != nil {
+		t.Fatal(err)
+	}
+	previous := a.cfg.Feeds[0]
+	downloadID := uniqueID()
+	handler := a.controlHandler("localhost", "test-token", func() {})
+	request := func(action, id string) string {
+		body := fmt.Sprintf(`{"id":"%s","download_id":"%s"}`, previous.ID, id)
+		r := httptest.NewRequest("POST", "/api/"+action, strings.NewReader(body))
+		r.Host = "localhost"
+		r.Header.Set("X-PxLocal-Token", "test-token")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return strings.TrimSpace(w.Body.String())
+	}
+	slow.Store(true)
+	response := make(chan string, 1)
+	go func() { response <- request("sync", downloadID) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("request did not reach panel")
+	}
+	if request("cancel-subscription", "") != "false" || request("cancel-subscription", uniqueID()) != "false" ||
+		request("cancel-subscription", downloadID) != "true" {
+		t.Fatal("cancellation did not match this specific request")
+	}
+	select {
+	case got := <-response:
+		if got != `{"cancelled":true}` {
+			t.Fatalf("cancel response: %s", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("download continued after cancellation")
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("HTTP stream left open after cancellation")
+	}
+	if !reflect.DeepEqual(a.cfg.Feeds[0], previous) || a.feedRevision != 0 {
+		t.Fatal("cancel wrote an attempt, error or new feed")
+	}
+	slow.Store(false)
+	if request("sync", uniqueID()) != "true" || request("cancel-subscription", downloadID) != "false" ||
+		!a.cfg.Feeds[0].SyncedAt.After(previous.SyncedAt) {
+		t.Fatal("could not retry immediately after cancellation")
 	}
 }
 
@@ -352,13 +566,15 @@ func TestMihomoControllerAndDiagnostics(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == "GET" && r.URL.Path == "/proxies":
-			fmt.Fprint(w, `{"proxies":{"Sample/group":{"type":"Selector","now":"DIRECT","all":["DIRECT","REJECT"],"extra":"controller-secret-for-tests"},"Sample node":{"type":"AnyTLS","history":[{"time":"2025-01-02T03:04:05Z","delay":145},{"delay":0}]}}}`)
+			fmt.Fprintf(w, `{"proxies":{"Sample/group":{"type":"Selector","now":"DIRECT","all":["DIRECT","REJECT"],"extra":"controller-secret-for-tests"},"Sample node":{"type":"AnyTLS","extra":{%q:{"alive":true,"history":[{"time":"2025-01-02T03:04:05Z","delay":145},{"delay":0}]}}}}}`, defaultDelayURL)
 		case r.Method == "PUT" && r.URL.EscapedPath() == "/proxies/Sample%2Fgroup":
 			var value map[string]string
 			if json.NewDecoder(r.Body).Decode(&value) != nil || value["name"] != "REJECT" {
 				t.Error("invalid proxy selection")
 			}
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == "GET" && r.URL.Path == "/proxies/REJECT":
+			fmt.Fprintf(w, `{"extra":{%q:{"alive":true}}}`, defaultDelayURL)
 		case r.Method == "GET" && r.URL.Path == "/proxies/REJECT/delay":
 			if r.URL.Query().Get("timeout") != "5000" || r.URL.Query().Get("url") == "" {
 				t.Error("missing delay query")

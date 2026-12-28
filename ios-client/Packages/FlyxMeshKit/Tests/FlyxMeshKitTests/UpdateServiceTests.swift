@@ -3,6 +3,66 @@ import Foundation
 import XCTest
 
 final class UpdateServiceTests: XCTestCase {
+    func testStaleManifestIsMarkedAndCancellationCannotFallBack() async throws {
+        let manifest = Data(#"{"ios":{"version":"v1.0.0"}}"#.utf8)
+        var stale = false
+        let older = try await UpdateService.resolveUpdate(manifest, hasCore: false, onStale: { stale = true }) {
+            Data("[]".utf8)
+        }
+        XCTAssertTrue(stale)
+        XCTAssertEqual(older?.version, "v1.0.0")
+        do {
+            _ = try await UpdateService.resolveUpdate(manifest, hasCore: false, onStale: { XCTFail("stale") }) {
+                throw CancellationError()
+            }
+            XCTFail("unexpected fallback")
+        } catch is CancellationError {}
+    }
+
+    func testConsistentReleaseOrdering() {
+        for (a, b, expected) in [
+            (" 1.2.3 ", "v1.2.3+build.2", 0),
+            ("1.2.3-rc2", "1.2.3-rc10", -1),
+            ("1.2.3-beta02.4", "1.2.3-beta.2.4", 0),
+            ("1.2.3-beta.10", "1.2.3-beta.2", 1),
+            ("1.2.3-alpha", "1.2.3-alpha.1", -1),
+            ("1.2.3-1", "1.2.3-rc.1", -1),
+            ("1.2.3", "1.2.3-rc1", 1),
+            ("1.999999999999999999999.2", "1.10.0", 1)
+        ] {
+            XCTAssertEqual(UpdateService.compareVersion(current: a, latest: b), expected, a)
+            XCTAssertEqual(UpdateService.compareVersion(current: b, latest: a), -expected, b)
+        }
+        for invalid in ["", "dev", "v", "1.0", "1.0.0?", "1.0.0-", "1.0.0-rc..2", "1.0.0+", "-1.0.0", "1.0.0+😃"] {
+            XCTAssertFalse(UpdateService.isValidVersion(invalid), invalid)
+            XCTAssertFalse(UpdateService.isNewer(currentVersion: invalid, currentBuild: 4, latestVersion: "1.2.3", latestBuild: 5))
+            XCTAssertFalse(UpdateService.isNewer(currentVersion: "1.0.0", currentBuild: 4, latestVersion: invalid, latestBuild: 5))
+        }
+        XCTAssertFalse(UpdateService.isNewer(currentVersion: "2.0.0", currentBuild: 1, latestVersion: "1.0.0", latestBuild: 2))
+        XCTAssertTrue(UpdateService.isNewer(currentVersion: "2.0.0", currentBuild: 1, latestVersion: "v2.0.0", latestBuild: 2))
+    }
+
+    func testLinksAndPackagesAreScopedToTheSelectedEdition() throws {
+        let manifest = Data(#"{"ios":{"version":" v2.1.0 ","release_url":"file:///private","altstore_source_url":"http://github.com/source","assets":{"full":{"url":"https://github.com/test/Full.ipa","size":9}}}}"#.utf8)
+        let info = try XCTUnwrap(UpdateService.parseIOSManifest(manifest, hasCore: false))
+        XCTAssertEqual(info.version, "v2.1.0")
+        XCTAssertEqual(info.releaseURL, UpdateService.defaultReleasesPageURL)
+        XCTAssertEqual(info.altStoreSourceURL, UpdateService.defaultAltStoreSourceURL)
+        XCTAssertNil(info.trollStoreInstallURL)
+        XCTAssertNil(info.ipaURL)
+        XCTAssertEqual(info.size, 0)
+        let releases = Data(#"[null,{"tag_name":"ios-v3.0.0?"},{"tag_name":"ios-v2.1.0","html_url":"http://example.org","assets":[null,{"name":"FlyxMesh-ios-v2.1.0-https-only.ipa","browser_download_url":"https://github.com/test/Lite.ipa"}]}]"#.utf8)
+        let latest = try XCTUnwrap(UpdateService.parseGitHubIOSReleases(releases, hasCore: false))
+        XCTAssertEqual(latest.ipaURL?.lastPathComponent, "Lite.ipa")
+        XCTAssertEqual(latest.releaseURL, UpdateService.defaultReleasesPageURL)
+        let origin = URL(string: "https://updates.example.org:8443/manifest")!
+        XCTAssertTrue(UpdateService.isTrustedURL(origin, manifestURL: origin))
+        for bad in ["https://updates.example.org/file", "https://github.com:444/file", "https://x@github.com/file",
+                    "https://github.com/test#private", "https://githubusercontent.com.example.org/file"] {
+            XCTAssertFalse(UpdateService.isTrustedURL(try XCTUnwrap(URL(string: bad)), manifestURL: origin))
+        }
+    }
+
     func testOldManifestFallsBackToNewerStableReleaseOnly() async throws {
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-07-01T12:00:00Z"))
         func manifest(_ timestamp: String) -> Data {

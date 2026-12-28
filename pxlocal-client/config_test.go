@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,56 @@ import (
 	"testing"
 	"time"
 )
+
+func TestSubscriptionLinkValidationDoesNotEchoSecrets(t *testing.T) {
+	for _, value := range []string{
+		"https://user:PRIVATE@server.test/", "http://server.test:0/PRIVATE", "https://server.test:65536/PRIVATE",
+		"https://server.test:/PRIVATE", "https://server.test/path PRIVATE", "https://server.test/a\\PRIVATE",
+		"https://server.test/path\u0085PRIVATE", "https://server.test/path\u00a0PRIVATE",
+	} {
+		if _, err := subscriptionURL(value); err == nil || strings.Contains(err.Error(), "PRIVATE") {
+			t.Fatal("invalid subscription URL should fail without disclosing its contents")
+		}
+	}
+	u, err := subscriptionURL(" http://[::1]:8080/flyx?token=a%2Bb#private ")
+	if err != nil || u.String() != "http://[::1]:8080/flyx?token=a%2Bb" {
+		t.Fatal("expected a valid IPv6 URL with the original query and no fragment")
+	}
+}
+
+func TestSubscriptionDenialDoesNotEchoCredentials(t *testing.T) {
+	for _, message := range []string{
+		"⚠️ 请重新访问 https://server.test/sub/PRIVATE", "⚠️ token=PRIVATE",
+		"⚠️ 在线 IP 超限，暂停至 03:45", "⚠️ 该静态 IP 组合已停用，请联系管理员",
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, message, http.StatusForbidden)
+		}))
+		_, _, err := pullSubscription(context.Background(), server.URL, "pxlocal", maxYAML)
+		server.Close()
+		want := message
+		if strings.Contains(message, "PRIVATE") {
+			want = "订阅拉取失败（HTTP 403）"
+		}
+		if err == nil || err.Error() != want {
+			t.Fatalf("unexpected reason for subscription denial, want %q", want)
+		}
+	}
+}
+
+func TestSubscriptionFailuresExplainWhatToCheck(t *testing.T) {
+	for status, hint := range map[int]string{404: "地址", 429: "频繁", 503: "稍后", 504: "超时"} {
+		if message := subscriptionStatusMessage(status); !strings.Contains(message, hint) || !strings.Contains(message, "HTTP") {
+			t.Fatalf("unclear subscription failure: %s", message)
+		}
+	}
+	for _, timeout := range []bool{false, true} {
+		result := subscriptionNetworkError(&net.DNSError{Name: "private.example", IsTimeout: timeout}).Error()
+		if strings.Contains(result, "private.example") || !strings.Contains(result, map[bool]string{true: "超时", false: "DNS"}[timeout]) {
+			t.Fatalf("network message echoed the request or lost the cause: %s", result)
+		}
+	}
+}
 
 func TestSubscriptionSyncRecordsNodeChangesAndFallback(t *testing.T) {
 	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "config.json")}
@@ -279,6 +330,36 @@ func TestFetchFLYXSubscription(t *testing.T) {
 	}
 }
 
+func TestCustomDelayURLDraftAndExport(t *testing.T) {
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "pxlocal.json")}
+	const signed = "https://probe.example.com/check?token=PRIVATE%2Bdata"
+	previous := ""
+	save := func(url string) error {
+		return a.action("delay-test-url", actionInput{URL: url, PreviousDelayURL: &previous})
+	}
+	if err := save(signed + "#ignore"); err != nil || a.cfg.DelayTestURL != signed {
+		t.Fatal("valid delay URL not saved", err)
+	}
+	if err := save("https://other.example.com/204"); err == nil || a.cfg.DelayTestURL != signed {
+		t.Fatal("stale edit replaced the saved URL")
+	}
+	redacted, err := json.Marshal(a.exportBackup(false))
+	if err != nil || bytes.Contains(redacted, []byte("PRIVATE")) || a.exportBackup(true).Data.DelayTestURL != signed {
+		t.Fatal("signed URLs should only be in a full export", err)
+	}
+	previous = signed
+	for _, target := range []string{"https://router.lan/", "https://home.arpa/", "https://device.home.arpa/",
+		"https://[100::1]/", "https://probe.example.com/invalid value", "https://probe.example.com/" + strings.Repeat("中", 310)} {
+		err := save(target + "PRIVATE")
+		if err == nil || strings.Contains(err.Error(), "PRIVATE") || a.cfg.DelayTestURL != signed {
+			t.Fatal("invalid address should leave settings intact and not expose the input")
+		}
+	}
+	if err := save(""); err != nil || a.cfg.DelayTestURL != "" {
+		t.Fatal("unable to restore default", err)
+	}
+}
+
 func TestNormalizeProxyBypass(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw, want string
@@ -321,5 +402,32 @@ func TestSaveProxyBypass(t *testing.T) {
 	cfg, err := loadConfig(path)
 	if err != nil || cfg.Settings.ProxyBypass != "10.*;oa.example.com" {
 		t.Fatalf("saved bypass = %q, error %v", cfg.Settings.ProxyBypass, err)
+	}
+}
+
+func TestLocalSettingsRejectStaleDraftsWithoutOverwritingEitherField(t *testing.T) {
+	a := &app{cfg: defaults(), path: filepath.Join(t.TempDir(), "settings.json")}
+	ports := listenerPorts{HTTP: a.cfg.HTTPPort, SOCKS: a.cfg.SOCKSPort}
+	previous := a.cfg.Settings.ProxyBypass
+	if err := a.action("ports", actionInput{HTTPPort: 18080, SOCKSPort: 19090, PreviousPorts: &ports}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.action("proxy-bypass", actionInput{Text: "*.EXAMPLE.test;*.example.test", PreviousBypass: &previous}); err != nil {
+		t.Fatal(err)
+	}
+	for action, input := range map[string]actionInput{
+		"ports":        {DefaultPorts: true, PreviousPorts: &ports},
+		"proxy-bypass": {Text: "", PreviousBypass: &previous},
+	} {
+		if err := a.action(action, input); err == nil || !strings.Contains(err.Error(), "已变化") {
+			t.Fatalf("stale %s accepted: %v", action, err)
+		}
+	}
+	if err := a.action("proxy-bypass", actionInput{Text: "https://not-a-host.example"}); err == nil {
+		t.Fatal("a URL cannot be used as a system proxy bypass pattern")
+	}
+	cfg, err := loadConfig(a.path)
+	if err != nil || cfg.HTTPPort != 18080 || cfg.SOCKSPort != 19090 || cfg.Settings.ProxyBypass != "*.EXAMPLE.test" {
+		t.Fatalf("saved values changed unexpectedly: %d, %d, %q (%v)", cfg.HTTPPort, cfg.SOCKSPort, cfg.Settings.ProxyBypass, err)
 	}
 }

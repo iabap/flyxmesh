@@ -15,6 +15,7 @@ type logEntry struct {
 	Target          string    `json:"target,omitempty"`
 	Message         string    `json:"message"`
 	route           siteRoute
+	destinationPort string
 	connectionError string
 }
 
@@ -28,6 +29,12 @@ func (l *logBuffer) add(level, target, message string) {
 }
 
 func (l *logBuffer) addEntry(entry logEntry) {
+	if entry.Level != "DIRECT" && entry.Level != "PROXY" {
+		entry.Message = redactDetail(entry.Message)
+		if entry.connectionError != "" {
+			entry.connectionError = redactDetail(entry.connectionError)
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	const capacity = 300

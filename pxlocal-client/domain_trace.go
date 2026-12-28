@@ -100,7 +100,7 @@ func resolveDomainTrace(ctx context.Context, host, mode string) (domainTraceDNS,
 		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkError) && networkError.Timeout() {
 			reason = "本地 DNS 解析超时"
 		} else {
-			reason = "本地 DNS 解析失败：" + err.Error()
+			reason = "本地 DNS 解析失败：" + displayError(err)
 		}
 	} else if len(addresses) != 0 {
 		reason = "本地 DNS 返回非公网地址，可能使用了 Fake-IP 或本地拦截"
@@ -570,7 +570,7 @@ func traceDomainHandshake(ctx context.Context, target siteTarget, snapshot siteR
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.url, nil)
 	if err != nil {
-		return domainTraceHandshake{Status: "error", StageDetail: "无效的检测请求", Error: err.Error()}
+		return domainTraceHandshake{Status: "error", StageDetail: "无效的检测请求", Error: displayError(err)}
 	}
 	start := time.Now()
 	response, err := client.Do(request)
@@ -579,7 +579,7 @@ func traceDomainHandshake(ctx context.Context, target siteTarget, snapshot siteR
 		reconcile(*sourcePort)
 	}
 	if err != nil {
-		result.Status, result.StageDetail, result.Error = "error", traceHandshakeError(err), err.Error()
+		result.Status, result.StageDetail, result.Error = "error", traceHandshakeError(err), displayError(err)
 		return result
 	}
 	defer response.Body.Close()

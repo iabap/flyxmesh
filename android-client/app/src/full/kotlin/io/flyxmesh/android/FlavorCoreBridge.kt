@@ -97,7 +97,7 @@ object FlavorCoreBridge : CoreBridge {
     private fun startSingbox(service: FlyxVpnService, config: AppConfig, port: Int): EngineSession {
         val controller = resolveAvailablePort(0, excluding = setOf(port))
         val secret = UUID.randomUUID().toString()
-        val raw = FlyxState.subscriptionBody(config.activeFeedID, SubscriptionFormat.SINGBOX)
+        val raw = FlyxState.subscriptionBody(config.activeFeed, SubscriptionFormat.SINGBOX)
             .takeIf { config.activeProfiles.any { node -> node.source == "singbox" } }
         val compiled = SingboxConfigCompiler.compile(config, controller, secret, port, raw)
         val home = File(service.filesDir, "singbox").apply { mkdirs() }
@@ -155,6 +155,7 @@ object FlavorCoreBridge : CoreBridge {
         }
         return object : EngineSession {
             override val port = httpPort
+            override val localSocksPort = socksPort
             override val transport = "HTTP 代理"
             override fun telemetry(): EngineTelemetry {
                 val counters = Flyxxray.readTraffic()
@@ -184,26 +185,19 @@ object FlavorCoreBridge : CoreBridge {
         override fun close() = shutdown()
     }
 
-    override fun delay(config: AppConfig, profile: ProxyProfile, url: String): Int = when (config.engine) {
-        ProxyEngine.HTTPS, ProxyEngine.SINGBOX -> diagnostic(config, profile) { port ->
-            Diagnostics.probe(url, port).also { check(it.reachable) { "HTTP ${it.status}" } }.delay
-        }
-        ProxyEngine.MIHOMO -> {
-            val compiled = diagnosticMihomo(config, profile)
-            Flyxmihomo.testDelay(compiled.configuration, compiled.proxyTags.getValue(profile.id), url, 4500).toInt()
-        }
-        ProxyEngine.XRAY -> Flyxxray.testDelay(xrayDiagnostic(profile), url, 4500).toInt()
-    }
+    override fun delay(config: AppConfig, profile: ProxyProfile, url: String): Int =
+        diagnostic(config, profile) { port -> Diagnostics.probe(url, port).verifiedDelay() }
 
     override fun <T> diagnostic(config: AppConfig, profile: ProxyProfile, block: (Int) -> T): T = when (config.engine) {
         ProxyEngine.HTTPS -> NativeHttpsCore.diagnostic(config, profile, block)
         ProxyEngine.MIHOMO -> {
-            val compiled = diagnosticMihomo(config, profile)
-            val session = Flyxmihomo.startEphemeralProxy(compiled.configuration, compiled.proxyTags.getValue(profile.id))
+            val session = Flyxmihomo.startEphemeralProxy(MihomoConfigCompiler.diagnosticProxy(profile), "proxy")
             try { block(session.port().toInt()) } finally { session.close() }
         }
         ProxyEngine.SINGBOX -> {
-            val session = Flyxsingbox.startDiagnosticProxy(SingboxConfigCompiler.diagnosticOutbounds(config, profile))
+            val live = FlyxState.status.value.fresh().takeIf { it.matchesRunningConfig(config) }
+            val outbounds = SingboxConfigCompiler.diagnosticOutbounds(config, profile, live?.policyMembers.orEmpty())
+            val session = Flyxsingbox.startDiagnosticProxy(outbounds)
             try { block(session.port("proxy").toInt()) } finally { session.close() }
         }
         ProxyEngine.XRAY -> {
@@ -214,8 +208,4 @@ object FlavorCoreBridge : CoreBridge {
 
     private fun xrayDiagnostic(profile: ProxyProfile) = """{"outbounds":[${XrayConfigCompiler.outboundJSON(profile)}]}"""
 
-    private fun diagnosticMihomo(config: AppConfig, profile: ProxyProfile) = MihomoConfigCompiler.compile(
-        config.copy(mode = RoutingMode.GLOBAL, active = profile.id),
-        localPort = 7890, controllerPort = 9090, secret = "diagnostics"
-    )
 }

@@ -8,6 +8,7 @@ public struct BackupFeed: Codable, Equatable, Sendable {
     public var autoSync: Bool
     public var excludeKeywords: [String] = []
     public var disabledFeedRules: [String] = []
+    public var useSubscriptionDNS: Bool?
 
     public init(name: String = "", url: String, kind: String = "", autoSync: Bool = false, excludeKeywords: [String] = [],
                 disabledFeedRules: [String] = [], id: String? = nil) {
@@ -22,7 +23,7 @@ public struct BackupFeed: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, url, kind, autoSync = "auto_sync", excludeKeywords = "exclude_keywords"
-        case disabledFeedRules = "disabled_feed_rules"
+        case disabledFeedRules = "disabled_feed_rules", useSubscriptionDNS = "use_subscription_dns"
     }
 
     public init(from decoder: Decoder) throws {
@@ -32,13 +33,24 @@ public struct BackupFeed: Codable, Equatable, Sendable {
                   kind: try c.decodeIfPresent(String.self, forKey: .kind) ?? "",
                   autoSync: try c.value(.autoSync, false), excludeKeywords: try c.value(.excludeKeywords, []),
                   disabledFeedRules: try c.value(.disabledFeedRules, []), id: try c.decodeIfPresent(String.self, forKey: .id))
+        useSubscriptionDNS = try c.decodeIfPresent(Bool.self, forKey: .useSubscriptionDNS)
+    }
+
+    // Desktop backups use the compact form; both mobile apps also store UUIDs with hyphens.
+    static func offlineID(_ id: String) -> String? {
+        if let uuid = UUID(uuidString: id) {
+            return uuid.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        }
+        return id.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) == nil ? nil : id
     }
 
     public func normalized() throws -> Self {
-        if url.isEmpty, let id, id.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) != nil,
-           !excludeKeywords.isEmpty || !disabledFeedRules.isEmpty {
-            return Self(name: name, url: "", kind: kind, excludeKeywords: try NodeExclusionMatcher.validate(excludeKeywords),
-                        disabledFeedRules: disabledFeedRules.compactMap(FeedRule.canonicalSignature), id: id)
+        if url.isEmpty, let id, let key = Self.offlineID(id),
+           !excludeKeywords.isEmpty || !disabledFeedRules.isEmpty || useSubscriptionDNS == true {
+            var result = Self(name: name, url: "", kind: kind, excludeKeywords: try NodeExclusionMatcher.validate(excludeKeywords),
+                              disabledFeedRules: disabledFeedRules.compactMap(FeedRule.canonicalSignature), id: key)
+            result.useSubscriptionDNS = useSubscriptionDNS
+            return result
         }
         var url = try subscriptionURL(url)
         let resultKind: String
@@ -91,7 +103,9 @@ public struct BackupData: Codable, Equatable, Sendable {
     public init(config: AppConfig, includeSecrets: Bool) {
         engine = config.engine.rawValue
         mode = config.mode
-        delayTestURL = config.delayTestURL.isEmpty ? nil : config.delayTestURL
+        let delay = config.delayTestURL
+        let safe = !delay.contains("#") && (try? DelayTarget(delay).hasQuery) == false
+        delayTestURL = delay.isEmpty || (!includeSecrets && !safe) ? nil : delay
         autoFailover = config.autoFailover ? true : nil
         interruptOnSwitch = config.interruptOnSwitch
         theme = config.theme == .system ? "" : config.theme.rawValue
@@ -109,7 +123,12 @@ public struct BackupData: Codable, Equatable, Sendable {
             profiles = manual.filter { ["", "https"].contains($0.protocolName) }
             iosProfiles = manual.filter { !["", "https"].contains($0.protocolName) }
             feeds = config.feeds.compactMap { feed in
-                guard let url = feed.url, !url.isEmpty else { return nil }
+                guard let url = feed.url, !url.isEmpty else {
+                    guard !feed.excludeKeywords.isEmpty || !feed.disabledFeedRules.isEmpty,
+                          let key = BackupFeed.offlineID(feed.id) else { return nil }
+                    return BackupFeed(name: feed.name, url: "", kind: feed.kind, excludeKeywords: feed.excludeKeywords,
+                                      disabledFeedRules: feed.disabledFeedRules, id: key)
+                }
                 return BackupFeed(name: feed.name, url: url, kind: feed.kind == "flyx" ? "flyx" : "mihomo",
                                   autoSync: feed.autoSync, excludeKeywords: feed.excludeKeywords,
                                   disabledFeedRules: feed.disabledFeedRules)
@@ -222,7 +241,12 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
         _ = try validated()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let bytes = try encoder.encode(self)
+        var bytes = try encoder.encode(self)
+        if bytes.count > 2 << 20 {
+            // Prefer a compact, restorable file to failing on indentation alone.
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            bytes = try encoder.encode(self)
+        }
         guard bytes.count <= 2 << 20 else { throw FlyxMeshError.invalid("Backup exceeds 2 MiB") }
         return bytes
     }
@@ -244,7 +268,7 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
         if normalized.ruleFallback == "auto" { normalized.ruleFallback = "" }
         normalized.customRules = try data.customRules.map { try $0.normalized() }
         normalized.disabledFeedRules = data.disabledFeedRules.compactMap(FeedRule.canonicalSignature)
-        normalized.proxyBypass = try Self.normalizeBypass(data.proxyBypass)
+        normalized.proxyBypass = try LocalProxyDraft.normalizeBypass(data.proxyBypass)
         normalized.delayTestURL = try data.delayTestURL.map(Self.normalizeDelayURL)
         normalized.hotkeys = try data.hotkeys.map(Self.normalizeHotkeys)
         for (group, name) in data.xrayGroups ?? [:] {
@@ -305,8 +329,10 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
         }
         summary.customRules = next.customRules.count
 
+        var profileIndices: [String: Int] = [:]
+        for (index, profile) in next.profiles.enumerated() { profileIndices[profile.id] = index }
         for profile in (data.profiles ?? []) + (data.iosProfiles ?? []) {
-            if let index = next.profiles.firstIndex(where: { $0.id == profile.id }) {
+            if let index = profileIndices[profile.id] {
                 guard next.profiles[index].feed.isEmpty else {
                     throw FlyxMeshError.invalid("Manual node ID conflicts with an existing subscription node")
                 }
@@ -318,7 +344,9 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
         }
 
         var indices: [String: Int] = [:]
+        var offline: [String: Int] = [:]
         for (index, feed) in next.feeds.enumerated() {
+            if feed.url == nil, let key = BackupFeed.offlineID(feed.id) { offline[key] = index }
             if let url = feed.url,
                let normalized = try? BackupFeed(url: url, kind: feed.kind == "flyx" ? "flyx" : "mihomo").normalized(),
                indices[normalized.url] == nil {
@@ -328,13 +356,15 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
         var seen = Set<String>()
         for feed in data.feeds ?? [] {
             if let id = feed.id, feed.url.isEmpty {
-                guard let index = next.feeds.firstIndex(where: { $0.url == nil && $0.id == id }) else {
-                    summary.skippedOfflineFeeds += 1
+                let firstImport = seen.insert(id).inserted
+                guard let index = offline[id] else {
+                    if firstImport { summary.skippedOfflineFeeds += 1 }
                     continue
                 }
+                if feed.useSubscriptionDNS == true && feed.excludeKeywords.isEmpty && feed.disabledFeedRules.isEmpty { continue }
                 next.feeds[index].excludeKeywords = feed.excludeKeywords
                 next.feeds[index].disabledFeedRules = feed.disabledFeedRules
-                summary.feedsExisting += 1
+                if firstImport { summary.feedsExisting += 1 }
                 continue
             }
             let firstImport = seen.insert(feed.url).inserted
@@ -358,45 +388,8 @@ public struct ConfigBackup: Codable, Equatable, Sendable {
         return summary
     }
 
-    private static func normalizeBypass(_ raw: String) throws -> String {
-        guard raw.utf8.count <= 4096 else { throw FlyxMeshError.invalid("Proxy bypass exceeds 4096 bytes") }
-        var seen = Set<String>()
-        return try raw.replacingOccurrences(of: "\r\n", with: "\n").split { ",;\n".contains($0) }
-            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " ")) }
-            .filter { item in
-                guard !item.isEmpty else { return false }
-                let key = item.lowercased()
-                guard key == "<local>" || item.range(of: #"^[A-Za-z0-9.*?_:/\[\]-]+$"#, options: .regularExpression) != nil else {
-                    throw FlyxMeshError.invalid("Invalid proxy bypass")
-                }
-                return seen.insert(key).inserted
-            }.joined(separator: ";")
-    }
-
-    private static func normalizeDelayURL(_ raw: String) throws -> String {
-        if raw.trimmed.isEmpty { return "" }
-        guard raw.utf8.count <= 2048, !raw.contains("\\"), raw.contains("://") else {
-            throw FlyxMeshError.invalid("Invalid delay test URL")
-        }
-        var url = try subscriptionURL(raw)
-        let host = canonicalHost(url.host ?? "")
-        let blockedRanges = ["0.0.0.0/8", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24",
-                             "203.0.113.0/24", "224.0.0.0/3", "100::/64", "2001:db8::/32", "2002::/16", "ff00::/8"]
-        if let address = IPAddress(host)?.unmapped {
-            guard !RuleEngine.isPrivate(address), !blockedRanges.compactMap(IPPrefix.init).contains(where: { $0.contains(address) }) else {
-                throw FlyxMeshError.invalid("Delay test URL requires a public address")
-            }
-            url.host = address.bytes.count == 16 ? "[\(address.description)]" : address.description
-        } else {
-            let labels = host.split(separator: ".")
-            guard validHost(host), labels.count >= 2, !host.contains("_"), !RuleEngine.isLocal(host),
-                  let first = labels.last?.utf8.first, (97...122).contains(first) else {
-                throw FlyxMeshError.invalid("Delay test URL requires a public address")
-            }
-            url.host = host
-        }
-        guard let value = url.string else { throw FlyxMeshError.invalid("Invalid delay test URL") }
-        return value
+    public static func normalizeDelayURL(_ raw: String) throws -> String {
+        try DelayTarget(raw).value
     }
 
     private static func normalizeHotkeys(_ hotkeys: [String: String]) throws -> [String: String] {

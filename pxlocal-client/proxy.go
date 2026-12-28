@@ -108,8 +108,9 @@ func (t *proxyTraffic) sample(ctx context.Context) {
 			up, down := t.up.Load(), t.down.Load()
 			seconds := now.Sub(previousAt).Seconds()
 			t.rate.Store(&trafficRate{
-				Up:   int64(float64(up-previousUp) / seconds),
-				Down: int64(float64(down-previousDown) / seconds),
+				measured: now,
+				Up:       int64(float64(up-previousUp) / seconds),
+				Down:     int64(float64(down-previousDown) / seconds),
 			})
 			previousAt, previousUp, previousDown = now, up, down
 		}
@@ -320,7 +321,7 @@ func (a *app) dialDestination(ctx context.Context, address string, traffic *prox
 		if !record {
 			return
 		}
-		entry := logEntry{At: time.Now(), Level: level, Target: host, Message: message, route: route}
+		entry := logEntry{At: time.Now(), Level: level, Target: host, Message: message, route: route, destinationPort: port}
 		if (level == "ERROR" || level == "WARN") && !errors.Is(ctx.Err(), context.Canceled) {
 			entry.connectionError = message
 		}
@@ -446,12 +447,12 @@ func (a *app) httpProxy(runtime context.Context, traffic *proxyTraffic) http.Han
 		if r.Method == http.MethodConnect {
 			host, port, err := destination(r.Host, 443)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
+				http.Error(w, displayError(err), http.StatusBadRequest)
 				return
 			}
 			upstream, err := a.dial(r.Context(), net.JoinHostPort(host, port), traffic)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadGateway)
+				http.Error(w, displayError(err), http.StatusBadGateway)
 				return
 			}
 			local, rw, err := http.NewResponseController(w).Hijack()

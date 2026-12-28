@@ -39,18 +39,21 @@ func releasePage(id string) string {
 }
 
 type updateItem struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Current     string `json:"current"`
-	Latest      string `json:"latest,omitempty"`
-	HasUpdate   bool   `json:"has_update"`
-	URL         string `json:"url"`
-	Notes       string `json:"notes,omitempty"`
-	DownloadURL string `json:"download_url,omitempty"`
-	SHA256      string `json:"sha256,omitempty"`
-	Size        int64  `json:"size,omitempty"`
-	CanInstall  bool   `json:"can_install,omitempty"`
-	Error       string `json:"error,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Current   string `json:"current"`
+	Latest    string `json:"latest,omitempty"`
+	HasUpdate bool   `json:"has_update"`
+	URL       string `json:"url"`
+	Notes     string `json:"notes,omitempty"`
+	// Signed download locations stay local to the updater.
+	DownloadURL   string `json:"-"`
+	SHA256        string `json:"sha256,omitempty"`
+	Size          int64  `json:"size,omitempty"`
+	CanInstall    bool   `json:"can_install,omitempty"`
+	Error         string `json:"error,omitempty"`
+	InstallNote   string `json:"install_note,omitempty"`
+	OlderManifest bool   `json:"older_manifest,omitempty"`
 }
 
 type manifestAsset struct {
@@ -92,8 +95,8 @@ var (
 // compareVersion returns a negative result when latest is newer. Missing,
 // development and unrecognized versions cannot establish an upgrade.
 func compareVersion(current, latest string) int {
-	left := releaseVersionPattern.FindStringSubmatch(strings.TrimSpace(current))
-	right := releaseVersionPattern.FindStringSubmatch(strings.TrimSpace(latest))
+	left := parseReleaseVersion(current)
+	right := parseReleaseVersion(latest)
 	if left == nil || right == nil {
 		return 0
 	}
@@ -135,6 +138,14 @@ func compareVersion(current, latest string) int {
 	return cmp.Compare(len(a), len(b))
 }
 
+func parseReleaseVersion(raw string) []string {
+	text := strings.TrimSpace(raw)
+	if len(text) < 5 || len(text) > 128 {
+		return nil
+	}
+	return releaseVersionPattern.FindStringSubmatch(text)
+}
+
 func compareVersionNumber(a, b string) int {
 	a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
 	if order := cmp.Compare(len(a), len(b)); order != 0 {
@@ -171,17 +182,18 @@ func (a *app) checkUpdates(ctx context.Context) updateCheckResponse {
 			item.URL = releasePage(item.ID)
 			if item.ID == "flyxmesh" {
 				manifest, ok := fetchClientManifest(ctx, manifestClient)
-				if !ok && port > 0 {
+				if !ok && port > 0 && ctx.Err() == nil {
 					direct := updateHTTPClient(0, 8*time.Second)
 					defer direct.CloseIdleConnections()
 					manifest, ok = fetchClientManifest(ctx, direct)
 				}
-				if !ok || manifest.Desktop == nil || !releaseVersionPattern.MatchString(manifest.Desktop.Version) {
+				if !ok || manifest.Desktop == nil {
 					item.Latest, item.Error = fetchLatestClientRelease(ctx, client, updateEndpoints[item.ID])
 					return
 				}
 				if !manifest.fresh(time.Now()) {
 					latest, failure := fetchLatestClientRelease(ctx, client, updateEndpoints[item.ID])
+					item.OlderManifest = failure != ""
 					if failure == "" && compareVersion(manifest.Desktop.Version, latest) < 0 {
 						// Never offer the old package or checksum for a newer tag.
 						item.Latest = latest
@@ -189,14 +201,19 @@ func (a *app) checkUpdates(ctx context.Context) updateCheckResponse {
 					}
 				}
 				item.Latest = manifest.Desktop.Version
-				item.Notes = manifest.Desktop.Notes
-				if manifest.Desktop.ReleaseURL != "" {
-					item.URL = manifest.Desktop.ReleaseURL
+				item.Notes = strings.TrimSpace(manifest.Desktop.Notes)
+				if len(item.Notes) > 4000 {
+					notes := []rune(item.Notes)
+					item.Notes = string(notes[:min(len(notes), 4000)])
 				}
 				if asset, ok := manifest.Desktop.Assets[desktopAssetKey()]; ok {
-					item.DownloadURL = asset.URL
-					item.SHA256 = asset.SHA256
-					item.Size = asset.Size
+					if problem := asset.problem(); problem != "" {
+						item.InstallNote = problem
+					} else {
+						item.DownloadURL = asset.URL
+						item.SHA256 = asset.SHA256
+						item.Size = asset.Size
+					}
 				}
 			} else {
 				item.Latest, item.Error = fetchLatestRelease(ctx, client, updateEndpoints[item.ID])
@@ -216,8 +233,22 @@ func (a *app) checkUpdates(ctx context.Context) updateCheckResponse {
 			}
 		}
 		item.HasUpdate = compareVersion(item.Current, item.Latest) < 0
-		if item.ID == "flyxmesh" && item.HasUpdate && selfUpdateSupported() && item.DownloadURL != "" && len(item.SHA256) == 64 {
-			item.CanInstall = true
+		if item.Current != "" && item.Current != "dev" && parseReleaseVersion(item.Current) == nil && item.Error == "" {
+			item.Error = "无法识别已安装版本"
+		}
+		if item.ID == "flyxmesh" {
+			switch {
+			case item.OlderManifest && !item.HasUpdate:
+				item.Error = "仅获取到旧清单，暂时无法确认最新版本"
+			case !item.HasUpdate:
+				item.InstallNote = ""
+			case !selfUpdateSupported():
+				item.InstallNote = "当前平台请从发布页下载"
+			case item.DownloadURL != "":
+				item.CanInstall = true
+			case item.InstallNote == "":
+				item.InstallNote = "未找到匹配当前系统和架构的更新包，请查看发布页"
+			}
 		}
 	}
 	return updateCheckResponse{CheckedAt: time.Now(), Items: items}
@@ -236,7 +267,7 @@ func fetchLatestRelease(ctx context.Context, client *http.Client, endpoint strin
 	if failure := fetchReleaseJSON(ctx, client, endpoint, &release); failure != "" {
 		return "", failure
 	}
-	if !releaseVersionPattern.MatchString(release.Tag) {
+	if parseReleaseVersion(release.Tag) == nil {
 		return "", "未获取到有效的发布版本"
 	}
 	return release.Tag, ""
@@ -258,7 +289,7 @@ func fetchLatestClientRelease(ctx context.Context, client *http.Client, endpoint
 				continue
 			}
 			version := strings.TrimPrefix(release.Tag, "client-")
-			if releaseVersionPattern.MatchString(version) && !strings.Contains(version, "-") && (best == "" || compareVersion(best, version) < 0) {
+			if parts := parseReleaseVersion(version); parts != nil && parts[4] == "" && (best == "" || compareVersion(best, version) < 0) {
 				best = version
 			}
 		}

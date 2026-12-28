@@ -198,6 +198,9 @@ final class LoopbackTests: XCTestCase {
                 try TestSocket(port: port).close()
             } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ECONNREFUSED) {
                 break
+            } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ECONNRESET) {
+                // Darwin can reset a handshake already in flight during cancellation.
+                // Keep polling until the listener actually refuses a fresh connection.
             }
             guard ContinuousClock.now < deadline else {
                 return XCTFail("Stopped proxy still accepts connections on port \(port) after 2 seconds")
@@ -267,6 +270,30 @@ final class LoopbackTests: XCTestCase {
         XCTAssertGreaterThan(result.mbps, 0)
     }
 
+    func testSimpleNodePrefersItsSuppliedEngineAndRequires204() async throws {
+        let local = try LoopbackFixture(exchange: { request, client in
+            var line = request
+            if request.hasPrefix("CONNECT ") {
+                try client.send("HTTP/1.1 200 OK\r\n\r\n")
+                line = try client.readHeader()
+            }
+            try client.send(httpResponse(line.contains("/204") ? 204 : 302))
+        })
+        let port = local.port
+        let node = ProxyProfile(host: "proxy.test", port: 1, upstreamIP: "127.0.0.1", protocolName: "http",
+                                outboundJSON: try jsonData(["type": "http", "detour": "Hop"]))
+        let target = try XCTUnwrap(URL(string: "http://203.0.113.8/204"))
+        let blocked = await DiagnosticsService().testNodeLatency(profile: node, delayTestURL: target, timeout: 2)
+        XCTAssertTrue(blocked.error?.contains("内核") == true)
+        let service = DiagnosticsService(nodeProxy: { _ in port })
+        let success = await service.testNodeLatency(profile: node, delayTestURL: target, timeout: 2)
+        XCTAssertNil(success.error)
+        XCTAssertGreaterThan(success.latencyMS ?? 0, 0)
+        let login = try XCTUnwrap(URL(string: "http://203.0.113.8/login"))
+        let rejected = await service.testNodeLatency(profile: node, delayTestURL: login, timeout: 2)
+        XCTAssertTrue(rejected.error?.contains("302") == true)
+    }
+
     func testCurrentSiteProbeUsesLocalProxyAndRecordsTraffic() async throws {
         let upstream = try LoopbackFixture(exchange: { request, client in
             XCTAssertTrue(request.hasPrefix("CONNECT 203.0.113.8:80 "))
@@ -289,6 +316,35 @@ final class LoopbackTests: XCTestCase {
         proxy.stop()
         XCTAssertGreaterThan(proxy.trafficMeter.totals.uploadedBytes, 0)
         XCTAssertEqual(proxy.trafficMeter.recentConnections.first?.host, "203.0.113.8")
+    }
+
+    func testCancellingSubscriptionStopsAllStreamsAndAllowsImmediateRetry() async throws {
+        let started = expectation(description: "Four active subscription streams")
+        let stopped = expectation(description: "All connections closed on cancellation")
+        started.expectedFulfillmentCount = 4
+        stopped.expectedFulfillmentCount = 4
+        let fixture = try LoopbackFixture(exchange: { request, client in
+            if request.contains("GET /retry ") {
+                try client.send(httpResponse(200, body: "proxies: [{name: Demo, type: http, server: edge.example, port: 443}]\n"))
+                return
+            }
+            try client.send("HTTP/1.1 200 OK\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n{")
+            started.fulfill()
+            _ = try? client.readToEnd()
+            stopped.fulfill()
+        })
+        defer { withExtendedLifetime(fixture) {} }
+        let host = "http://127.0.0.1:\(fixture.port)"
+        let task = Task { try await SubscriptionService().pull(host + "/open_api/sub/demo", format: .pxlocal) }
+        await fulfillment(of: [started], timeout: 3)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("cancelled request returned a partial subscription")
+        } catch is CancellationError {}
+        let retry = try await SubscriptionService().pull(host + "/retry", format: .clash)
+        XCTAssertEqual(retry.profiles.first?.name, "Demo")
+        await fulfillment(of: [stopped], timeout: 3)
     }
 
     func testSubscriptionPullUsesAllFourFLYXVariants() async throws {
@@ -426,6 +482,32 @@ final class LoopbackTests: XCTestCase {
         XCTAssertEqual(result.route?.action, .direct)
         let exit = try await service.checkExitInfo()
         XCTAssertEqual(exit, ExitInfo(ip: "203.0.113.6", region: "US", countryCode: "US"))
+    }
+
+    func testRestrictedRedirectsDoNotReportSuccessOrExposeRedirectTokens() async throws {
+        let fixture = try LoopbackFixture { request in
+            let location: String
+            switch request.components(separatedBy: " ").dropFirst().first {
+            case "/region": location = "/unsupported%5Fcountry?token=PRIVATE"
+            case "/login": location = "https://blocked.example.org/login"
+            case "/outside": location = "https://unrelated.test/title/81280792"
+            case "/inside": location = "/gb/title/81280792"
+            case "/verify": return httpResponse(200, headers: "cf-mitigated: challenge; region=edge\r\n")
+            case "/busy": return httpResponse(429)
+            default: return httpResponse(503)
+            }
+            return httpResponse(302, headers: "Location: \(location)\r\n")
+        }
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(fixture.port)"))
+        let service = DiagnosticsService()
+        for (id, path, expected) in [("chatgpt", "region", SiteProbeState.blocked), ("custom", "login", .ok),
+                                     ("netflix", "outside", .blocked), ("netflix", "inside", .ok),
+                                     ("custom", "verify", .challenge), ("custom", "busy", .blocked)] {
+            let target = SiteTarget(id: id, name: id, url: base.appendingPathComponent(path))
+            let result = await service.probeSite(target: target)
+            XCTAssertEqual(result.state, expected, path)
+            XCTAssertFalse(result.reason.contains("PRIVATE"))
+        }
     }
 
     func testHTTPChunkFramingDoesNotForwardPipelinedRequests() throws {

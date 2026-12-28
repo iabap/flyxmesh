@@ -54,6 +54,14 @@ func TestClassifySiteResponse(t *testing.T) {
 		{id: "custom", code: 301, location: "https://www.probe.test/", state: "ok", reason: "可用"},
 		{id: "custom", code: 302, location: "/home", state: "ok", reason: "可用"},
 		{id: "custom", code: 302, location: "/unavailable", state: "restricted", reason: "访问受限"},
+		{id: "custom", code: 302, location: "https://blocked.test/health", state: "ok", reason: "可用"},
+		{id: "custom", code: 200, location: "/blocked", mitigated: "none", state: "ok", reason: "可用"},
+		{id: "custom", code: 302, location: "/%62locked", state: "restricted", reason: "访问受限"},
+		{id: "custom", code: 407, state: "restricted", reason: "代理要求认证"},
+		{id: "chatgpt", code: 200, mitigated: "challenge", state: "restricted", reason: "可达（CF 质询）"},
+		{id: "chatgpt", code: 302, location: "/unsupported%5Fcountry?token=private", state: "restricted", reason: "地区受限"},
+		{id: "github", code: 503, body: "Just a moment", state: "restricted", reason: "可达（CF 质询）"},
+		{id: "github", code: 503, body: "cf-mitigated", state: "error", reason: "连接异常（HTTP 503）"},
 		{id: "chatgpt", code: 403, body: "Just a moment", mitigated: "challenge; region=edge", state: "restricted", reason: "可达（CF 质询）"},
 		{id: "openai", code: 403, body: "unsupported_region", state: "restricted", reason: "地区受限"},
 	} {
@@ -333,8 +341,19 @@ func TestSiteControlTokenAndDiagnostics(t *testing.T) {
 	}
 	w = request("GET", "/api/connections", "", true)
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &tracking) != nil ||
-		len(tracking.Recent) != 2 || tracking.Recent[0].Error != "请选择上游节点" || tracking.Recent[1].Error != "" {
+		len(tracking.Recent) != 2 || tracking.Recent[0].Error != "请选择上游节点" || tracking.Recent[1].Error != "" ||
+		tracking.Recent[0].Host != "203.0.113.42" || tracking.Recent[0].DestinationPort != "443" || tracking.Recent[0].Network != "tcp" ||
+		tracking.Recent[1].DestinationPort != "" || tracking.Recent[1].Network != "" {
 		t.Fatalf("recent connection failure: %d %q", w.Code, w.Body)
+	}
+	w = request("GET", "/api/logs", "", true)
+	var logs []map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &logs) != nil || len(logs) < 2 {
+		t.Fatalf("logs: %d %q", w.Code, w.Body)
+	}
+	latest := logs[len(logs)-1]
+	if len(latest) != 4 || latest["target"] != "203.0.113.42" || latest["message"] != "请选择上游节点" {
+		t.Fatalf("connection metadata leaked into logs: %d %q", w.Code, w.Body)
 	}
 	w = request("GET", "/api/diagnostics", "", true)
 	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), privateTarget) || strings.Contains(w.Body.String(), "仅当前记录可见") {
